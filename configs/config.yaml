@@ -1,0 +1,79 @@
+storage:
+  format: parquet
+  compression: zstd
+  partition_filename: '%Y-%m.parquet'
+  checkpoint_file: .state/checkpoints.json
+  tables:
+    videos: {partition_date: publish_date, dedup_key: [bvid]}
+    interactions: {partition_date: date, dedup_key: [bvid, content_type, text, date]}
+    stats: {partition_date: date, dedup_key: [bvid, date]}
+    hot_search: {partition_date: date, dedup_key: [date, keyword]}
+    video_semantics: {partition_date: videos.publish_date, dedup_key: [bvid, trend_id]}
+    trend_daily: {partition_date: date, dedup_key: [trend_id, date]}
+
+collection:
+  period: {start: '2020-01-01', end: '2026-08-31'}
+  timezone: Asia/Shanghai
+  videos:
+    scope: B站全分区
+    max_videos: null
+  interactions:
+    group_by: [bvid, content_type]
+    content_types: [comment, danmaku]
+    # 研究区间内按源记录 ID 去重后的可获得条数，评论与弹幕各自计数。
+    count_basis: available_distinct_in_period
+    tiers:
+      - {min_count: 0, max_count: 50, sample_size: null}  # 全量
+      - {min_count: 51, max_count: 1000, sample_size: 50}
+      - {min_count: 1001, max_count: 10000, sample_size: 200}
+      - {min_count: 10001, max_count: null, sample_size: 500}
+    sampling: stratified_random_without_replacement
+    date_strata: [month, day]
+    # 优先覆盖有记录的月份和日期，剩余名额按可用条数分配。
+    allocation: cover_dates_then_proportional
+    seed: 42
+  stats:
+    sampling: all
+    date_basis: observed_at
+    same_day: latest_observation
+    backfill_current_counts: false
+  hot_search:
+    sampling: all
+    entry_kind: bilibili_search_keyword
+    archive_sources: []  # 待接入真实的 B 站历史搜索关键词榜单
+  missing_value: null
+
+sources:
+  tiagozip_bilibili:
+    repo_id: tiagozip/bilibili
+    revision: main
+    parquet_root: hf://datasets/tiagozip/bilibili
+    token_env: HF_TOKEN
+    parquet_paths:
+      videos: 'data/videos/{month}.parquet'
+      comments: 'data/comments/fetched={fetch_date}/*.parquet'
+      danmaku: 'data/danmaku/fetched={fetch_date}/*.parquet'
+      stats_history: 'data/stats_history/fetched={fetch_date}/*.parquet'
+    # 发布日期取 pubdate，互动日期取 ctime，统计日期取 fetched_at。
+    comment_source_key: [oid, type, rpid]
+    danmaku_source_key: [cid, dmid]
+  bpi_py:
+    package: bpi-py
+    client: AsyncBpiClient
+    cookie_env: BILIBILI_COOKIE
+    api_base: https://api.bilibili.com
+    targets: [videos, interactions, stats]
+    methods:
+      video: video.view
+      tags: video.tags
+      comments: comment.list
+      danmaku_dates: danmaku.history_dates
+      danmaku_history: danmaku.web_history_seg_proto
+  everyday_news:
+    repo: Dynesshely/EverydayNews
+    revision: main
+    contents_api: 'https://api.github.com/repos/Dynesshely/EverydayNews/contents/News/CN/{year}/{month_day}'
+    file_glob: 'BiliBili 热门视频.*.csv'
+    entry_kind: bilibili_popular_video
+    target: stats
+    observed_at_column: 当前时间

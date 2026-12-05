@@ -1,0 +1,6 @@
+duckdb>=1.4
+polars>=1.35
+PyYAML>=6
+filelock>=3.13
+huggingface-hub>=1.0
+bpi-py>=0.3.1

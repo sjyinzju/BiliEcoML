@@ -1,0 +1,85 @@
+# B站网络文化潮流与短期经济需求研究
+
+# 原始采集表
+tables:
+  videos:
+    unit: 视频
+    stage: raw
+    fields:
+      bvid: {type: string, description: 视频唯一标识}
+      title: {type: string, description: 视频标题}
+      description: {type: string, description: 视频简介}
+      tags: {type: 'list[string]', description: 视频标签}
+      category: {type: string, description: 视频分区}
+      topic: {type: string, description: 平台关联话题}
+      publish_date: {type: date, description: 视频发布日期}
+
+  interactions:
+    unit: 单条评论或弹幕
+    stage: raw
+    fields:
+      bvid: {type: string, description: 所属视频}
+      content_type: {type: string, description: 评论或弹幕}
+      text: {type: string, description: 文本内容}
+      date: {type: date, description: 评论或弹幕所属日期}
+
+  stats:
+    unit: 视频-日期
+    stage: raw
+    fields:
+      bvid: {type: string, description: 视频标识}
+      date: {type: date, description: 统计对应日期}
+      view_count: {type: int64, description: 累计播放量}
+      like_count: {type: int64, description: 累计点赞量}
+      coin_count: {type: int64, description: 累计投币量}
+      favorite_count: {type: int64, description: 累计收藏量}
+      share_count: {type: int64, description: 累计分享量}
+      comment_count: {type: int64, description: 累计评论量}
+      danmaku_count: {type: int64, description: 累计弹幕量}
+
+  hot_search:
+    unit: 热搜关键词-日期
+    stage: raw
+    fields:
+      date: {type: date, description: 榜单日期}
+      keyword: {type: string, description: 热搜关键词}
+      best_rank: {type: int32, description: 当日观测到的最高排名}
+      peak_heat: {type: float64, description: 当日观测到的最高热度}
+
+  # 后续处理表
+  video_semantics:
+    unit: 视频-潮流
+    stage: derived
+    fields:
+      bvid: {type: string, description: 视频标识}
+      keywords: {type: 'list[string]', description: 核心关键词}
+      memes: {type: 'list[string]', description: 热梗及表达变体}
+      trend_id: {type: string, description: 统一潮流标识}
+      trend_name: {type: string, description: 话题或潮流名称}
+      content_type: {type: string, description: 玩梗、二创、一般讨论或推荐等}
+      economic_entities: {type: 'list[string]', description: 关联经济对象}
+
+  trend_daily:
+    unit: 潮流-日期
+    stage: derived
+    fields:
+      trend_id: {type: string, description: 潮流标识}
+      date: {type: date, description: 日期}
+      video_count: {type: int64, description: 当日相关视频发布量}
+      discussion_count: {type: int64, description: 当日相关评论与弹幕数量}
+      relative_frequency: {type: float64, description: 相关视频占当日收录视频的比例}
+      heat_growth: {type: float64, description: 相对近期讨论基准的增长幅度}
+      remix_ratio: {type: float64, description: 二创及模仿内容占比}
+      category_count: {type: int32, description: 涉及的视频分区数量}
+      active_days: {type: int32, description: 截至当日累计活跃天数}
+      consumption_intent_ratio: {type: float64, description: 表达消费意向的文本占比}
+      hot_search_rank: {type: int32, description: 关联热搜排名}
+      hot_search_heat: {type: float64, description: 关联热搜热度}
+
+rules:
+  - 仅采集表1至表4，表5和表6由后续分析生成。
+  - 缺失值保留为null，不补造历史热度，不将当前累计统计回填到历史日期。
+  - 原始文本按实际所属日期分析；仅使用截至分析日期的文本构建日度特征，避免未来信息泄漏。
+  - 抽样互动数量仅代表已收录文本，不视为全站真实讨论总量。
+  - 不保存视频原件、字幕、专栏、创作者身份或每周必看榜单。
+final_sample_unit: 经济对象-日期
