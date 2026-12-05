@@ -1,4 +1,6 @@
 /BilibiliData/
+/EconomicData/
+/TrendData/
 /.state/
 .venv/
 venv/
@@ -19,6 +21,11 @@ __pycache__/
 *.parquet
 *.duckdb
 *.duckdb.wal
+*.arrow
+*.feather
+*.zip
+*.7z
+*.tar.gz
 *.pt
 *.pth
 *.ckpt

@@ -1,0 +1,49 @@
+period: {start: '2020-01-01', end: '2026-08-31'}
+timezone: Asia/Shanghai
+analysis_unit: [economic_object, date]
+storage: {format: parquet, compression: zstd, query_engine: duckdb}
+
+bilibili_data:
+  directory: BilibiliData
+  role: X
+  schema: configs/schema.yaml
+  collection_config: configs/config.yaml
+
+economic_data:
+  directory: EconomicData
+  role: Y
+  categories:
+    products: 商品、联名款、谷子、潮玩和 IP 周边
+    games: 游戏和数字消费
+    movies: 电影票房和观影需求
+    tourism: 城市、景区和旅游需求
+    events: 体育赛事、电竞、漫展、演出和展览
+    services: 餐饮、住宿、商圈、交通和娱乐服务
+  partition_path: '{category}/{source}/{frequency}/{year}/{year_month}.parquet'
+  period_basis: observed_period_start
+  frequencies: [daily, weekly, monthly, quarterly, yearly, irregular]
+  object_id:
+    template: '{category}:{object_key}'
+    object_key_pattern: '^[a-z0-9][a-z0-9_-]*$'
+    # 同一经济对象跨数据源复用项目统一的 object_key。
+
+trend_data:
+  directory: TrendData
+  role: links
+  entity_ids:
+    bilibili_video: bvid
+    economic_object: economic_data.object_id
+  tables:
+    trends:
+      trend_id: string
+      trend_name: string
+      keywords: 'list[string]'
+      category: string
+      start_date: date
+      end_date: date
+    trend_links:
+      trend_id: string
+      entity_type: string
+      entity_id: string
+      relation_type: string
+      link_date: date

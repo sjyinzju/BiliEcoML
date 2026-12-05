@@ -1,15 +1,29 @@
 # BiliEcoML
 
-《经济学中的机器学习》课程个人作业，研究 B 站网络文化潮流与短期经济需求的关系。研究设计见 [AGENTS.md](AGENTS.md)。
+《经济学中的机器学习》课程个人作业，研究 B 站网络文化潮流与短期经济需求的关系。研究期为 2020-01-01 至 2026-08-31，实证单位为经济对象－日期，关注直接需求、关联消费、跨产业溢出、传播时滞和异质性。研究设计见 [AGENTS.md](AGENTS.md)。
 
 | 目录 | 用途 |
 | --- | --- |
-| configs/ | 六张表的字段规范、采集和研究配置 |
+| configs/ | 字段规范、采集和研究配置 |
 | scripts/ | 数据采集及通用工具 |
 | processing/ | 数据清洗、语义增强和潮流分析 |
 | analysis/ | 经济实证、模型和可视化 |
 | reports/ | 数据质量、实验结果和研究报告 |
-| BilibiliData/ | 本地原始数据与处理结果 |
+| BilibiliData/ | X，B 站原始数据、热梗语义和潮流传播特征 |
+| EconomicData/ | Y，商品、游戏、电影、旅游、赛事活动和服务消费 |
+| TrendData/ | 公共热梗和潮流库，关联 B 站内容及经济对象 |
+
+## 经济需求和公共潮流库
+
+EconomicData 按类别、来源、实际统计频率和统计期起始年月组织，路径为 `EconomicData/{category}/{source}/{frequency}/{year}/{year_month}.parquet`。周、月、季度和年度指标保留原统计频率。同一经济对象跨来源复用 `category:object_key`。
+
+TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起止日期，`trend_links` 用 `trend_id` 与 `entity_type`、`entity_id` 关联 B 站视频和经济对象，支持多对多关系。视频使用 BVID，经济对象使用统一 ID。字段和存储规则见 [configs/research.yaml](configs/research.yaml)。
+
+初始化命令创建缺少的目录和空表，可重复运行。
+
+~~~powershell
+.\.venv\Scripts\python.exe -X utf8 -B -m scripts.init_research_data
+~~~
 
 ## 本地查询
 
