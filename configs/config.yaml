@@ -40,7 +40,7 @@ collection:
   hot_search:
     sampling: all
     entry_kind: bilibili_search_keyword
-    archive_sources: []  # 待接入真实的 B 站历史搜索关键词榜单
+    archive_sources: [NoriTang/trendradar, lqzxt/trendRadar, theslugger/TrendRadar, Internet Archive]
   missing_value: null
 
 sources:

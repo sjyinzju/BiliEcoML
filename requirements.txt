@@ -2,5 +2,11 @@ duckdb>=1.4
 polars>=1.35
 PyYAML>=6
 filelock>=3.13
-huggingface-hub>=1.0
+huggingface-hub>=2.6
 bpi-py>=0.3.1
+fsspec>=2023.5
+httpx>=0.28
+openpyxl>=3.1
+tzdata>=2025.2; sys_platform == "win32"
+pyarrow>=13
+aiohttp>=3.9
