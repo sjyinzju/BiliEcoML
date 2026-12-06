@@ -10,3 +10,7 @@ openpyxl>=3.1
 tzdata>=2025.2; sys_platform == "win32"
 pyarrow>=13
 aiohttp>=3.9
+beautifulsoup4>=4.12
+xlrd>=2.0.1
+Brotli>=1.1
+pypdf>=5

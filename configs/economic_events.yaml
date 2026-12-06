@@ -1,0 +1,161 @@
+# Source locators and extraction rules for public event notices.
+# Match reports document venue attendance. Price means listed minimum face value in CNY.
+bilibili_show:
+  - {id: 71422, category: 漫展}
+  - {id: 85938, key: bml-2024, city: 上海, category: 演出}
+  - {id: 106353, city: 上海, category: 演出}
+  - {id: 1001653, key: bw-2026, city: 上海, category: 漫展}
+
+damai:
+  - id: 900027495972
+    key: strawberry-dongguan-2025
+    start: 2025-05-02
+    end: 2025-05-04
+    dates_url: https://m.thepaper.cn/newsDetail_forward_30770093
+  - id: 886665750263
+    key: strawberry-foshan-2025
+    start: 2025-03-29
+    end: 2025-03-30
+    dates_url: https://www.foshannews.net/h/175/20250401/778077.html
+  - id: 966521516496
+    start: 2025-10-12
+    dates_url: https://sekainoowari.jp/info/2025/09/12/3517/
+  - id: 1007466337082
+    start: 2026-04-18
+    end: 2026-04-19
+    dates_url: https://www.mercedes-benzarena.com/newsinfo/217.html
+
+organizer_official:
+  - key: chinajoy-2024
+    name: 2024 ChinaJoy
+    category: 数字娱乐展
+    city: 上海
+    start: 2024-07-26
+    end: 2024-07-29
+    url: https://japanese.shanghai.gov.cn/ja-ExpoHighlights/20240801/54b00e3e688648f6a0cbebd85ff7df3f.html
+    metrics: {attendance: '延べ(?P<amount>\d+)(?P<unit>万)(?P<tail>\d{1,4})人の来場者'}
+  - key: chinajoy-2025
+    name: 2025 ChinaJoy
+    category: 数字娱乐展
+    city: 上海
+    start: 2025-08-01
+    end: 2025-08-04
+    url: https://www.shanghai.gov.cn/nw4411/20250805/c36e099559204c648f037bdeb2252cfb.html
+    metrics: {attendance: '本届展会吸引观众(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: chinajoy-2026
+    name: 2026 ChinaJoy
+    category: 数字娱乐展
+    city: 上海
+    start: 2026-07-31
+    end: 2026-08-03
+    url: https://www.shanghai.gov.cn/nw15343/20260805/0ecb4db8baeb40f1965659ac669b4510.html
+    metrics: {attendance: '以创纪录的(?P<amount>[\d.]+)(?P<unit>万)参观人次圆满收官'}
+  - key: bw-2024
+    name: BilibiliWorld 2024
+    category: 漫展
+    city: 上海
+    start: 2024-07-12
+    end: 2024-07-14
+    url: https://paper.people.com.cn/zgcsb/pc/content/202507/21/content_30089164.html
+    metrics: {attendance: '2024年的(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: bw-2023
+    name: BilibiliWorld 2023
+    category: 漫展
+    city: 上海
+    start: 2023-07-21
+    end: 2023-07-23
+    url: https://paper.people.com.cn/zgcsb/pc/content/202507/21/content_30089164.html
+    metrics: {attendance: '参展人数从2023年的(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: bw-2025
+    name: BilibiliWorld 2025
+    category: 漫展
+    city: 上海
+    start: 2025-07-11
+    end: 2025-07-13
+    url: https://paper.people.com.cn/zgcsb/pc/content/202507/21/content_30089164.html
+    metrics: {attendance: '2024年的[\d.]+万人次，增长到今年的(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: bw-2026
+    name: BilibiliWorld 2026
+    category: 漫展
+    city: 上海
+    start: 2026-07-10
+    end: 2026-07-12
+    url: https://www.shanghai.gov.cn/nw4411/20260713/4b553052a17541e997bcb2c722f6dd9c.html
+    metrics: {attendance: '[\d]+多个国家及地区的(?P<amount>[\d.]+)(?P<unit>万)人次参展'}
+  - key: f1-china-2024
+    name: 2024 F1 中国大奖赛
+    category: 赛车赛事
+    city: 上海
+    start: 2024-04-19
+    end: 2024-04-21
+    url: https://www.shanghai.gov.cn/nw4411/20260313/64dd4837fa954ea98276127dff13fce3.html?siteId=1
+    metrics: {attendance: '2024年，F1中国大奖赛回归的第一年，现场观众数(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: f1-china-2025
+    name: 2025 F1 中国大奖赛
+    category: 赛车赛事
+    city: 上海
+    start: 2025-03-21
+    end: 2025-03-23
+    url: https://www.shanghai.gov.cn/nw4411/20260313/64dd4837fa954ea98276127dff13fce3.html?siteId=1
+    metrics: {attendance: '2025年，现场观众数(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: f1-china-2026
+    name: 2026 F1 中国大奖赛
+    category: 赛车赛事
+    city: 上海
+    start: 2026-03-13
+    end: 2026-03-15
+    url: https://www.shanghai.gov.cn/nw31406/20260317/8369a516aaad42589f0582ca9eb9fed5.html
+    metrics: {attendance: '(?P<amount>[\d.]+)(?P<unit>万)车迷至现场观赛'}
+  - key: strawberry-dongguan-2025
+    name: 2025 东莞超级草莓音乐节
+    category: 音乐节
+    city: 东莞
+    start: 2025-05-02
+    end: 2025-05-04
+    url: https://m.thepaper.cn/newsDetail_forward_30770093
+    metrics: {attendance: '(?P<amount>[\d.]+)(?P<unit>万)名观众，在蓝天白云'}
+  - key: china-open-2025
+    name: 2025 中国网球公开赛
+    category: 网球赛事
+    city: 北京
+    start: 2025-09-14
+    end: 2025-10-05
+    url: https://www.xinhuanet.com/sports/20251005/e68d0488eef24639a669ae94711c79d9/c.html
+    metrics:
+      attendance: '国家网球中心入园总人数为(?P<amount>[\d.]+)(?P<unit>万)人'
+      revenue: '今年中网的整体票房为(?P<amount>[\d.]+)(?P<unit>万)元'
+  - key: ittf-mixed-worldcup-chengdu-2025
+    name: 2025 成都国际乒联混合团体世界杯
+    category: 乒乓球赛事
+    city: 成都
+    start: 2025-11-30
+    end: 2025-12-07
+    url: https://www.sport.gov.cn/n20001280/n20067608/n20067635/c29298960/content.html
+    metrics:
+      tickets_sold: '本届赛事共售出门票(?P<amount>[\d.]+)(?P<unit>万)张'
+      revenue: '门票收入约(?P<amount>[\d.]+)(?P<unit>万)元'
+  - key: hangzhou-asian-games-2023
+    name: 杭州第十九届亚洲运动会
+    category: 综合体育赛事
+    city: 杭州
+    start: 2023-09-23
+    end: 2023-10-08
+    date: 2023-10-01
+    frequency: daily
+    url: https://www.pazjw.gov.cn/yaowen/202310/t20231009_26325218.shtml
+    metrics: {attendance: '10月1日，入场观众高达(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: caa-class-ab-road-races
+    name: 中国田协 A／B 类认证路跑赛事
+    category: 路跑赛事完赛人次
+    start: 2025-01-01
+    end: 2025-12-31
+    frequency: yearly
+    url: https://www.sport.gov.cn/n20001280/n20067662/n20067613/c29518903/content.html
+    metrics: {attendance: '2025年中国田径协会A、B类认证赛事总完赛(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: jiangsu-city-football-2025
+    name: 2025 江苏省城市足球联赛
+    category: 城市足球联赛
+    start: 2025-05-10
+    end: 2025-11-01
+    url: https://news.cctv.cn/2025/11/04/ARTI74OxXoiYQ4X5tGotLl6g251104.shtml
+    metrics: {attendance: '场比赛现场观众总数(?P<amount>[\d.]+)(?P<unit>万)人次'}

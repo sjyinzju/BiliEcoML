@@ -1,0 +1,197 @@
+# BiliEcoML 经济需求数据：沿用六类精简字段，配置与 research.yaml 配套。
+period: {start: '2020-01-01', end: '2026-08-31'}
+timezone: Asia/Shanghai
+storage:
+  root: EconomicData
+  format: parquet
+  compression: zstd
+  query_engine: duckdb
+  partition_path: '{category}/{source}/{frequency}/{year}/{year_month}.parquet'
+  period_basis: observed_period_start
+  object_id: '{category}:{object_key}'
+  dedup_key: [entity_id, date]
+  missing_value: null
+collection:
+  scope: 全部可获得且符合研究期的经济对象与历史观测
+  frequencies: [daily, weekly, monthly, quarterly, yearly, irregular]
+  preferred_frequencies: [daily, weekly, monthly]
+  paid_access: false
+  excluded_sources: [cnopendata]
+  storage_policy: 流式读取、分批聚合、增量写入、断点续采，及时清理缓存
+  rules:
+    - 不填造缺失历史数据，不用当前累计量回填过去，不将低频数据拆成日度数据。
+    - 每个来源及频率独立保存，在采集配置或报告中记录单位、地区口径、实际值与估计值区别。
+    - 仅在确认观测覆盖的情况下记录零值；访问受限或缺失保留为空。
+    - 不保存评价正文、用户身份、商品图片、网页原件等非必要内容。
+    - 活动仅有名称、日期或票价时作为对象信息，不视为实际需求观测。
+    - 评价量、在线人数、迁徙指数分别作为代理指标，不视为销量或游客人数。
+    - 遵守数据许可、访问权限和接口限额，不启动付费服务。
+    - 潮流关系在后续 TrendData 生成，不依据经济结果筛选采集对象。
+tables:
+  products:
+    unit: 商品-统计期
+    fields:
+      entity_id: string
+      name: string
+      category: string
+      brand: string
+      ip_name: string
+      is_collaboration: boolean
+      date: date
+      sales_volume: float64
+      sales_amount: float64
+      price: float64
+    sources:
+      cnopendata:
+        enabled: false
+        url: https://www.cnopendata.com/data/m/recent/E-commerce.html
+        targets: [商品名称, 品类, 品牌, 月销量, 月销售额, 价格]
+        note: 待用户提供授权数据；IP及联名属性后续提取。
+  games:
+    unit: 游戏-统计期
+    fields:
+      entity_id: string
+      name: string
+      category: string
+      release_date: date
+      date: date
+      sales_volume: float64
+      revenue: float64
+      active_players: float64
+      new_reviews: int64
+      downloads: int64
+      price: float64
+    sources:
+      steam:
+        enabled: true
+        url: https://partner.steamgames.com/doc/store/getreviews
+        targets: [游戏ID, 名称, 游戏类别, 发售日期, 新增评价量]
+        note: 优先简体中文购买者评价，按真实发表日期聚合；语言不等于国籍。去重后仅保存计数，区分评价口径；当前价格不得回填历史。
+      steamcharts:
+        enabled: true
+        url: https://steamcharts.com/
+        targets: [历史在线玩家]
+        note: 保留实际统计频率与平均/峰值口径，分开存储。
+      gamalytic:
+        enabled: true
+        url: https://api.gamalytic.com/reference/
+        targets: [可访问的历史在线人数, 价格, 销量估计, 收入估计]
+        note: 仅使用免费权限及配额，历史权限不足则跳过对应指标。
+  movies:
+    unit: 电影-统计期
+    fields:
+      entity_id: string
+      name: string
+      category: string
+      release_date: date
+      date: date
+      box_office: float64
+      audience_count: int64
+      screening_count: int64
+      occupancy_rate: float64
+    sources:
+      cnopendata:
+        enabled: false
+        url: https://www.cnopendata.com/data/m/recent/movie-box-office.html
+        targets: [电影基本信息, 日票房, 排片, 观影人次, 上座率]
+  tourism:
+    unit: 地区或景区-统计期
+    fields:
+      entity_id: string
+      name: string
+      category: string
+      city: string
+      date: date
+      visitor_count: int64
+      migration_in: float64
+      travel_activity: float64
+      revenue: float64
+    sources:
+      baiduqianxi:
+        enabled: true
+        url: https://github.com/baisebaoma/baiduqianxi
+        targets: [城市历史日度迁入规模指数, 可取得的城内出行强度]
+        note: 优先历史趋势接口批量读取，不下载城市间完整OD矩阵；出行强度须核实独立来源。
+      local_tourism_official:
+        enabled: true
+        targets: [城市游客量, 景区实际客流, 旅游收入]
+        note: 文旅部门公开统计，按原统计期保存。
+  events:
+    unit: 活动或赛事-统计期
+    fields:
+      entity_id: string
+      name: string
+      category: string
+      city: string
+      date: date
+      start_date: date
+      end_date: date
+      tickets_sold: int64
+      attendance: int64
+      revenue: float64
+      price: float64
+    sources:
+      cnopendata:
+        enabled: false
+        url: https://www.cnopendata.com/catalogs/pe
+        targets: [体育赛事, 活动日期, 实际参赛人数]
+      bilibili_show:
+        enabled: true
+        url: https://show.bilibili.com/
+        targets: [漫展, 电竞赛事, 演出, 举办日期, 城市, 票价, 可核实售票量]
+      damai:
+        enabled: true
+        url: https://www.damai.cn/
+        targets: [演唱会, 音乐节, 展览, 体育及文化活动, 举办日期, 城市, 票价, 可核实售票量]
+      organizer_official:
+        enabled: true
+        targets: [实际观众人数, 实际参与人数, 票房, 实际售票量]
+        note: 公开历史公告；仅活动元数据不能作为需求标签，预计人数与实际人数分开。
+  services:
+    unit: 服务对象-统计期
+    fields:
+      entity_id: string
+      name: string
+      category: string
+      city: string
+      date: date
+      order_count: int64
+      revenue: float64
+      visitor_count: int64
+      price: float64
+      occupancy_rate: float64
+      review_count: int64
+    sources:
+      metrodb:
+        enabled: true
+        url: https://metrodb.org/
+        targets: [城市历史日度地铁客运量]
+      metrowatch:
+        enabled: true
+        url: https://metrowatch.net/
+        targets: [城市历史日度地铁客运量]
+        note: 补齐MetroDB缺口，与相同城市日期口径去重，不叠加。
+      metro_official:
+        enabled: true
+        targets: [各城市交通部门及地铁官方公布的历史客运量]
+      city_statistics:
+        enabled: true
+        url: https://data.stats.gov.cn/
+        additional_urls:
+          - https://tjj.sh.gov.cn/ydsj51/index.html
+          - https://tjj.beijing.gov.cn/
+        targets: [城市月度餐饮收入, 可取得的住宿及服务消费收入]
+        note: 区分当月与累计、限额以上与全口径；不混用。
+      mct_hotels:
+        enabled: true
+        url: https://sjfw.mct.gov.cn/site/dataservice/article
+        targets: [星级酒店营业收入, 平均房价, 出租率]
+        note: 保留季度或年度频率；按原统计地区及饭店范围记录。
+      dated_reviews:
+        enabled: true
+        urls:
+          - https://www.dianping.com/
+          - https://hotels.ctrip.com/
+          - https://huggingface.co/datasets/fact-den/trip-com-and-ctrip-hotel-reviews-sample-2026
+        targets: [商家或酒店名称, 城市, 类别, 当期新增评价量]
+        note: 仅有历史日期及明确覆盖的公开记录可用；小样本或近期截断数据不得当成完整历史评价总量。
