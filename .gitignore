@@ -1,6 +1,7 @@
 /BilibiliData/
 /EconomicData/
-/TrendData/
+/TrendData/*
+!/TrendData/trend_discovery.yaml
 /.state/
 .venv/
 venv/

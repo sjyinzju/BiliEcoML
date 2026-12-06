@@ -40,6 +40,36 @@ TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起�
 .\.venv\Scripts\python.exe -X utf8 -B -m scripts.init_research_data
 ~~~
 
+## B 站热梗与潮流发现
+
+[运行配置](TrendData/trend_discovery.yaml)引用 [研究字段规范](configs/research.yaml)。正式交付写入 `TrendData/trends.parquet`。各月语料、候选回查和规则验证都有断点。工作目录由配置指定，内部保留冻结规则、代表原文、反例、关系证据、分区传播窗口及规则可用日期。
+
+本地沿用项目环境，安装 `processing/requirements-trends.txt`。预计算向量直接传给 BERTopic 0.17.4，安装该包时使用 `--no-deps`。GPU 环境使用已有 CUDA PyTorch、Transformers、Polars 和项目运行依赖，只传分层样本文本。运行命令在项目根目录执行。
+
+~~~powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -m processing.trend_corpus --preset pilot
+& $py -m processing.trend_semantic embed --preset pilot
+& $py -m processing.trend_semantic cluster --preset pilot
+& $py -m processing.trend_corpus
+& $py -m processing.trend_lexical clauses
+& $py -m processing.trend_lexical learn
+& $py -m processing.trend_semantic embed
+& $py -m processing.trend_semantic cluster
+& $py -m processing.trend_graph
+& $py -m processing.trend_evidence retrieve
+& $py -m processing.trend_evidence validate
+& $py -m processing.trend_association
+& $py -m processing.trend_propagation build
+& $py -m processing.trend_audit
+& $py -m processing.trend_propagation publish
+~~~
+
+GB10 可在只有语义样本的目录中运行 `processing.trend_semantic embed --backend cuda --samples-only`。全期聚类读取试算选出的聚类粒度。复跑试算规则时，词法、图、回查、验证和时序命令同样接受 `--preset pilot`。
+
+在 `validate` 前，根据发现集原文将拟匹配的现象及语境写入对应工作目录的 `rules.json`。验证读取冻结规则。逻辑回归读取以真实 BV 为依据的 `weak_train.json` 和 `weak_validation.json`。确认、待定及关联裁决写入 `decisions.json`，随后可估计传播周期并开展独立热搜核查。验收结果见[潮流库验收报告](reports/trend_discovery_2026-12-06.md)。
+
+
 ## 本地查询
 
 环境使用 Python 3.11 及以上。首次配置时创建本地虚拟环境，再用 `python -m pip install -r requirements.txt` 安装依赖。在项目根目录查询。

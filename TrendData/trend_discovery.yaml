@@ -1,0 +1,96 @@
+study: configs/research.yaml
+inputs:
+  videos:
+    table: videos
+    text: [title, description, tags, topic]
+    date: publish_date
+    region: category
+  interactions:
+    table: interactions
+    text: text
+    date: date
+    type: content_type
+    channels: [comment, danmaku]
+  hot_search:
+    table: hot_search
+    use: independent_audit_after_freeze
+output: TrendData/trends.parquet
+
+observation:
+  strata: [date, region, channel]
+  unit:
+    video: distinct_bvid_with_usable_video_text
+    comment: distinct_bvid_with_usable_comment_text_on_date
+    danmaku: distinct_bvid_with_usable_danmaku_text_on_date
+  unknown_region: "（分区缺失）"
+  interaction_link: known_bvid_and_event_date_on_or_after_publish_date
+  empty_stratum: missing
+  video_break: '2025-02-01'
+  interaction_collection_boundaries: ['2025-11-01', '2025-12-01', '2026-01-01']
+  cross_period_weights: equal_for_regions_observed_on_both_sides
+  interaction_depth: unique_normalized_messages_per_bvid_day_channel
+
+split:
+  method: polars_hash_bvid
+  seed: 42
+  holdout_buckets: 2
+  total_buckets: 10
+
+discovery:
+  lexical:
+    method: character_and_jieba_word_ngrams_tfidf_skipgram_and_stratified_cooccurrence
+    sample_per_month_region_channel: 24
+    pilot_sample_per_month_region_channel: 32
+    sample_seed: 137
+    character_ngrams: [3, 8]
+    word_ngrams: [1, 3]
+    vector_size: 120
+    word2vec_epochs: 6
+    context_radius_words: 5
+    review_terms_per_month_channel: 36
+    # 上限决定一次并行回查的宽度，不决定是否流行。
+    review_terms_per_month_region_channel: 4
+  semantic:
+    method: independent_stratified_sample_bge_m3_bertopic
+    sample_per_month_region_channel: 3
+    pilot_sample_per_month_region_channel: 6
+    sample_seed: 293
+    model: BAAI/bge-m3
+    cuda_revision: 142964af7e05de16511657561de8e8750fc153a0
+    umap_input_dimensions: 128
+    cpu_onnx: onnx-community/bge-m3-ONNX
+    cpu_revision: 25b9af8e87a38eb120cfe87125383677b9cd309e
+    cpu_weights: onnx/model_int8.onnx
+    max_tokens: 96
+    umap_neighbors: 15
+    hdbscan_sizes_to_compare_in_pilot: [7, 12, 20]
+    hdbscan_min_samples: 4
+    distinct_bv_examples: 12
+  graph:
+    method: quarterly_context_graph_leiden_with_bge_skipgram_frequency_and_reuse_evidence
+    context_neighbors: 7
+    word_neighbors: 5
+  association:
+    method: multinomial_logistic_regression_with_corpus_evidence_weak_labels
+    validation: independent_bvid_and_context_controls
+  evidence:
+    method: pairwise_usage_review_with_same_word_controls_and_holdout_bv
+    context_chars: 96
+    examples_per_query: 12
+
+propagation:
+  baseline: negative_binomial_log_n_offset_by_channel_region_and_coverage_regime
+  depth_selection: bic_on_same_depth_cells
+  state_selection: gaussian_hmm_bic_one_or_two_states
+  comparable_region_weights: equal
+  windows: discovery_hmm_with_heldout_negative_binomial_tail_and_bh_correction
+
+runtime:
+  work_dir: BilibiliData/.state/trend_discovery
+  model_dir: BilibiliData/.state/trend_discovery/model
+  permanent_evidence: BilibiliData/.state/trend_discovery/evidence.json
+  pilot_months: ['2025-01', '2025-02']
+  batch_rows: 131072
+  working_text_chars: 320
+  local: {polars_threads: 6, onnx_threads: 6, embedding_batch: 12, word2vec_workers: 4, propagation_workers: 3}
+  gb10: {nodes: 1, device: cuda, dtype: float16, embedding_batch: 128, transfer: sampled_text_and_embeddings}
