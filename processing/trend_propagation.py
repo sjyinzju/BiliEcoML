@@ -361,6 +361,11 @@ def publish(run):
     study = read_json(run.work / "propagation.json")
     assert study["months"] == run.months
     assert len(study["confirmed"]) > 0
+    if (run.work / "run_evidence.json").exists():
+        study.update(read_json(run.work / "run_evidence.json"))
+    counts = pl.scan_parquet([
+        run.work / "matched" / f"{month}.parquet" for month in run.months
+    ]).select("key", "date", "holdout").unique().collect(engine="streaming")
     evidence = ROOT / run.runtime["permanent_evidence"]
     previous = read_json(evidence) if evidence.exists() else {}
     existing_records = {row["rule"]["key"]: row for row in previous.get("confirmed", []) if "trend_id" in row}
@@ -373,6 +378,24 @@ def publish(run):
     published_at = datetime.now(ZoneInfo(run.study["timezone"])).isoformat(timespec="seconds")
     study["published_at"] = published_at
     finalized, old = [], {}
+    for row in study["confirmed"]:
+        rule, timeline = row["rule"], row["time"]
+        first_replicated = timeline.get("first_replicated_month_onset")
+        if first_replicated and first_replicated < timeline["start_date"]:
+            timeline["start_date"] = first_replicated
+            timeline["date_basis"] = "first_replicated_usage_and_calibrated_windows"
+        if timeline["end_date"]:
+            end = date.fromisoformat(timeline["end_date"])
+            later = counts.filter((pl.col("key") == rule["key"]) & (pl.col("date") > end))
+            corroborated_later = (
+                later.group_by(pl.col("date").dt.strftime("%Y-%m")).agg(pl.col("holdout").n_unique().alias("cohorts"))
+                .filter(pl.col("cohorts") == 2).height
+            )
+            if corroborated_later:
+                timeline["end_date"] = None
+                timeline["end_censored_reason"] = "independent_usage_after_last_detected_active_window"
+        for field, size in (("discovery_examples", 8), ("conditional_examples", 6), ("control_examples", 6)):
+            rule[field] = rule.get(field, [])[:size]
     for row in sorted(study["confirmed"], key=lambda item: (item["time"]["start_date"], item["rule"]["name"])):
         rule, timeline = row["rule"], row["time"]
         trend_id = existing_ids.get(rule["key"]) or existing_names.get(rule["name"])

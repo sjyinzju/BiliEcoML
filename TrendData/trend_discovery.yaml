@@ -89,6 +89,7 @@ runtime:
   work_dir: BilibiliData/.state/trend_discovery
   model_dir: BilibiliData/.state/trend_discovery/model
   permanent_evidence: BilibiliData/.state/trend_discovery/evidence.json
+  permanent_propagation: BilibiliData/.state/trend_discovery/propagation.parquet
   pilot_months: ['2025-01', '2025-02']
   batch_rows: 131072
   working_text_chars: 320
