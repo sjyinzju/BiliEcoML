@@ -39,7 +39,7 @@ class Record:
 
 def sample_records(records, tiers, seed):
     """Cover months, then days, then allocate extra draws by remaining counts."""
-    unique = {(row.scope, row.source_id): row for row in records}
+    unique = {(row.scope, row.source_id): row for row in records if row.text and row.text.strip()}
     total = len(unique)
     tier = next(
         tier for tier in tiers
@@ -110,7 +110,8 @@ def merge_samples(store, incoming, groups):
             rows = pl.concat([existing, rows])
         scratch = path.with_suffix(".parquet.tmp")
         try:
-            rows.unique(subset=rule["dedup_key"], keep="last").select(columns).sink_parquet(
+            # Incoming groups have already been deduplicated using their source identifiers.
+            rows.select(columns).sink_parquet(
                 scratch, compression=store.storage["compression"], engine="streaming"
             )
             scratch.replace(path)

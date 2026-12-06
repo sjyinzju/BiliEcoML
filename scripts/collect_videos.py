@@ -11,7 +11,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from shutil import disk_usage
 from urllib.error import HTTPError
@@ -325,22 +325,26 @@ def read_additional(store: ParquetStore, source: Path) -> None:
 
 
 def from_related(
-    store: ParquetStore, state: Path, timezone: str, seed_path: Path | None
+    store: ParquetStore, state: Path, timezone: str, seed_path: Path | None,
+    *, seeds: list[str] | None = None, until: date | None = None,
 ) -> None:
     local_time = ZoneInfo(timezone)
-    known = store.scan("videos").select("bvid", "publish_date", "category")
-    if seed_path:
-        observed = pl.scan_parquet(seed_path).select(
-            "bvid", pl.col("publish_date_utc").alias("publish_date"), "category"
-        )
-        known = pl.concat([known, observed])
-    known = known.filter(pl.col("publish_date").is_between(store.start, store.end))
-    monthly = known.group_by(pl.col("publish_date").dt.strftime("%Y-%m").alias("month")).agg(
-        pl.col("bvid").sort().first()
-    ).sort("month").collect()
+    if seeds is None:
+        known = store.scan("videos").select("bvid", "publish_date", "category")
+        if seed_path:
+            observed = pl.scan_parquet(seed_path).select(
+                "bvid", pl.col("publish_date_utc").alias("publish_date"), "category"
+            )
+            known = pl.concat([known, observed])
+        known = known.filter(pl.col("publish_date").is_between(store.start, store.end))
+        monthly = known.group_by(pl.col("publish_date").dt.strftime("%Y-%m").alias("month")).agg(
+            pl.col("bvid").sort().first()
+        ).sort("month").collect()
+        seeds = monthly["bvid"].to_list()
     checkpoint = state / "related-seeds.txt"
     completed = set(checkpoint.read_text(encoding="utf-8").splitlines()) if checkpoint.is_file() else set()
-    pending = [bvid for bvid in monthly["bvid"] if bvid not in completed]
+    pending = [bvid for bvid in seeds if bvid not in completed]
+    latest = until or store.end
     rows, batch = [], []
     endpoint = "https://api.bilibili.com/x/web-interface/archive/related?bvid="
     headers = {
@@ -355,7 +359,7 @@ def from_related(
     def flush() -> None:
         if batch:
             frame = pl.DataFrame(rows, schema=store.schema("videos"), orient="row")
-            partition_rows(store, frame.lazy())
+            partition_rows(store, frame.lazy(), align_dates=until is not None)
             with checkpoint.open("a", encoding="utf-8") as output:
                 output.writelines(f"{bvid}\n" for bvid in batch)
             print(f"Bilibili related: {len(batch)} seeds; {len(rows):,} video observations", flush=True)
@@ -373,6 +377,11 @@ def from_related(
                     print(f"Bilibili related paused at HTTP {error.code}", flush=True)
                     break
                 raise
+            except RemoteDisconnected:
+                if until is None:
+                    raise
+                print("Bilibili related paused after remote disconnect", flush=True)
+                break
             status = payload.get("code")
             if status in {-352, -412, -509}:
                 print(f"Bilibili related paused at platform code {status}", flush=True)
@@ -383,7 +392,7 @@ def from_related(
                     if not isinstance(stamp, int) or stamp <= 0:
                         continue
                     published = datetime.fromtimestamp(stamp, local_time).date()
-                    if store.start <= published <= store.end:
+                    if store.start <= published <= latest:
                         rows.append((
                             video.get("bvid"), video.get("title") or None, video.get("desc") or None,
                             None, video.get("tname") or None, None, published,

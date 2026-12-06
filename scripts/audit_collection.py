@@ -1,13 +1,14 @@
 """Report coverage and field completeness for the four raw Parquet tables."""
 
 import argparse
-from datetime import date
+import csv
+from datetime import date, timedelta
 from pathlib import Path
 
 from database import COLUMN_TYPES, ParquetStore
 
 
-def report(store: ParquetStore) -> str:
+def report(store: ParquetStore, daily_output: Path | None = None) -> str:
     months = [
         f"{year:04d}-{month:02d}"
         for year in range(store.start.year, store.end.year + 1)
@@ -17,6 +18,7 @@ def report(store: ParquetStore) -> str:
     tables = [name for name, table in store.tables.items() if table["stage"] == "raw"]
     summary, missing, by_table = [], [], {}
     total_size = 0
+    by_day = {}
     with store.connect() as connection:
         for table in tables:
             fields = list(store.schema(table))
@@ -26,13 +28,20 @@ def report(store: ParquetStore) -> str:
             if actual != expected:
                 raise ValueError(f"{table} 的字段顺序或类型与配置不一致")
             day = store.storage["tables"][table]["partition_date"]
-            rows = connection.sql(f"""
-                SELECT strftime("{day}", '%Y-%m') AS month,
-                       count(*), min("{day}"), max("{day}"), count(DISTINCT "{day}")
-                FROM {table}
-                GROUP BY 1
-                ORDER BY 1
+            daily_counts = connection.sql(f"""
+                SELECT "{day}", count(*) FROM {table} GROUP BY 1 ORDER BY 1
             """).fetchall()
+            monthly = {}
+            for observed_date, count in daily_counts:
+                if observed_date is None or not store.start <= observed_date <= store.end:
+                    raise ValueError(f"{table} contains a date outside the research period")
+                month = observed_date.strftime("%Y-%m")
+                month_counts = monthly.setdefault(month, [0, observed_date, observed_date, 0])
+                month_counts[0] += count
+                month_counts[2] = observed_date
+                month_counts[3] += 1
+            rows = [(month, *counts) for month, counts in monthly.items()]
+            by_day[table] = dict(daily_counts)
             paths = store._partition_paths(table)
             populated_files = {path.stem for path in paths}
             total = sum(row[1] for row in rows)
@@ -82,6 +91,14 @@ def report(store: ParquetStore) -> str:
             FROM interactions GROUP BY 1 ORDER BY 1
         """).fetchall()
 
+    if daily_output is not None:
+        with daily_output.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(["date", *tables])
+            for offset in range((store.end - store.start).days + 1):
+                day = store.start + timedelta(days=offset)
+                writer.writerow([day, *(by_day[table].get(day, 0) for table in tables)])
+
     lines = [
         "## 本地落盘统计", "",
         "| 表 | 记录 | 磁盘占用 | 有记录月份 | 有记录日期 | 日期范围 |",
@@ -118,8 +135,9 @@ def report(store: ParquetStore) -> str:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="输出 Markdown 到指定文件")
+    parser.add_argument('--daily-output', type=Path, help='各表逐日记录数 CSV')
     args = parser.parse_args()
-    output = report(ParquetStore())
+    output = report(ParquetStore(), args.daily_output)
     if args.output:
         args.output.write_text(output, encoding="utf-8")
     else:

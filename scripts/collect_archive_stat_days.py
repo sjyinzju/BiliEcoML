@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 import polars as pl
 
 from collect_everyday import CHINA_TIME, aid_to_bvid
-from collect_hot_search import REQUEST_HEADERS, WAYBACK, response_json
+from collect_hot_search import REQUEST_HEADERS, WAYBACK, cdx_index
 from database import Checkpoint, ParquetStore
 
 
@@ -59,19 +59,22 @@ def rate_delay(header: str | None) -> float:
         return 30
 
 
-def collect(project: ParquetStore, output: ParquetStore, end: date) -> None:
+def collect(project: ParquetStore, output: ParquetStore, end: date, start: date | None = None) -> None:
     end = min(end, project.end)
+    window_start = max(project.start, start or project.start)
     stream = f"internet_archive/archive_stat/{end.isoformat()}"
+    if window_start != project.start:
+        stream += f'/from-{window_start.isoformat()}'
     cursor = output.read_checkpoint(stream)
     if cursor == "complete":
         return
     existing = set(project.scan("stats").select("date").unique().collect()["date"])
     next_request = 0.0
 
-    month = project.start.replace(day=1)
+    month = window_start.replace(day=1)
     while month <= end:
         last_day = month.replace(day=monthrange(month.year, month.month)[1])
-        month_start = max(project.start, month)
+        month_start = max(window_start, month)
         month_end = min(end, last_day)
         month_label = month.strftime("%Y-%m")
         month = last_day + timedelta(days=1)
@@ -90,7 +93,7 @@ def collect(project: ParquetStore, output: ParquetStore, end: date) -> None:
             "filter": "statuscode:200", "collapse": "digest", "fl": "timestamp,original,mimetype,length",
         })
         print(f"Archive stat {month_label} looking for {len(missing):,} missing dates", flush=True)
-        index = response_json(f"{WAYBACK}/cdx/search/cdx?{query}", timeout=30)
+        index = cdx_index(query)
         groups = {}
         for stamp, original, mime, length in index[1:]:
             if mime != "application/json" or not length.isdecimal() or int(length) < 250:
@@ -130,6 +133,7 @@ def collect(project: ParquetStore, output: ParquetStore, end: date) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--staging-dir", type=Path, help="Write to an isolated data directory")
+    parser.add_argument("--start", type=date.fromisoformat)
     parser.add_argument("--end", type=date.fromisoformat, default=date(2020, 9, 30))
     args = parser.parse_args()
     project = ParquetStore()
@@ -138,7 +142,7 @@ def main() -> None:
         output = ParquetStore()
         output.data_root = args.staging_dir.resolve()
         output.checkpoint_file = output.data_root / ".state" / "checkpoints.json"
-    collect(project, output, args.end)
+    collect(project, output, args.end, args.start)
 
 
 if __name__ == "__main__":

@@ -9,10 +9,12 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
+from xml.etree import ElementTree
 
 import polars as pl
 
@@ -164,23 +166,29 @@ def search_entries(payload: dict):
             yield keyword.strip(), rank, heat
 
 
-def collect_wayback(store: ParquetStore, all_captures: bool, missing_days: bool = False) -> None:
+def collect_wayback(
+    store: ParquetStore, all_captures: bool, missing_days: bool = False, *, covered_app: bool = False,
+) -> None:
     stream = "internet_archive/hot_search/all" if all_captures else "internet_archive/hot_search/daily"
     if missing_days:
         stream += "/missing-days"
+    if covered_app:
+        stream += "/app-covered"
     cursor = store.read_checkpoint(stream)
     if cursor == "complete":
         return
+    start = max(store.start, date(2025, 11, 1)) if covered_app else store.start
+    endpoints = (SEARCH_ENDPOINTS[1],) if covered_app else SEARCH_ENDPOINTS
     covered = set()
-    if missing_days:
+    if missing_days or covered_app:
         with store.connect() as connection:
             covered = {row[0] for row in connection.sql("SELECT DISTINCT date FROM hot_search").fetchall()}
     groups = {}
     months = {}
-    for endpoint in SEARCH_ENDPOINTS:
+    for endpoint in endpoints:
         query = urlencode({
             "url": endpoint,
-            "from": (store.start - timedelta(days=1)).strftime("%Y%m%d"),
+            "from": (start - timedelta(days=1)).strftime("%Y%m%d"),
             "to": store.end.strftime("%Y%m%d"),
             "output": "json", "filter": "statuscode:200", "collapse": "digest",
         })
@@ -189,7 +197,8 @@ def collect_wayback(store: ParquetStore, all_captures: bool, missing_days: bool 
             captured_at = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
             seen_on = captured_at.astimezone(CHINA_TIME).date()
             month = seen_on.isoformat()[:7]
-            if store.start <= seen_on <= store.end and seen_on not in covered and (cursor is None or month > cursor):
+            eligible = (seen_on in covered) == covered_app
+            if start <= seen_on <= store.end and eligible and (cursor is None or month > cursor):
                 groups.setdefault((seen_on, endpoint), []).append((stamp, original, mime, int(length)))
         print(f"Internet Archive indexes read {endpoint}", flush=True)
     for (seen_on, _), captures in groups.items():
@@ -260,9 +269,39 @@ def collect_wayback(store: ParquetStore, all_captures: bool, missing_days: bool 
     store.write("hot_search", hot_rows(store, []), checkpoint=Checkpoint(stream, cursor, "complete"))
 
 
+def collect_rsshub_archive(store: ParquetStore) -> None:
+    # RSSHub's archived feed retains the order of the official trending list.
+    stream = "internet_archive/rsshub/hot_search/20241001070415"
+    if store.read_checkpoint(stream):
+        return
+    capture = "/web/20241001070415id_/https://rsshub.app/bilibili/hot-search"
+    with urlopen(Request(WAYBACK + capture, headers=REQUEST_HEADERS), timeout=20) as response:
+        if not urlsplit(response.geturl()).path.startswith(capture):
+            raise ValueError("RSSHub capture redirected")
+        body = response.read(1_000_000)
+    if body.startswith(b"\x1f\x8b"):
+        body = gzip.decompress(body)
+    channel = ElementTree.fromstring(body).find("channel")
+    # The cached feed was built before the Internet Archive retrieval date.
+    observed_on = parsedate_to_datetime(channel.findtext("lastBuildDate")).astimezone(CHINA_TIME).date()
+    if not store.start <= observed_on <= store.end:
+        return
+    source = urlsplit(channel.findtext("link"))
+    if source.hostname != "api.bilibili.com" or source.path != "/x/web-interface/wbi/search/square":
+        raise ValueError("RSSHub feed does not identify the official search endpoint")
+    entries = []
+    for rank, item in enumerate(channel.findall("item"), 1):
+        keyword = item.findtext("title", "").strip()
+        if keyword:
+            entries.append((observed_on, keyword, rank, None))
+    if entries:
+        store.write("hot_search", hot_rows(store, entries), checkpoint=Checkpoint(stream, None, "complete"))
+    print(f"RSSHub archive {observed_on}: {len(entries):,} ranked keywords", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("trend-radar", "wayback", "all"), default="all")
+    parser.add_argument("--source", choices=("trend-radar", "wayback", "wayback-app-covered", "rsshub-archive", "all"), default="all")
     parser.add_argument("--every-wayback-capture", action="store_true", help="Replay all indexed captures instead of prioritizing daily coverage")
     parser.add_argument("--missing-days", action="store_true", help="Replay Wayback dates without existing rows")
     args = parser.parse_args()
@@ -271,6 +310,10 @@ def main() -> None:
         collect_trend_radar(store)
     if args.source in ("wayback", "all"):
         collect_wayback(store, args.every_wayback_capture, args.missing_days)
+    if args.source == "wayback-app-covered":
+        collect_wayback(store, False, covered_app=True)
+    if args.source == "rsshub-archive":
+        collect_rsshub_archive(store)
 
 
 if __name__ == "__main__":
