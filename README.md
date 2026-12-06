@@ -42,33 +42,57 @@ TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起�
 
 ## B 站热梗与潮流发现
 
-[运行配置](TrendData/trend_discovery.yaml)引用 [研究字段规范](configs/research.yaml)。正式交付写入 `TrendData/trends.parquet`。各月语料、候选回查和规则验证都有断点。工作目录由配置指定，内部保留冻结规则、代表原文、反例、关系证据、分区传播窗口及规则可用日期。
+[运行配置](TrendData/trend_discovery.yaml)引用[研究字段规范](configs/research.yaml)。语料、回查和传播结果按月恢复。BV 划分为发现、验证与最终抽查三组。候选来自词法提名、用户主动说明出处或复刻的文字，以及独立语义聚类。代表原文形成候选规则，留出 BV 提供同词对照和独立用法证据。语境模型判断两条原文是否复用了同一用法，逻辑回归使用发现侧正反例核验具体文化用法，传播模型估计活跃窗口。正式 Parquet 接收本次通过的现象。条件词、参考 BV、传播范围、逐轮窗口和规则发布时点保存在配置指定的本地证据中。
 
-本地沿用项目环境，安装 `processing/requirements-trends.txt`。预计算向量直接传给 BERTopic 0.17.4，安装该包时使用 `--no-deps`。GPU 环境使用已有 CUDA PyTorch、Transformers、Polars 和项目运行依赖，只传分层样本文本。运行命令在项目根目录执行。
+本地安装仓库依赖及 `processing/requirements-trends.txt`。在项目根目录运行。相关命令加 `--preset pilot` 可用代表月份检查语料、发现和验证。正式发布使用全期结果。
 
 ~~~powershell
 $py = '.\.venv\Scripts\python.exe'
-& $py -m processing.trend_corpus --preset pilot
-& $py -m processing.trend_semantic embed --preset pilot
-& $py -m processing.trend_semantic cluster --preset pilot
 & $py -m processing.trend_corpus
-& $py -m processing.trend_lexical clauses
-& $py -m processing.trend_lexical learn
+& $py -m processing.trend_lexical
+& $py -m processing.trend_lexical --named-uses
+& $py -m processing.trend_semantic sample
 & $py -m processing.trend_semantic embed
 & $py -m processing.trend_semantic cluster
-& $py -m processing.trend_graph
 & $py -m processing.trend_evidence retrieve
+& $py -m processing.trend_evidence review-inputs
+& $py -m processing.trend_evidence review-drift
+~~~
+
+采样文件在运行目录下的 `corpus/*.embedding.parquet`。GB10 可用 PyTorch、Transformers、PyArrow 和 NumPy 对这些分片运行 `processing.trend_semantic embed --samples-dir <样本目录> --model-dir <BGE-M3 权重目录>`。把分期投影向量回传到本地运行目录的 `embeddings` 即可执行语义聚类。模型修订记在运行配置。原文提议、成对检查和留出回查用同一个语境模型，可在 GB10 上运行。
+
+~~~powershell
+$run = 'BilibiliData/.state/trend_discovery/full'
+$reviewModel = '<Qwen3-4B-Instruct-2507 权重目录>'
+& $py -m processing.trend_association proposal "$run/review_inputs.json" "$run/proposal_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_association proposal "$run/review_drift.json" "$run/drift_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_association proposal "$run/review_named_uses.json" "$run/proposal_named_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_evidence draft
+& $py -m processing.trend_association pair "$run/pair_inputs.json" "$run/pair_reviews.jsonl" --model-dir $reviewModel
 & $py -m processing.trend_evidence validate
-& $py -m processing.trend_association
+& $py -m processing.trend_evidence named-draft
+& $py -m processing.trend_evidence validate-named
+& $py -m processing.trend_evidence integrate-named
 & $py -m processing.trend_propagation build
+& $py -m processing.trend_evidence verify-inputs
+& $py -m processing.trend_association verify "$run/verify_inputs.json" "$run/verify_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_propagation verify-groups
+& $py -m processing.trend_association verify "$run/verify_group_inputs.json" "$run/verify_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_evidence verify-named-inputs
+& $py -m processing.trend_association verify "$run/verify_named_inputs.json" "$run/verify_named_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_propagation verify-named-groups
+& $py -m processing.trend_association verify "$run/verify_named_group_inputs.json" "$run/verify_named_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_propagation describe-use-inputs
+& $py -m processing.trend_association describe-use "$run/verify_use_inputs.json" "$run/verify_use_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_propagation adjudicate
+& $py -m processing.trend_evidence verified-pair-inputs
+& $py -m processing.trend_association pair "$run/verified_pair_inputs.json" "$run/verified_pair_reviews.jsonl" --model-dir $reviewModel
+& $py -m processing.trend_evidence verified-pair-results
 & $py -m processing.trend_audit
 & $py -m processing.trend_propagation publish
 ~~~
 
-GB10 可在只有语义样本的目录中运行 `processing.trend_semantic embed --backend cuda --samples-only`。全期聚类读取试算选出的聚类粒度。复跑试算规则时，词法、图、回查、验证和时序命令同样接受 `--preset pilot`。
-
-在 `validate` 前，根据发现集原文将拟匹配的现象及语境写入对应工作目录的 `rules.json`。验证读取冻结规则。逻辑回归读取以真实 BV 为依据的 `weak_train.json` 和 `weak_validation.json`。确认、待定及关联裁决写入 `decisions.json`，随后可估计传播周期并开展独立热搜核查。验收结果见[潮流库验收报告](reports/trend_discovery_2026-12-06.md)。
-
+验收当次原文裁决和关系裁决保存在本地证据的 `release_adjudications` 与 `relation_adjudications`，复现该次裁决时可在运行目录中分别载入对应的同名 JSON 文件。表外观测语境及窗口见本地证据。
 
 ## 本地查询
 
