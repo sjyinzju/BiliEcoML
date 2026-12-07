@@ -22,6 +22,7 @@ CONFIG = ROOT / "TrendData" / "trend_discovery.yaml"
 STRATUM = ["date", "region", "channel", "holdout"]
 DEPTH_STRATUM = [*STRATUM, "depth"]
 DOC = ["bvid", *STRATUM, "text"]
+CORPUS_FORMAT = 3
 EMPTY_TEXT = r"^[\p{Z}\p{Cc}\p{Cf}]*$"
 DELIMITERS = r"""[\r\n，,。！？!?；;：:、/|\[\]【】《》「」『』〈〉（）()“”"<>]+"""
 REPLY_PREFIX = r"^\s*回复\s*@[^:\n]{1,80}\s*[:：]\s*"
@@ -74,12 +75,18 @@ class Run:
             for path in self.store._partition_paths(table):
                 info = path.stat()
                 self.partitions[table][path.stem] = (info.st_size, info.st_mtime_ns)
-        self.input_signature = hashlib.sha256(json.dumps(self.partitions, sort_keys=True).encode()).hexdigest()
+        identity = {
+            "format": CORPUS_FORMAT,
+            "partitions": self.partitions,
+            "region": self.cfg["inputs"]["videos"]["region"],
+            "unknown_region": self.cfg["observation"]["unknown_region"],
+        }
+        self.input_signature = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         revision = [relevant, self.input_signature]
         self.signature = hashlib.sha256(json.dumps(revision, sort_keys=True).encode()).hexdigest()
         sampling_fields = ("sample_seed", "sample_per_week_stratum")
         corpus_settings = {
-            "format": 2,
+            "format": CORPUS_FORMAT,
             "bounds": [day.isoformat() for day in self.bounds],
             "inputs": {key: self.cfg["inputs"][key] for key in ("videos", "interactions")},
             "unknown_region": self.cfg["observation"]["unknown_region"],
@@ -113,9 +120,8 @@ class Run:
         return (self.bucket(identity) < split["holdout_buckets"] + split["reference_buckets"]).alias("holdout")
 
     def region(self):
-        return pl.col(self.cfg["inputs"]["videos"]["region"]).fill_null(
-            self.cfg["observation"]["unknown_region"]
-        ).alias("region")
+        value = pl.col(self.cfg["inputs"]["videos"]["region"]).str.strip_chars()
+        return value.replace("", None).fill_null(self.cfg["observation"]["unknown_region"]).alias("region")
 
     def videos(self, month, *, context=False):
         spec = self.cfg["inputs"]["videos"]
