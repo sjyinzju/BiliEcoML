@@ -35,6 +35,7 @@ class EconomicStore:
         economic = research["economic_data"]
         config = yaml.safe_load((root / economic["schema"]).read_text(encoding="utf-8"))
         self.data_root = root / config["storage"]["root"]
+        self.trend_root = root / research["trend_data"]["directory"]
         self.state_dir = root / ".state" / "economic"
         self.tables = config["tables"]
         self.storage = config["storage"]
@@ -240,6 +241,13 @@ class EconomicStore:
                 if not include_auxiliary:
                     relation = relation.filter(f"NOT ({predicate})")
             relation.create_view(category)
+        paths = sorted((self.data_root / "products" / "_metadata").glob("*/*/????/????-??.parquet"))
+        if paths:
+            parts = "string_split(replace(filename, chr(92), '/'), '/')"
+            connection.read_parquet([str(path) for path in paths], filename=True).project(
+                f"* EXCLUDE (filename), list_extract({parts}, -4) AS source, "
+                f"list_extract({parts}, -3) AS frequency"
+            ).create_view("products_kleardata_metadata")
         return connection
 
     def audit(self) -> dict:
@@ -255,6 +263,7 @@ def main() -> None:
         collect.add_argument("--year", action="append", type=int)
         collect.add_argument("--object", action="append", help="正式 entity_id，可重复指定")
     commands.add_parser("audit")
+    commands.add_parser("audit-kleardata")
     commands.add_parser("clean-regions")
     commands.add_parser("query").add_argument("sql")
     args = parser.parse_args()
@@ -265,6 +274,10 @@ def main() -> None:
         parser.error("--object 须指定当前类别的 entity_id")
     if args.command == "audit":
         print(json.dumps(store.audit(), default=str, ensure_ascii=False, indent=2))
+    elif args.command == "audit-kleardata":
+        from scripts.economic_kleardata_audit import run_kleardata_audit
+
+        print(json.dumps(run_kleardata_audit(store), default=str, ensure_ascii=False, indent=2))
     elif args.command == "clean-regions":
         print(json.dumps(store.clean_regions(), ensure_ascii=False, indent=2))
     elif args.command == "query":

@@ -97,6 +97,11 @@ def run_audit(store):
             fields = table["fields"]
             roles = table["audit"]
             actual, proxy, controls = map(any_value, (roles["actual"], roles["proxy"], roles["control"]))
+            if estimated := roles.get("estimated_sources"):
+                estimated_source = f"source IN ({as_sql_strings(estimated)})"
+                raw_actual = actual
+                actual = f"({raw_actual} AND NOT {estimated_source})"
+                proxy = f"({proxy} OR ({raw_actual} AND {estimated_source}))"
             auxiliary = f"source IN ({as_sql_strings(store.auxiliary.get(category, ()))})"
             auxiliary = f"coalesce({auxiliary}, false)"
             indicators = f"({actual} OR {proxy})"

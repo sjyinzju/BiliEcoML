@@ -21,8 +21,21 @@ PRODUCTS = {
 
 
 def collect(store, sources):
-    if sources and sources != {SOURCE}:
-        raise ValueError(f"未知商品数据源：{', '.join(sorted(sources - {SOURCE}))}")
+    available = {
+        source for source, config in store.tables[CATEGORY]["sources"].items() if config["enabled"]
+    }
+    requested = sources or {SOURCE}
+    if unknown := requested - available:
+        raise ValueError(f"未知或未启用的商品数据源：{', '.join(sorted(unknown))}")
+    if SOURCE in requested:
+        collect_nbs(store)
+    if paid := requested - {SOURCE}:
+        from scripts.economic_kleardata import collect as collect_kleardata
+
+        collect_kleardata(store, paid)
+
+
+def collect_nbs(store):
     with httpx.Client(timeout=16, follow_redirects=True) as client:
         reports = retail_reports(store, client)
         total = 0

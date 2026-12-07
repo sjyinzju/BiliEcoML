@@ -24,7 +24,7 @@ collection:
       metro_macao_lrt_avg, metro_taipei_daily, metro_taipei_monthly]
   frequencies: [daily, weekly, monthly, quarterly, yearly, irregular]
   preferred_frequencies: [daily, weekly, monthly]
-  paid_access: false
+  paid_sources: [kleardata_jd, kleardata_tmall, kleardata_douyin, kleardata_pdd]
   excluded_sources: [cnopendata]
   storage_policy: 流式读取、分批聚合、增量写入、断点续采，及时清理缓存
   rules:
@@ -34,14 +34,15 @@ collection:
     - 不保存评价正文、用户身份、商品图片、网页原件等非必要内容。
     - 活动仅有名称、日期或票价时作为对象信息，不视为实际需求观测。
     - 明确大陆地域的评价量、在线人数、迁徙及出行强度用作代理。全球在线与简体中文 Steam 评价为辅助资料。
-    - 遵守数据许可、访问权限和接口限额，不启动付费服务。
+    - 遵守数据许可、访问权限和接口限额。KlearData 使用已授权 Credits，显式指定来源才执行，不购买套餐或充值。
     - 潮流关系在后续 TrendData 生成，不依据经济结果筛选采集对象。
 tables:
   products:
-    unit: 商品-统计期
+    unit: 经济对象-统计期
     audit:
       actual: [sales_volume, sales_amount]
       proxy: []
+      estimated_sources: [kleardata_jd, kleardata_tmall, kleardata_douyin, kleardata_pdd]
       control: [price]
     fields:
       entity_id: string
@@ -76,6 +77,26 @@ tables:
           '2022-03-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202204/t20220418_1829719.html
           '2023-06-01': https://www.stats.gov.cn/sj/zxfb/202307/t20230715_1941269.html
           '2026-06-01': https://www.stats.gov.cn/sj/zxfb/202607/t20260715_1964127.html
+      kleardata_jd:
+        enabled: true
+        dataset: jd
+        url: https://docs.kleardata.ai/capabilities/dataset%3Ajd
+        note: 京东大陆自然月监测销售。销售额为券后人民币元，保留原始商品和店铺等标识。
+      kleardata_tmall:
+        enabled: true
+        dataset: tmall
+        url: https://docs.kleardata.ai/capabilities/dataset%3Atmall
+        note: 天猫数据集自然月监测销售。销量为 count、券后人民币销售额为 discount_sales。保留平台和店铺及直播、百亿补贴标识。
+      kleardata_douyin:
+        enabled: true
+        dataset: douyin
+        url: https://docs.kleardata.ai/capabilities/dataset%3Adouyin
+        note: 抖音大陆自然月监测销售。使用来源销量 volume 和销售额 sales，保留口径、重复处理和认证状态。
+      kleardata_pdd:
+        enabled: true
+        dataset: pdd
+        url: https://docs.kleardata.ai/capabilities/dataset%3Apdd
+        note: 拼多多大陆自然月监测数据，查询和历史月份由实际数据集授权决定。
       cnopendata:
         enabled: false
         url: https://www.cnopendata.com/data/m/recent/E-commerce.html

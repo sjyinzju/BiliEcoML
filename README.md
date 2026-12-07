@@ -35,6 +35,13 @@ $py = '.\.venv\Scripts\python.exe'
 
 中超历史归档读取使用 Rscript。海南统计月报和心动财报的文本提取使用 `pdftotext`。同一来源和频率以对象 ID 和统计期起日为键去重。跨来源观测保留出处，实证时按定义挑选序列。六张 DuckDB 表附带来源和频率。数据与续采断点保存在本地。
 
+KlearData 历史采集通过显式来源启用。采集器读取现有环境变量 ASKLEAR_API_KEY 或 KLEARDATA_CODEX_MCP_TOKEN。按平台和统计月保留监测销量、销售额与加权均价。DuckDB 的 products_kleardata_metadata 通过 source、frequency、entity_id 和 date 与 products 关联，提供层级、原始标识、版本及采集依据。
+
+~~~powershell
+& $py -X utf8 -B -m scripts.collect_economic products --source kleardata_jd --source kleardata_tmall --source kleardata_douyin --source kleardata_pdd
+& $py -X utf8 -B -m scripts.collect_economic audit-kleardata
+~~~
+
 TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起止日期，`trend_links` 用 `trend_id` 与 `entity_type`、`entity_id` 关联 B 站视频和经济对象，支持多对多关系。视频使用 BVID，经济对象使用统一 ID。字段和存储规则见 [configs/research.yaml](configs/research.yaml)。
 
 初始化命令创建缺少的目录和空表，可重复运行。
