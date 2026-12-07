@@ -81,6 +81,11 @@ sources:
   comap_video_history:
     repo_id: alexxhchen/comap-weibo-bilibili-data
     revision: 34770049945d9bb146be03352b46c5a9d770ff58
+  zeroroku_video_history:
+    repo_id: Jannchie/bilibili-creator-stats
+    revision: 6a03896a801a141370a8193ea8a8a5d20a60fbf5
+    token_env: HF_TOKEN
+    tags_path: data/tags/tags.parquet
   common_crawl_video_history:
     collections:
       - CC-MAIN-2020-05

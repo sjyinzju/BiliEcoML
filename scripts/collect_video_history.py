@@ -553,14 +553,27 @@ def nonempty(name, field):
     return (value > 0).fill_null(False)
 
 
-def plan_changes(store, files):
-    raw = pl.scan_parquet(files).collect(engine="streaming")
-    valid = raw.filter(
+def valid_metadata(frame):
+    return frame.filter(
         pl.col("bvid").str.contains(r"^BV[A-Za-z0-9]{10}$")
         & pl.col("publish_date").is_between(START, END)
         & pl.any_horizontal(nonempty(field, field) for field in ("title", "description", "tags", "topic"))
     )
-    date_conflicts = valid.group_by("bvid").agg(pl.col("publish_date").n_unique().alias("dates")).filter(pl.col("dates") > 1)
+
+
+def plan_changes(store, files, *, month=None, identities=None):
+    staged = pl.scan_parquet(files)
+    if month is not None:
+        first = date.fromisoformat(f"{month}-01")
+        last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+        staged = staged.filter(pl.col("publish_date").is_between(first, last))
+    raw = staged.collect(engine="streaming")
+    valid = valid_metadata(raw)
+    if identities is None:
+        date_conflicts = valid.group_by("bvid").agg(pl.col("publish_date").n_unique().alias("dates")).filter(pl.col("dates") > 1)
+    else:
+        known_rows = identities.join(valid.lazy().select("bvid"), on="bvid", how="semi").collect(engine="streaming")
+        date_conflicts = known_rows.filter("source_conflict")
     best = (
         valid.join(date_conflicts.select("bvid"), on="bvid", how="anti")
         .with_columns(pl.sum_horizontal(nonempty(field, field).cast(pl.UInt8) for field in VIDEO_FIELDS).alias("fields"))
@@ -568,11 +581,16 @@ def plan_changes(store, files):
         .unique("bvid", keep="first")
         .drop("fields")
     )
-    known = (
-        store.scan("videos").select("bvid", pl.col("publish_date").alias("known_date"))
-        .join(best.lazy().select("bvid"), on="bvid", how="semi")
-        .collect(engine="streaming")
-    )
+    if identities is None:
+        known = (
+            store.scan("videos").select("bvid", pl.col("publish_date").alias("known_date"))
+            .join(best.lazy().select("bvid"), on="bvid", how="semi")
+            .collect(engine="streaming")
+        )
+    else:
+        known = known_rows.filter(~pl.col("source_conflict") & pl.col("known_date").is_not_null()).select(
+            "bvid", "known_date",
+        )
     joined = best.join(known, on="bvid", how="left", validate="1:1")
     conflicts = joined.filter(pl.col("known_date").is_not_null() & (pl.col("known_date") != pl.col("publish_date")))
     joined = joined.filter(pl.col("known_date").is_null() | (pl.col("known_date") == pl.col("publish_date")))
@@ -637,36 +655,43 @@ def save_site_checkpoints(state, work, source, staged):
     scratch.replace(checkpoint)
 
 
-def apply_source(store, work, source):
+def apply_source(store, work, source, *, files=None, month=None, identities=None, lock=None):
     state = store.data_root / ".state" / "video_history"
     state.mkdir(parents=True, exist_ok=True)
     final_summary = state / f"{source}.json"
     plan = work / f"{source}-changes.parquet"
     report = work / f"{source}-changes.json"
-    with FileLock(store.data_root / ".state" / "videos.lock"):
+    with (lock or FileLock(store.data_root / ".state" / "videos.lock")):
         if final_summary.is_file():
             print(final_summary.read_text(encoding="utf-8"), flush=True)
             return
-        files = sorted((work / source).glob("*.parquet"))
+        files = files if files is not None else sorted((work / source).glob("*.parquet"))
         if not files:
             raise FileNotFoundError(work / source)
         if report.is_file():
             changes = pl.read_parquet(plan)
             summary = json.loads(report.read_text(encoding="utf-8"))
         else:
-            changes, summary = plan_changes(store, files)
+            changes, summary = plan_changes(store, files, month=month, identities=identities)
             changes.write_parquet(plan, compression=store.storage["compression"])
             summary["staged_files"] = len(files)
             write_json(report, summary)
-        partitioned = changes.with_columns(pl.col("publish_date").dt.strftime("%Y-%m").alias("month"))
-        for (month,), batch in sorted(partitioned.partition_by("month", as_dict=True).items()):
-            merge_month(store, month, batch.select(store.schema("videos").names()).lazy(),
+        if month is None:
+            partitioned = changes.with_columns(pl.col("publish_date").dt.strftime("%Y-%m").alias("month"))
+            batches = sorted(partitioned.partition_by("month", as_dict=True).items())
+        else:
+            batches = [((month,), changes)]
+        for (partition,), batch in batches:
+            merge_month(store, partition, batch.select(store.schema("videos").names()).lazy(),
                         prefer_source=True, source_is_unique=True)
         if changes.height:
             lineage = changes.select(
                 "bvid", "publish_date", "new_video", "artifact", "observed_at", "retrieved_at",
                 pl.concat_list(pl.when(nonempty(field, field)).then(pl.lit(field)) for field in VIDEO_FIELDS)
                 .list.drop_nulls().alias("fields"),
+                *((
+                    pl.when(nonempty("tags", "tags")).then(pl.col("tag_names_observed_at")).alias("tag_names_observed_at"),
+                ) if "tag_names_observed_at" in changes.columns else ()),
             )
             scratch = state / f"{source}.tmp"
             lineage.write_parquet(scratch, compression=store.storage["compression"])
