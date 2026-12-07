@@ -424,25 +424,32 @@ class UseModel:
         return probs, probs[:, np.isin(self.model.classes_, list(ACTIVE_USES))].sum(axis=1)
 
     def predict(self, rows, *, semantic=False):
-        if not rows:
-            return []
-        probabilities, scores = self.probabilities(self.features(rows, semantic=semantic))
+        out = [None] * len(rows)
+        pending, positions = [], []
+        for i, row in enumerate(rows):
+            rejection = direct_rejection(row)
+            if rejection:
+                out[i] = {"label": rejection, "active": False, "score": 0.0,
+                          "use_evidence": evidence_basis(row), "release_witness": False}
+            else:
+                pending.append(row)
+                positions.append(i)
+        if not pending:
+            return out
+
+        probabilities, scores = self.probabilities(self.features(pending, semantic=semantic))
         labels = self.model.classes_
         active_classes = np.isin(labels, list(ACTIVE_USES))
-        out = []
-        for row, values, score in zip(rows, probabilities, scores, strict=True):
+        for i, row, values, score in zip(positions, pending, probabilities, scores, strict=True):
             score = float(score)
             threshold = self.threshold if row["channel"] == "video" else self.interaction_threshold
             active = score >= threshold
             allowed = active_classes if active else ~active_classes
             label = str(labels[allowed][np.argmax(values[allowed])])
             basis = evidence_basis(row)
-            rejection = direct_rejection(row)
-            if rejection:
-                active, score, label = False, 0.0, rejection
-            out.append({"label": label, "active": active, "score": score, "use_evidence": basis,
-                        "release_witness": bool(active and basis and self.release_threshold is not None
-                                                and score >= self.release_threshold)})
+            out[i] = {"label": label, "active": active, "score": score, "use_evidence": basis,
+                      "release_witness": bool(active and basis and self.release_threshold is not None
+                                              and score >= self.release_threshold)}
         return out
 
 

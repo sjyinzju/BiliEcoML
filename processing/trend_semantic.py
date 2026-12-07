@@ -460,11 +460,15 @@ def community_links(run, topics):
         evidence = examples[a, b]
         if len(evidence) < 2:
             continue
-        bg = sum(use[a][group] * use[b][group] / opportunities[group] for group in use[a].keys() & use[b].keys())
-        if n < 3 * bg:
-            continue
         similarity = round(float(model.similarity(a, b)), 4)
         if similarity < .35:
+            continue
+        bg = 0.0
+        for group in use[a].keys() & use[b].keys():
+            bg += use[a][group] * use[b][group] / opportunities[group]
+            if n < 3 * bg:
+                break
+        if n < 3 * bg:
             continue
         for left, right in ((a, b), (b, a)):
             links[left].append({"term": right, "skipgram": similarity, "observed": n, "expected": round(bg, 3),

@@ -423,8 +423,15 @@ def replay_counts(run, branches=None, source_families=None):
     first_cell = first.group_by(keys).agg(pl.len().cast(pl.UInt64).alias("independent_c"))
     daily = events.sort("bvid").unique(subset=["key", "date", "channel", "source_group"], keep="first")
     activity = daily.group_by(keys).agg(pl.len().cast(pl.UInt64).alias("active_c"))
-    raw = (pl.scan_parquet(paths) if branches is None else
-           families.select(*keys, "bvid").unique().group_by(keys).agg(pl.len().cast(pl.UInt64).alias("c")))
+    raw = pl.scan_parquet(paths)
+    if branches is not None:
+        separate = pl.scan_parquet([path.with_suffix(".branches.parquet") for path in paths])
+        multi_keys = separate.select("key").unique()
+        eligible = separate.with_columns(pl.col("branch").cast(pl.Int64)).join(allowed, on=["key", "branch"], how="semi")
+        raw = pl.concat([
+            raw.join(allowed.select("key").unique(), on="key", how="semi").join(multi_keys, on="key", how="anti"),
+            eligible.select(*keys, "bvid").unique().group_by(keys).agg(pl.len().cast(pl.UInt64).alias("c")),
+        ])
     data = (raw.join(first_cell, on=keys, how="left").join(activity, on=keys, how="left")
             .with_columns(pl.col("independent_c", "active_c").fill_null(0)))
     return data, events, first
@@ -613,7 +620,7 @@ def corroborate_windows(run, rule, time, rows, active_branches, events, families
                       "holdout_families": len(heldout_family),
                       "corroborated_holdout_families": len(independent_witnesses(corroboration)),
                       "witness_method": "codex" if manual else "model",
-                      "attention_spread": {"matched_bvids": observed_bvs, "largest_source_group": top,
+                      "attention_spread": {"classified_bvids": observed_bvs, "largest_source_group": top,
                                            "largest_source_share": top["bvs"] / observed_bvs,
                                            "new_adoptions_outside_largest_source": outside}})
         eligible.extend(corroboration)
@@ -757,6 +764,8 @@ def adjudicate(run):
     audit_by_key = {row["key"]: row for row in [
         *reviewed["candidate_disposition"], *frozen.get("supplements", [])
     ]}
+    for item in frozen.get("unresolved_context", []):
+        audit_by_key[item["key"]].update(item)
     confirmed, excluded = [], frozen["excluded"].copy()
     explained = run.work / "release_witnesses.json"
     decisions = read_json(explained) if explained.exists() else {}
@@ -861,8 +870,9 @@ def publish(run):
     study["published_at"] = datetime.now(ZoneInfo(run.study["timezone"])).isoformat(timespec="seconds")
     study["storage"] = {"propagation_denominators": "rows_with_null_trend_id",
                         "c": "raw_matching_observable_bvid_days",
-                        "active_c": "daily_active_source_family_count",
-                        "independent_c": "first_independent_adoption_by_source_family",
+                        "active_c": "daily_active_source_family_count_in_classified_sample",
+                        "independent_c": "first_independent_adoption_by_source_family_in_classified_sample",
+                        "classification": "fixed_independent_bvid_probability_per_rule_and_channel",
                         "missing_exposure": "null_without_denominator"}
     official = ROOT / run.cfg["output"]
     previous = pl.read_parquet(official) if official.exists() else pl.DataFrame(schema=run.table_schema())

@@ -47,7 +47,7 @@ TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起�
 
 [运行配置](TrendData/trend_discovery.yaml)规定研究区间、纳入标准和观测口径。流水线按月读取原始数据，用重复短句、N-gram 和分层样本提名。Word2Vec Skip-gram 学习站内关联，BGE-M3 和 HDBSCAN 保留共享语境、变体线索与代表原文。归并后的现象可以有多个精确或条件匹配分支。评论和弹幕保留发生日期和宿主语境。
 
-逻辑回归使用已核实原文和有来源依据的弱标签区分主动采用与关注。流水线按分区、渠道、互动深度和采集时期校正暴露量，按同源作品组计算首次采用与日度活跃。自动确认需要发现组和留出组的独立采用原文，以及校正后的传播窗口。遇到仍有歧义的用法，可以用运行目录已有的 `context_decisions.json` 或 `release_witnesses.json` 补充原文裁决。
+逻辑回归使用已核实原文和有来源依据的弱标签区分主动采用与关注。普通长尾规则逐项分类，高频规则按预估匹配量确定每个载体的固定作品抽样概率。全期原文命中的关注量精确汇总，采用量记录实际核验的样本作品组。流水线按分区、渠道、互动深度和采集时期校正暴露量，按同源作品组计算首次采用与日度活跃。自动确认需要发现组和留出组的独立采用原文，以及校正后的传播窗口。遇到仍有歧义的用法，可以用运行目录已有的 `context_decisions.json` 或 `release_witnesses.json` 补充原文裁决。
 
 安装仓库依赖和 `processing/requirements-trends.txt` 后，在项目根目录顺序执行。代表月份试跑时为准备、学习、回查和验证命令加 `--preset pilot`。正式发布命令使用完整研究期。在 GB10 编码时，先用 `processing.trend_semantic sample --backend cuda` 生成语境样本。将样本中的 `context_text` 列和配置传给 GPU，运行 `processing.trend_semantic embed --samples-dir semantic_samples --model-dir model --config trend_discovery.yaml`。按月份把向量放回 `full/embeddings`，再运行聚类。下方命令使用本地 ONNX 编码。
 
