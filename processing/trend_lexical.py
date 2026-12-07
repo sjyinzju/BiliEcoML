@@ -70,9 +70,11 @@ def ngrams(text, spec):
 def sample_terms(run):
     """Estimate n-gram distinction in weekly, regional and channel samples."""
     months = hashlib.blake2s(",".join(run.months).encode(), digest_size=4).hexdigest()
-    path = run.work / f"sample_terms-{run.signature[:12]}-{months}.json"
+    path = run.work / f"sample_terms-{months}.json"
     if path.exists():
-        return read_json(path)
+        old = read_json(path)
+        if old["signature"] == run.signature:
+            return old["nominees"]
     configure_text_cache(run)
     spec = run.cfg["discovery"]["lexical"]
     nominees = []
@@ -124,7 +126,7 @@ def sample_terms(run):
                     postings[key].append((term, count))
             nominees.extend(accepted)
         print(f"N-gram {month}: {data.height:,} sampled BV-docs; {len(nominees):,} accumulated nominations", flush=True)
-    write_json(path, nominees)
+    write_json(path, {"signature": run.signature, "nominees": nominees})
     return nominees
 
 

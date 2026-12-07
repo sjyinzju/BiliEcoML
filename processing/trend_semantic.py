@@ -160,7 +160,7 @@ def sample_signature(run, kinds):
             path = run.corpus / f"{month}.{kind}.parquet"
             stat = path.stat()
             inputs.append((path.name, stat.st_size, stat.st_mtime_ns))
-    return hashlib.blake2s(repr((run.corpus_signature, inputs)).encode()).hexdigest()
+    return hashlib.blake2s(repr((run.signature, inputs)).encode()).hexdigest()
 
 
 def prepare_samples(run, backend):

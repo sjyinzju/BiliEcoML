@@ -64,23 +64,23 @@ class Run:
         self.work.mkdir(parents=True, exist_ok=True)
         self.corpus.mkdir(parents=True, exist_ok=True)
         relevant = {key: self.cfg[key] for key in ("inputs", "observation", "split", "discovery", "propagation")}
-        self.signature = hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
         self.bounds = [self.store.start, self.store.end]
         lexical = self.cfg["discovery"]["lexical"]
         semantic = self.cfg["discovery"]["semantic"]
         tables = {self.cfg["inputs"][kind]["table"] for kind in ("videos", "interactions")}
-        partitions = {}
+        self.partitions = {}
         for table in sorted(tables):
-            partitions[table] = []
+            self.partitions[table] = {}
             for path in self.store._partition_paths(table):
                 info = path.stat()
-                partitions[table].append((path.name, info.st_size, info.st_mtime_ns))
-        self.input_signature = hashlib.sha256(json.dumps(partitions, sort_keys=True).encode()).hexdigest()
+                self.partitions[table][path.stem] = (info.st_size, info.st_mtime_ns)
+        self.input_signature = hashlib.sha256(json.dumps(self.partitions, sort_keys=True).encode()).hexdigest()
+        revision = [relevant, self.input_signature]
+        self.signature = hashlib.sha256(json.dumps(revision, sort_keys=True).encode()).hexdigest()
         sampling_fields = ("sample_seed", "sample_per_week_stratum")
         corpus_settings = {
             "format": 2,
             "bounds": [day.isoformat() for day in self.bounds],
-            "partition_signature": self.input_signature,
             "inputs": {key: self.cfg["inputs"][key] for key in ("videos", "interactions")},
             "unknown_region": self.cfg["observation"]["unknown_region"],
             "split": {key: value for key, value in self.cfg["split"].items() if key != "method"},
@@ -153,6 +153,22 @@ class Run:
             partial.replace(path)
             write_json(marker, {"input_signature": self.input_signature})
         return pl.scan_parquet(path)
+
+    def month_signature(self, month):
+        video = self.cfg["inputs"]["videos"]["table"]
+        interaction = self.cfg["inputs"]["interactions"]["table"]
+        files = [self.partitions[table].get(month) for table in (video, interaction)]
+        hosts = None
+        if files[1] is not None:
+            # A video from another month can supply the date and region of a current interaction.
+            interaction_ids = self.store.scan(interaction, month=month).select("bvid").unique()
+            hosts = (
+                self.lookup().select("bvid", "region", "published")
+                .join(interaction_ids, on="bvid", how="semi")
+                .select(pl.len(), pl.struct("bvid", "region", "published").hash(seed=617).sum().alias("digest"))
+                .collect(engine="streaming").row(0)
+            )
+        return hashlib.sha256(json.dumps([files, hosts]).encode()).hexdigest()
 
     def interactions(self, month):
         spec = self.cfg["inputs"]["interactions"]
@@ -525,9 +541,11 @@ class ClauseCounts:
 def prepare_month(run, month):
     started = time.perf_counter()
     marker = run.corpus / f"{month}.json"
+    month_signature = run.month_signature(month)
     if marker.exists():
         old = read_json(marker)
-        if old.get("corpus_signature") == run.corpus_signature:
+        if (old.get("corpus_signature") == run.corpus_signature and
+                old.get("month_signature") == month_signature):
             return old
     lex = run.cfg["discovery"]["lexical"]
     sem = run.cfg["discovery"]["semantic"]
@@ -580,7 +598,8 @@ def prepare_month(run, month):
         write_parquet(run.corpus / f"{month}.{label}.parquet", sample)
         counts[label + "_sample"] = sample.height
     coverage = {
-        "corpus_signature": run.corpus_signature, "month": month, "video_rows": raw_videos,
+        "corpus_signature": run.corpus_signature, "month_signature": month_signature,
+        "month": month, "video_rows": raw_videos,
         "usable_video_rows": usable_videos, "interactions": interaction_info, **counts,
         "clause_keys": recurrent.height, "clause_search_resolution": month_floor,
         "observed_strata": exposure.height, "seconds": round(time.perf_counter() - started, 2),

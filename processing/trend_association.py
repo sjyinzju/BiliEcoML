@@ -220,7 +220,7 @@ def use_training_revision(run):
     checksum = hashlib.blake2s(digest_size=12)
     for path in (TRAINING, REFERENCE, Path(__file__)):
         checksum.update(path.read_bytes())
-    checksum.update(run.corpus_signature.encode())
+    checksum.update(run.signature.encode())
     checksum.update(",".join(run.months).encode())
     return checksum.hexdigest()
 
