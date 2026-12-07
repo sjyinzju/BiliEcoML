@@ -550,11 +550,12 @@ def read_archive(client, stamp, url, point):
     return decode_json_payload(response.content), artifact
 
 
-def collect_wayback(store, work, index, zone_file, limit):
+def collect_wayback(store, work, index, zone_file, limit, start_year):
     target = work / "wayback_region"
     target.mkdir(parents=True, exist_ok=True)
     zones = categories(zone_file)
-    jobs = archive_candidates(index)
+    start = START.replace(year=start_year)
+    jobs = [job for job in archive_candidates(index) if job[1][3].astimezone(CHINA_TIME).date() >= start]
     pacing = Lock()
     paused = Event()
     next_request = 0.0
@@ -582,7 +583,7 @@ def collect_wayback(store, work, index, zone_file, limit):
                 return
             observed = point.astimezone(CHINA_TIME)
             rows = []
-            for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, observed.date(), START):
+            for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, observed.date(), start):
                 if published <= END:
                     rows.append(dict(
                         bvid=bvid, title=text_or_null(title), description=None, tags=tags, category=zones.get(rid),
@@ -799,7 +800,7 @@ def main():
             parser.error("B 站公开请求的间隔至少为 1 秒")
         asyncio.run(collect_site(store, args.work, args))
     if args.wayback:
-        collect_wayback(store, args.work, *(Path(value) for value in args.wayback), args.archive_batch)
+        collect_wayback(store, args.work, *(Path(value) for value in args.wayback), args.archive_batch, args.start_year)
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
