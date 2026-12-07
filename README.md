@@ -42,57 +42,37 @@ TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起�
 
 ## B 站热梗与潮流发现
 
-[运行配置](TrendData/trend_discovery.yaml)引用[研究字段规范](configs/research.yaml)。语料、回查和传播结果按月恢复。BV 划分为发现、验证与最终抽查三组。候选来自词法提名、用户主动说明出处或复刻的文字，以及独立语义聚类。代表原文形成候选规则，留出 BV 提供同词对照和独立用法证据。语境模型判断两条原文是否复用了同一用法，逻辑回归使用发现侧正反例核验具体文化用法，传播模型估计活跃窗口。正式 Parquet 接收本次通过的现象。条件词、参考 BV、传播范围、逐轮窗口和规则发布时点保存在配置指定的本地证据中。
+[运行配置](TrendData/trend_discovery.yaml)定义研究区间、纳入标准和观测口径。主流程按月处理原始分区，从词法候选和独立语义抽样提名。Codex 阅读候选原文及宿主语境，标注可区分的用法。逻辑回归回查评论、弹幕和视频里的主动采用。传播统计按分区和渠道校正可观测 BV 及互动深度，并使用同源作品组复现传播窗口。
 
-本地安装仓库依赖及 `processing/requirements-trends.txt`。在项目根目录运行。相关命令加 `--preset pilot` 可用代表月份检查语料、发现和验证。正式发布使用全期结果。
+先安装仓库依赖和 `processing/requirements-trends.txt`，再从项目根目录执行。代表月份试跑时，给语料、提名、回查和传播命令都加上 `--preset pilot`，使用运行目录下的 `pilot`。正式发布使用 `full`。
 
 ~~~powershell
 $py = '.\.venv\Scripts\python.exe'
-& $py -m processing.trend_corpus
-& $py -m processing.trend_lexical
-& $py -m processing.trend_lexical --named-uses
-& $py -m processing.trend_semantic sample
-& $py -m processing.trend_semantic embed
-& $py -m processing.trend_semantic cluster
-& $py -m processing.trend_evidence retrieve
-& $py -m processing.trend_evidence review-inputs
-& $py -m processing.trend_evidence review-drift
+$run = 'BilibiliData/.state/trend_discovery/full'
+& $py -X utf8 -B -m processing.trend_corpus
+& $py -X utf8 -B -m processing.trend_lexical
+& $py -X utf8 -B -m processing.trend_semantic cluster
+& $py -X utf8 -B -m processing.trend_evidence retrieve
+& $py -X utf8 -B -m processing.trend_evidence review-inputs
 ~~~
 
-采样文件在运行目录下的 `corpus/*.embedding.parquet`。GB10 可用 PyTorch、Transformers、PyArrow 和 NumPy 对这些分片运行 `processing.trend_semantic embed --samples-dir <样本目录> --model-dir <BGE-M3 权重目录>`。把分期投影向量回传到本地运行目录的 `embeddings` 即可执行语义聚类。模型修订记在运行配置。原文提议、成对检查和留出回查用同一个语境模型，可在 GB10 上运行。
+根据 `$run/review_inputs.json` 的候选索引、`$run/retrieval` 的原文和 `$run/context_use` 的月度分类结果，整理当轮 `$run/context_decisions.json`。文件为 JSON 数组。每项用 `candidate_keys` 引用当轮候选键，用 `status` 记录判断。确认有共同玩法的记录用 `adoption`，提供 `name`、`category`、具体的 `definition`、`branches` 和 `witnesses`。出处查不到时将 `origin` 写为 `unknown`。每个匹配分支是一组需要共同出现的词，备选分支分别列出。至少引用两个不同来源组的发现侧作品，格式为 `{"bvid": "作品 BV", "quote": "可逐字回查的原文"}`。排除的候选附上 `reason`。
 
 ~~~powershell
-$run = 'BilibiliData/.state/trend_discovery/full'
-$reviewModel = '<Qwen3-4B-Instruct-2507 权重目录>'
-& $py -m processing.trend_association proposal "$run/review_inputs.json" "$run/proposal_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_association proposal "$run/review_drift.json" "$run/drift_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_association proposal "$run/review_named_uses.json" "$run/proposal_named_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_evidence draft
-& $py -m processing.trend_association pair "$run/pair_inputs.json" "$run/pair_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_evidence validate
-& $py -m processing.trend_evidence named-draft
-& $py -m processing.trend_evidence validate-named
-& $py -m processing.trend_evidence integrate-named
-& $py -m processing.trend_propagation build
-& $py -m processing.trend_evidence verify-inputs
-& $py -m processing.trend_association verify "$run/verify_inputs.json" "$run/verify_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_propagation verify-groups
-& $py -m processing.trend_association verify "$run/verify_group_inputs.json" "$run/verify_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_evidence verify-named-inputs
-& $py -m processing.trend_association verify "$run/verify_named_inputs.json" "$run/verify_named_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_propagation verify-named-groups
-& $py -m processing.trend_association verify "$run/verify_named_group_inputs.json" "$run/verify_named_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_propagation describe-use-inputs
-& $py -m processing.trend_association describe-use "$run/verify_use_inputs.json" "$run/verify_use_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_propagation adjudicate
-& $py -m processing.trend_evidence verified-pair-inputs
-& $py -m processing.trend_association pair "$run/verified_pair_inputs.json" "$run/verified_pair_reviews.jsonl" --model-dir $reviewModel
-& $py -m processing.trend_evidence verified-pair-results
-& $py -m processing.trend_audit
-& $py -m processing.trend_propagation publish
+& $py -X utf8 -B -m processing.trend_evidence validate
+& $py -X utf8 -B -m processing.trend_propagation build
 ~~~
 
-验收当次原文裁决和关系裁决保存在本地证据的 `release_adjudications` 与 `relation_adjudications`，复现该次裁决时可在运行目录中分别载入对应的同名 JSON 文件。表外观测语境及窗口见本地证据。
+交叉阅读 `$run/propagation.json` 的复现窗口和 `$run/matched/*.json` 的留出语境，同一作品组的机械传播和围观只计关注。把有充分证据的结论写入 `$run/release_witnesses.json`，文件以冻结规则的 `key` 为键。每项含 `validated` 和 `witnesses`。引用格式沿用上一步，至少覆盖复现窗口内两个独立的留出采用组，并简述共同用法。材料不足的候选留待复查。
+
+~~~powershell
+& $py -X utf8 -B -m processing.trend_propagation adjudicate
+& $py -X utf8 -B -m processing.trend_audit --before-publication
+& $py -X utf8 -B -m processing.trend_propagation publish
+& $py -X utf8 -B -m processing.trend_audit
+~~~
+
+发布前的独立验收使用保留的热搜和榜外材料。发布后读回 `TrendData/trends.parquet`，逐条核对六个正式字段和原文证据。代表 BV、条件关键词、同源判断、独立采用、各轮窗口及候选去向保存在运行配置指定的 `evidence.json` 和 `propagation.parquet`。
 
 ## 本地查询
 

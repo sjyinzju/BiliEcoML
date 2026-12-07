@@ -1,199 +1,285 @@
-"""Inspect independent reference texts after all discovery and validation rules are frozen."""
+"""Score a frozen trend publication against independently reviewed B 站 materials."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import date
 import hashlib
 import re
+from pathlib import Path
 
 import polars as pl
 
-from processing.trend_corpus import ROOT, Run, normalize, read_json, write_json, write_parquet
-from processing.trend_evidence import Rules, diverse_docs, get_examples, rows_for_run
-from processing.trend_lexical import admissible
-from processing.trend_semantic import normalized, word_tokens
+from processing.trend_corpus import ROOT, Run, group_sources, read_json, write_json
+from processing.trend_semantic import normalized
+
+CASES = Path(__file__).with_name("trend_audit_cases.json")
+ACTIVE_USE = {"reuse", "participate"}
+EXPLICIT = re.compile("二创|模仿|挑战|复刻|翻跳|改编|改唱|翻唱|混剪|还原")
 
 
-def archive_probes(run):
-    source = run.cfg["inputs"]["hot_search"]
-    data = (
-        run.store.scan(source["table"]).filter(pl.col("best_rank").is_not_null())
-        .with_columns(
-            normalize(pl.col("keyword")).str.strip_chars().alias("term"),
-            pl.col("date").dt.year().alias("year"), pl.col("date").dt.quarter().alias("quarter"),
-        )
-        .filter(pl.col("term").str.len_chars().is_between(3, 45))
-        .group_by("year", "quarter", "term").agg(
-            pl.len().alias("archived_days"), pl.col("best_rank").min(),
-            pl.col("date").sort_by("best_rank", "date").first().alias("archive_date"),
-        )
-        .sort(["year", "quarter", "best_rank", "archived_days", "term"],
-              descending=[False, False, False, True, False])
-        .group_by("year", "quarter", maintain_order=True).head(6)
-        .collect(engine="streaming")
-    )
-    return data.to_dicts()
+def load_cases(run):
+    panel = read_json(CASES)
+    witnesses = [doc for case in panel["cases"] for doc in case["witnesses"]]
+    ids = {doc["bvid"] for doc in witnesses}
+    host_months = sorted({doc.get("published_date", doc["date"])[:7] for doc in witnesses})
+    videos = pl.concat([
+        run.store.scan("videos", month=month).filter(pl.col("bvid").is_in(ids))
+        for month in host_months
+    ]).with_columns(run.reference()).collect(engine="streaming")
+    hosts = {row["bvid"]: row for row in videos.iter_rows(named=True)}
+    interaction_months = sorted({doc["date"][:7] for doc in witnesses if doc["channel"] != "video"})
+    interactions = pl.concat([
+        run.store.scan("interactions", month=month).filter(pl.col("bvid").is_in(ids))
+        for month in interaction_months
+    ]).collect(engine="streaming")
+    messages = defaultdict(list)
+    for bvid, channel, text, day in interactions.iter_rows():
+        if text:
+            messages[bvid, channel, day].append(text)
+    archive_terms = [case["archive_keyword"] for case in panel["cases"] if "archive_keyword" in case]
+    archive = run.store.scan("hot_search").filter(
+        pl.col("keyword").is_in(archive_terms)
+    ).sort("best_rank", "date").group_by("keyword", maintain_order=True).first().collect()
+    ranks = {row["keyword"]: row for row in archive.iter_rows(named=True)}
+    for case in panel["cases"]:
+        if case.get("archive_keyword"):
+            case["archive"] = ranks[case["archive_keyword"]]
+        for doc in case["witnesses"]:
+            host = hosts.get(doc["bvid"])
+            event_date = date.fromisoformat(doc["date"])
+            if not host or not host["reference"] or host["publish_date"] > event_date:
+                raise ValueError(f"验收 BV 未在保留分桶找到有效宿主：{doc['bvid']} {doc['date']}")
+            video_text = "\n".join(field for field in (
+                host["title"], host["description"], "\n".join(host["tags"] or []), host["topic"],
+            ) if field)
+            if doc["channel"] == "video":
+                candidates = [video_text] if event_date == host["publish_date"] else []
+            else:
+                candidates = messages[doc["bvid"], doc["channel"], event_date]
+            text = next((item for item in candidates if doc["quote"] in item), None)
+            if text is None:
+                raise ValueError(f"原始记录与保留引用不符：{doc['bvid']} {doc['date']} {doc['quote']}")
+            doc.update({field: host[field] for field in ("title", "description", "tags", "publish_date")})
+            doc.update(text=text, region=host["category"], candidate=case["candidate"])
+    for pair, phrase in panel["pairs"].items():
+        month = next(case["month"] for case in panel["cases"] if case.get("pair") == pair)
+        n_titles = run.store.scan("videos", month=month).filter(
+            pl.col("title").str.to_lowercase().str.contains(phrase, literal=True)
+        ).select(pl.col("bvid").n_unique()).collect(engine="streaming").item()
+        panel["pairs"][pair] = {"phrase": phrase, "month": month, "attention_title_bvs": n_titles}
+    return panel
 
 
+def formal_readback(run, confirmed):
+    from processing.trend_propagation import formal_keywords
 
-def fold_mask():
-    # Compare old and new using the subset held out of their respective development samples.
-    return pl.col("reference") & ((pl.col("bvid").hash(seed=42) % 10) < 2)
-
-
-def archive_contexts(run):
-    index = defaultdict(list)
-    for probe in archive_probes(run):
-        index[probe["archive_date"].strftime("%Y-%m")].append(probe)
-    path = run.work / "audit"
-    observations = []
-    for month, cases in sorted(index.items()):
-        target = path / f"{month}.parquet"
-        terms = sorted({row["term"] for row in cases})
-        if not target.exists():
-            partitions = []
-            for batch in rows_for_run(run, month):
-                found = (
-                    batch.filter(fold_mask()).select("date", "bvid", "region", "channel", "text")
-                    .with_columns(normalize(pl.col("text")).str.extract_many(terms, overlapping=True)
-                                  .list.unique().alias("term"))
-                    .filter(pl.col("term").list.len() > 0).explode("term")
-                    .with_columns(pl.struct("bvid", "term").hash(seed=921).alias("order"))
-                    .group_by("term").agg(pl.struct("bvid", "date", "region", "channel", "text", "order")
-                                          .bottom_k_by("order", k=12).alias("records"))
-                )
-                partitions.append(found)
-            frame = (pl.concat(partitions).explode("records").unnest("records").sort("order")
-                     .unique(subset=["term", "bvid"], maintain_order=True).group_by("term", maintain_order=True).head(12))
-            write_parquet(target, frame)
-        frame = pl.read_parquet(target)
-        for probe in cases:
-            term = probe["term"]
-            examples = diverse_docs(frame.filter(pl.col("term") == term).to_dicts(), 7, term=term)
-            observ = {**probe, "source": "archive", "id": f"H-{month}-{term}",
-                      "hint": term, "examples": examples}
-            observations.append(observ)
-    return observations
+    path = ROOT / run.cfg["output"]
+    frame = pl.read_parquet(path)
+    if dict(frame.schema) != run.table_schema() or frame["trend_id"].n_unique() != frame.height:
+        raise ValueError(f"正式表字段或标识校验失败：{path}")
+    by_id = {row["trend_id"]: row for row in confirmed}
+    if set(frame["trend_id"]) != set(by_id):
+        raise ValueError("正式表和当轮确认记录的潮流 ID 不一致")
+    for row in frame.iter_rows(named=True):
+        proof = by_id[row["trend_id"]]
+        rule = proof["rule"]
+        expected = formal_keywords(proof)
+        if (row["trend_name"] != rule["name"] or row["category"] != rule["category"]
+                or str(row["start_date"]) != proof["time"]["start_date"]
+                or (str(row["end_date"]) if row["end_date"] else None) != proof["time"]["end_date"]
+                or not expected or row["keywords"] != expected or not proof["adoption_examples"]):
+            raise ValueError(f"正式表的名称、日期、关键词或证据不一致：{row['trend_id']}")
+    return frame
 
 
-CONTROL_FAMILIES = {
-    "常规问候与弹幕反应": r"^(?:哈哈+h*|太好看了|好听|支持|辛苦了|早上好|晚上好|来了|第一|笑死|泪目|[6！! ]{3,})[。！!~]*$",
-    "平台活动文案": r"活动规则|活动时间|投稿规则|活动详情|投稿瓜分|创作激励|点击参与活动",
-    "常规作品讨论": r"第[一二三四五六七八九十0-9]+[集话]剧情|全剧情流程|关卡攻略|章节攻略|版本更新内容",
-    "稳定投稿惯例": r"日常打卡|今日打卡|本周周常|每日任务|录播存档|直播回放",
-}
-CREATIVE = re.compile(r"梗的由来|是什么梗|模仿|二创|翻跳|新玩法|改编|整活|空耳|仿妆|同款|鬼畜|复刻|谐音|打卡")
+def identity_match(value, terms):
+    text = normalized(value)
+    return any(term in text for term in terms)
 
 
-def corpus_reference(run):
-    expressions, controls = defaultdict(list), defaultdict(list)
-    for month in run.months:
-        rows = (pl.read_parquet(run.corpus / f"{month}.reference.parquet")
-                .filter((pl.col("bvid").hash(seed=42) % 10) < 2).to_dicts())
-        for row in rows:
-            text = normalized(row["text"])
-            year = month[:4]
-            for kind, expression in CONTROL_FAMILIES.items():
-                if re.search(expression, text[:150]):
-                    controls[year, kind].append(row)
-            if not CREATIVE.search(text[:160]):
-                continue
-            detail = text.split("\n", 1)[0][:95]
-            pieces = re.findall(r"[「“『《【]([^】》』”」]{2,20})[】》』”」]", detail)
-            pieces.extend(word for word in word_tokens(detail) if 3 <= len(word) <= 12)
-            for term in set(pieces):
-                if admissible(term) and not CREATIVE.fullmatch(term):
-                    expressions[year, term].append(row)
-    candidate_cases, by_year = [], defaultdict(list)
-    for (year, term), records in expressions.items():
-        witnesses = diverse_docs(records, 8, term=term)
-        if len(witnesses) >= 2:
-            # Evidence comes from two different BV and texts, with a stable
-            # randomized ordering independent of either catalog's match.
-            by_year[year].append((hashlib.blake2s(term.encode(), digest_size=8).digest(), term, witnesses))
-    for year, content in by_year.items():
-        for _, term, witnesses in sorted(content)[:12]:
-            candidate_cases.append({"id": f"X-{year}-{term}", "source": "independent_corpus",
-                                    "hint": term, "examples": witnesses})
-    for (year, kind), rated in sorted(controls.items()):
-        witnesses = diverse_docs(rated, 9)
-        if witnesses:
-            candidate_cases.append({"id": f"N-{year}-{kind}", "source": "ordinary_probe",
-                                    "hint": kind, "examples": witnesses})
-    return candidate_cases
+def candidate_trace(dispositions, terms):
+    return [
+        {field: row[field] for field in ("key", "name", "term", "status", "reason", "sources") if field in row}
+        for row in dispositions
+        if identity_match(" ".join(str(row.get(field, "")) for field in ("name", "term", "hint", "anchor")), terms)
+    ]
 
 
-def compare(reference, old, new, context, old_context=96):
-    engines = {}
-    for label, rules in (("old", old), ("new", new)):
-        engines[label] = Rules(rules, old_context if label == "old" else context), {item["key"]: item for item in rules}
-    for item in reference:
-        for label, (engine, rules) in engines.items():
-            evidence = defaultdict(list)
-            for doc in item["examples"]:
-                actual, _ = engine.check(normalized(doc["text"]), doc["channel"])
-                for key in actual:
-                    evidence[key].append(doc["bvid"])
-            item[label] = [{"key": key, "name": rules[key]["name"], "definition": rules[key]["definition"],
-                            "bvids": list(dict.fromkeys(bvids))}
-                           for key, bvids in evidence.items()]
-    return reference
+def score_cases(panel, publication, model, context):
+    from processing.trend_evidence import Rules, replay_verdict, this_candidate_source
+
+    rules = [
+        {**row["rule"], "branches": [b["terms"] for b in row["branches"]]}
+        for row in publication["confirmed"]
+    ]
+    by_key = {row["rule"]["key"]: row for row in publication["confirmed"]}
+    engine = Rules(rules, context) if rules else None
+    dispositions = publication["candidate_disposition"]
+    for case in panel["cases"]:
+        terms = [normalized(term) for term in case["terms"]]
+        yes = case["expected"] == "adoption"
+        per_rule = defaultdict(set)
+        witnesses = case["witnesses"]
+        families = group_sources(witnesses)
+        for doc in witnesses:
+            doc.update(families[doc["bvid"]])
+            if doc["channel"] != "video":
+                doc["source_relation"] = this_candidate_source(doc)["source_relation"]
+        expected = [doc for doc in witnesses if doc["expected_use"] in ACTIVE_USE]
+        judged = expected if yes else witnesses
+        masked = [{
+            **doc,
+            **{field: EXPLICIT.sub("", doc[field] or "") for field in ("candidate", "text", "title", "description")},
+            "tags": [EXPLICIT.sub("", tag) for tag in doc["tags"] or []],
+        } for doc in witnesses]
+        matches = model.predict(witnesses)
+        masked_matches = model.predict(masked)
+        for doc, prediction, masked_prediction in zip(witnesses, matches, masked_matches, strict=True):
+            doc["prediction"] = prediction
+            doc["prediction_without_explicit_cues"] = masked_prediction
+            text = doc["text"]
+            if doc["channel"] == "video":
+                text = doc.get("title") or text
+            raw, _ = engine.check(normalized(text), doc["channel"], branch_info=True) if engine else ({}, {})
+            matched = sorted(raw)
+            records = [{**doc, "candidate": by_key[key]["branches"][raw[key][0]]["terms"][0]} for key in matched]
+            for record in records:
+                if record["channel"] != "video":
+                    record["source_relation"] = this_candidate_source(record)["source_relation"]
+            doc["formal_matches"] = []
+            for key, record, prediction in zip(matched, records, model.predict(records), strict=True):
+                rule = by_key[key]["rule"]
+                verdict = replay_verdict(record, rule, prediction)
+                identity = " ".join((rule["name"], rule.get("definition", ""), *(
+                    term for branch in rule["branches"] for term in branch
+                )))
+                doc["formal_matches"].append({
+                    "trend_id": by_key[key].get("trend_id", key), "name": rule["name"],
+                    "branches": raw[key], "prediction": verdict,
+                })
+                if doc in judged and verdict["active"] and identity_match(identity, terms):
+                    per_rule[key].add(doc["source_group"])
+        case["classifier_active_families"] = len({
+            doc["source_group"] for doc in judged if doc["prediction"]["active"]
+        })
+        case["group_adopted"] = case["classifier_active_families"] >= 2
+        case["group_adopted_without_explicit_cues"] = len({
+            doc["source_group"] for doc in judged if doc["prediction_without_explicit_cues"]["active"]
+        }) >= 2
+        case["catalog_ids"] = sorted(by_key[key].get("trend_id", key) for key, bvs in per_rule.items() if len(bvs) >= 2)
+        trace = candidate_trace(dispositions, terms)
+        case["candidate_trace"] = dict(Counter((item.get("status") or "unknown") for item in trace))
+        case["trace_examples"] = trace[:5]
+        case["variant_witnesses"] = [
+            {"bvid": doc["bvid"], "quote": doc["quote"], "matched": (
+                any(hit["prediction"]["active"] and hit["trend_id"] in case["catalog_ids"]
+                    for hit in doc["formal_matches"])
+            )}
+            for doc in expected if doc["role"] == "variant"
+        ]
+    positives = [row for row in panel["cases"] if row["expected"] == "adoption"]
+    negatives = [row for row in panel["cases"] if row["expected"] == "attention"]
+    kept = [row for row in positives if row["catalog_ids"]]
+    variants = [doc for case in kept for doc in case["variant_witnesses"]]
+    controls = [doc for row in panel["cases"] for doc in row["witnesses"] if doc["role"] == "control"]
+    panel["metrics"] = {
+        "reuse_groups_recognized": [sum(row["group_adopted"] for row in positives), len(positives)],
+        "attention_groups_rejected": [sum(not row["group_adopted"] for row in negatives), len(negatives)],
+        "reuse_groups_recognized_without_explicit_cues": [
+            sum(row["group_adopted_without_explicit_cues"] for row in positives), len(positives)
+        ],
+        "attention_groups_rejected_without_explicit_cues": [
+            sum(not row["group_adopted_without_explicit_cues"] for row in negatives), len(negatives)
+        ],
+        "ordinary_control_texts_predicted_active": [sum(doc["prediction"]["active"] for doc in controls), len(controls)],
+        "positive_groups_found_in_catalog": [len(kept), len(positives)],
+        "attention_groups_matching_catalog_as_adoption": [sum(bool(row["catalog_ids"]) for row in negatives), len(negatives)],
+        "positives_without_catalog_group": [row["id"] for row in positives if not row["catalog_ids"]],
+        "positives_without_candidate_trace": [row["id"] for row in positives if not row["candidate_trace"] and not row["catalog_ids"]],
+        "matched_variant_witnesses_in_found_groups": [sum(doc["matched"] for doc in variants), len(variants)],
+    }
+    return panel
 
 
-def final_stratified(accepted):
-    by_stratum, output = defaultdict(list), []
-    for row in accepted:
+def final_stratified(confirmed, dispositions):
+    by_stratum = defaultdict(list)
+    for row in confirmed:
         time, rule = row["time"], row["rule"]
-        breadth = "one_region" if len(time["scopes"]) == 1 else "multiple_regions"
-        by_stratum[time["start_date"][:4], breadth, rule["path"]].append(row)
-    for stratum, rows in sorted(by_stratum.items()):
-        rows.sort(key=lambda r: hashlib.blake2s(r["rule"]["key"].encode(), digest_size=8).digest())
-        for row in rows[:2]:
-            output.append({
-                "key": row["rule"]["key"], "name": row["rule"]["name"],
-                "definition": row["rule"]["definition"], "stratum": stratum,
-                "verified_terms": [branch["terms"] for branch in row["branches"]],
-                "evidence": [item for branch in row["branches"] for item in branch["support"] if item["label"] == "A"][:4],
-                "controls": row["ordinary_controls"][:4],
-                "time": {"start": row["time"]["start_date"], "end": row["time"]["end_date"], "scopes": row["time"]["scopes"]},
-            })
-    return output
+        regions = {r for window in time["active_windows"] for r in window.get("regions", [])}
+        key = (
+            time["start_date"][:4], tuple(rule.get("sources", [])),
+            "multi_region" if len(regions) > 1 else "one_region",
+        )
+        by_stratum[key].append(row)
+    samples = []
+    for key, rows in sorted(by_stratum.items()):
+        row = min(rows, key=lambda r: hashlib.blake2s(r.get("trend_id", r["rule"]["key"]).encode(), digest_size=8).digest())
+        samples.append({
+            "stratum": key, "trend_id": row.get("trend_id"), "key": row["rule"]["key"], "name": row["rule"]["name"],
+            "definition": row["rule"].get("definition"), "time": row["time"],
+            "adoption_examples": row["adoption_examples"][:4],
+            "attention_only_examples": row.get("attention_only_examples", [])[:3],
+        })
+    rejected = {}
+    for row in dispositions:
+        key, status = row["key"], row.get("status")
+        if status in {"confirmed", "merged"}:
+            continue
+        stratum = (status, tuple(row.get("sources", [])), bool(row.get("examples")), bool(row.get("active_windows")))
+        signature = hashlib.blake2s(key.encode(), digest_size=8).digest()
+        if stratum not in rejected or signature < rejected[stratum][0]:
+            rejected[stratum] = signature, {"key": key, **row}
+    return {"formal": samples, "rejected_or_pending": [row for _, row in rejected.values()]}
 
 
-def reference_source(run):
-    path = run.work / "reference_source.json"
-    if path.exists():
-        return read_json(path)
-    archives = archive_contexts(run)
-    outside = corpus_reference(run)
-    payload = {"cases": archives + outside, "archive_probes": len(archives), "other_probes": len(outside)}
-    write_json(path, payload)
-    print(f"Independent reference material: {len(archives)} archive and {len(outside)} other probes", flush=True)
-    return payload
+def prepare(run, publication=None, use_model=None):
+    from processing.trend_association import fit_use_model
 
-
-def prepare(run):
-    dest = run.work / "reference_candidates.json"
-    if dest.exists():
-        return read_json(dest)
-    current = read_json(run.work / "decisions.json")
-    previous = read_json(ROOT / run.runtime["permanent_evidence"])
-    new = [{**item["rule"], "branches": [b["terms"] for b in item["branches"]]} for item in current["confirmed"]]
-    old = [item["rule"] for item in previous.get("confirmed", []) if item["rule"].get("branches")]
-    source = reference_source(run)
-    cases = compare(source["cases"], old, new, run.cfg["discovery"]["evidence"]["context_chars"])
-    payload = {"cases": cases, "stratified_output": final_stratified(current["confirmed"]),
-               "old_archive_misses": previous.get("archive_check", {}).get("misses_found", [])}
-    write_json(dest, payload)
-    print(f"Independent comparison: {source['archive_probes']} archive, {source['other_probes']} other probes, "
-          f"{len(payload['stratified_output'])} catalog rows sampled", flush=True)
-    return payload
+    postpublication = publication is None
+    if postpublication:
+        publication = read_json(ROOT / run.runtime["permanent_evidence"])
+    confirmed = publication["confirmed"]
+    frame = formal_readback(run, confirmed) if postpublication else None
+    panel = load_cases(run)
+    context = run.cfg["discovery"]["evidence"]["context_chars"]
+    score_cases(panel, publication, use_model if use_model is not None else fit_use_model(), context)
+    panel["formal_summary"] = {
+        "rows": len(confirmed),
+        "read_back": frame is not None,
+        "by_category": dict(Counter(row["rule"].get("category") for row in confirmed)),
+        "by_year": dict(Counter(row["time"]["start_date"][:4] for row in confirmed)),
+        "by_end_status": dict(Counter(row["time"].get("end_status") for row in confirmed)),
+    }
+    dispositions = publication["candidate_disposition"]
+    panel["catalog_sample"] = final_stratified(confirmed, dispositions)
+    panel["signature"] = run.signature
+    panel["replay_signature"] = publication.get("replay_signature")
+    if not postpublication:
+        write_json(run.work / "reference_results.json", panel)
+    return panel
 
 
 if __name__ == "__main__":
+    import json
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--preset", choices=("pilot", "full"), default="full")
-    parser.add_argument("--material-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--material-only", action="store_true")
+    mode.add_argument("--before-publication", action="store_true")
     args = parser.parse_args()
-    (reference_source if args.material_only else prepare)(Run(args.preset))
+    run = Run(args.preset)
+    if args.material_only:
+        result = load_cases(run)
+        print(json.dumps({
+            "groups": len(result["cases"]),
+            "witnesses": sum(len(case["witnesses"]) for case in result["cases"]),
+            "pairs": result["pairs"],
+        }, ensure_ascii=False, default=str))
+    else:
+        decisions = read_json(run.work / "decisions.json") if args.before_publication else None
+        result = prepare(run, publication=decisions)
+        print(json.dumps({"metrics": result["metrics"], "formal_summary": result["formal_summary"]},
+                         ensure_ascii=False, default=str, indent=2))

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
-import re
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -16,7 +16,6 @@ from scipy.special import gammaln, xlogy
 from scipy.stats import beta, binom, false_discovery_control, nbinom, poisson
 
 from processing.trend_corpus import DEPTH_STRATUM, ROOT, Run, exposures, read_json, write_json, write_parquet
-from processing.trend_evidence import diverse_docs, freeze, indexes, key_text, match_files, observed_aliases, review_records, separate_copies
 from processing.trend_semantic import normalized
 
 
@@ -188,12 +187,15 @@ def followup(series, phase, last, end_i, close_days):
         share = post_mean / (post_mean + active_mean)
         p = float(binom.cdf(post_c, post_c + active_c, share))
     terminal = end_i - stop <= close_days
-    if p < .05:
+    recent = (np.arange(len(phase)) > end_i - close_days) & (series["vn"] > 0)
+    if active_n > 0 and post_n >= active_n and p < .05:
         status = "declined"
-    elif terminal:
+    elif terminal and series["vc"][recent].sum() >= 2:
         status = "active_at_study_end"
+    elif terminal and recent.any():
+        status = "study_boundary"
     else:
-        status = "followup_inconclusive"
+        status = "coverage_insufficient"
     return {"status": status, "validation_active_c": int(active_c), "validation_active_n": int(active_n),
             "validation_followup_c": int(post_c), "validation_followup_n": int(post_n),
             "validation_active_expected": active_mean, "validation_followup_expected": post_mean,
@@ -213,7 +215,11 @@ def evaluate_one(run, key, counts, denoms, days, origin):
     ).filter(pl.col("independent_c") > 1).select("channel", "region")
     if selected_regions.is_empty():
         selected_regions = stats.select("channel", "region").unique()
-    cells = denoms.join(selected_regions, on=["channel", "region"], how="semi").join(
+    observed_scopes = [denoms[(channel, region)] for channel, region in selected_regions.iter_rows()
+                       if (channel, region) in denoms]
+    if not observed_scopes:
+        return {"key": key, "active_windows": [], "reason": "missing_observable_bv_denominator"}
+    cells = pl.concat(observed_scopes).join(
         stats, on=["date", "region", "channel", "depth"], how="left",
     ).with_columns(pl.col("dc", "vc", "raw_c").fill_null(0))
     settings = run.cfg["propagation"]
@@ -253,17 +259,19 @@ def evaluate_one(run, key, counts, denoms, days, origin):
         channel, region = scope_key
         trace, phase, regions = kits[scope_key]
         scans = scan_counts[scope_key]
-        accepted[scope_key].append((start, stop))
         active = np.flatnonzero((trace["dc"][start:stop+1] > trace["dm"][start:stop+1])
                                 & (trace["dc"][start:stop+1] > 0))
-        if not len(active):
+        if len(active) < settings["min_active_days"]:
             continue
+        accepted[scope_key].append((start, stop))
         # Refine the boundaries using discovery alone.
         start, stop = start + int(active[0]), start + int(active[-1])
         measured = slice(start, stop + 1)
         values = {name: float(trace[name][measured].sum()) for name in SERIES}
         q = 1.
-        if values["vc"] >= 2 and values["vn"] > 0 and values["vm"] > 0:
+        if (values["dc"] + values["vc"] >= settings["min_adoption_families"]
+                and values["vc"] >= settings["min_holdout_families"]
+                and values["vn"] > 0 and values["vm"] > 0):
             q = survival(np.array([values["vc"]]), np.array([values["vm"]]), np.array([values["vv"]]))[0]
         observed = working[channel].filter(
             pl.col("date").is_between(date.fromisoformat(str(days[start])), date.fromisoformat(str(days[stop])))
@@ -299,7 +307,7 @@ def evaluate_one(run, key, counts, denoms, days, origin):
     return {**info, "active_windows": windows, "start_date": windows[0]["start"],
             "end_date": last_date if status == "declined" else None, "end_status": status,
             "scopes": sorted({region for row in windows for region in row["regions"]}),
-            "channels": sorted({row["channel"] for row in windows}), "duplicate_discount": int(
+            "channels": sorted({row["channel"] for row in windows}), "raw_matches_less_first_adoptions": int(
                 counts["c"].sum() - counts["independent_c"].sum()),
             "long_tail_from": last_date}
 
@@ -309,7 +317,7 @@ def evaluate_one(run, key, counts, denoms, days, origin):
 def break_diagnostics(run, counts=None):
     """Compare the same regional and depth mix across collection changes."""
     if counts is None:
-        counts = pl.scan_parquet(match_files(run, "parquet"))
+        counts, _, _ = replay_counts(run)
     strata = ["region", "channel", "depth"]
     month_expr = pl.col("date").dt.strftime("%Y-%m").alias("month")
     observed = exposures(run).filter(~pl.col("holdout")).with_columns(month_expr).group_by(
@@ -361,524 +369,331 @@ def break_diagnostics(run, counts=None):
     return results
 
 
+def replay_counts(run):
+    paths = [run.work / "matched" / f"{month}.parquet" for month in run.months]
+    adopted_paths = [path.with_suffix(".adopted.parquet") for path in paths]
+    raw = pl.scan_parquet(paths)
+    events = pl.scan_parquet(adopted_paths)
+    # One source family makes one new adoption across the entire study. Its
+    # later activity is still observable. Tie-break by BV then channel.
+    independent = (events.with_columns(pl.col("holdout").all().over("key", "source_group").alias("_heldout_only"))
+                   .filter(~pl.col("holdout") | pl.col("_heldout_only")).drop("_heldout_only"))
+    first = (independent.sort("date", "bvid", "channel")
+             .unique(subset=["key", "source_group"], keep="first", maintain_order=True))
+    keys = ["key", *DEPTH_STRATUM]
+    first_cell = first.group_by(keys).agg(pl.len().cast(pl.UInt64).alias("independent_c"))
+    activity = events.group_by(keys).agg(pl.col("source_group").n_unique().cast(pl.UInt64).alias("active_c"))
+    data = (raw.join(first_cell, on=keys, how="left").join(activity, on=keys, how="left")
+            .with_columns(pl.col("independent_c", "active_c").fill_null(0)))
+    return data, events, first
 
 
 def build(run):
+    from processing.trend_evidence import freeze
+
     frozen = freeze(run)
-    destination = run.work / "propagation.json"
-    if destination.exists():
-        cached_result = read_json(destination)
-        if set(cached_result["candidates"]) == {rule["key"] for rule in frozen["rules"]}:
-            return cached_result
-    start, end = np.datetime64(run.bounds[0]), np.datetime64(run.bounds[1])
-    days = np.arange(start, end + np.timedelta64(1, "D"))
-    origin = int(start.astype(int))
-    denoms = grid(run)
-    paths = match_files(run, "parquet")
-    scan = pl.scan_parquet(paths)
-    rules = sorted(frozen["rules"], key=lambda item: item["key"])
-    waiting = []
-    candidates = {}
-    for rule in rules:
-        key = rule["key"]
-        cached = run.work / "timelines" / f"{key}.json"
-        if cached.exists():
-            candidates[key] = read_json(cached)
+    match_manifest = read_json(run.work / "matched" / "signature.json")
+    stamp = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
+    if match_manifest["signature"] != stamp or sorted(match_manifest["months"]) != sorted(run.months):
+        raise ValueError("Complete rule replay is required before estimating adoption windows")
+    observed, _, _ = replay_counts(run)
+    counts = observed.collect(engine="streaming")
+    settings = run.cfg["propagation"]
+    starts = np.datetime64(run.bounds[0])
+    days = np.arange(starts, np.datetime64(run.bounds[1]) + np.timedelta64(1, "D"))
+    denoms = grid(run).partition_by("channel", "region", as_dict=True)
+    groups = counts.partition_by("key", as_dict=True, include_key=False)
+    result = {}
+    for candidate in frozen["rules"]:
+        key = candidate["key"]
+        frame = groups.get((key,), counts.drop("key").head(0))
+        n = frame["independent_c"].sum()
+        v = frame.filter(pl.col("holdout"))["independent_c"].sum()
+        if n < settings["min_adoption_families"] or v < settings["min_holdout_families"]:
+            result[key] = {"key": key, "active_windows": [], "reason": "too_few_new_adoption_families",
+                           "independent_adoptions": n, "holdout_adoptions": v}
         else:
-            waiting.append(key)
-    workers = run.runtime["local"]["propagation_workers"]
-    started = datetime.now()
-    print(f"Spread: {len(candidates):,} cached, {len(waiting):,} awaiting fit", flush=True)
-    batch = 96
-    for offset in range(0, len(waiting), batch):
-        keys = waiting[offset:offset+batch]
-        frame = scan.filter(pl.col("key").is_between(pl.lit(keys[0]), pl.lit(keys[-1]))
-                            & pl.col("key").is_in(keys)).collect(engine="streaming")
-        strata = frame.partition_by("key", as_dict=True, include_key=False)
-        empty = frame.head(0).drop("key")
-        def fit(key):
-            result = evaluate_one(run, key, strata.get((key,), empty), denoms, days, origin)
-            write_json(run.work / "timelines" / f"{key}.json", result)
-            return key, result
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            candidates.update(pool.map(fit, keys))
-        passed = sum(bool(row["active_windows"]) for row in candidates.values())
-        print(f"Spread: {len(candidates):,}/{len(rules):,} {passed:,} with independent windows in "
-              f"{(datetime.now()-started).total_seconds():.1f}s", flush=True)
-    info = {"months": run.months, "candidates": candidates, "fit_on": "discovery",
-            "break_diagnostics": break_diagnostics(run)}
-    write_json(destination, info)
-    return info
-
-
-def adequate_branch(rows):
-    # This lower bound uses independent examples of actual usage. A
-    # single repeatedly posted video or an ambiguous retrieval cannot pass.
-    used = [row for row in rows if row["label"] == "A" and row["in_window"]]
-    total = len(rows)
-    good = sum(row["label"] == "A" for row in rows)
-    if not total or len({row["example"]["bvid"] for row in used}) < 2:
-        return False
-    return float(beta.sf(.5, good + 1, total - good + 1)) >= .90
-
-
-
-def verification_groups(run, *, named_only=False):
-    source = "verify_named_inputs.json" if named_only else "verify_inputs.json"
-    cases = read_json(run.work / source)["cases"]
-    review = "verify_named_reviews.jsonl" if named_only else "verify_reviews.jsonl"
-    labels = review_records(run.work / review)
-    by_branch, controls = defaultdict(list), defaultdict(list)
-    for case in cases:
-        if case["branch"] < -1:
-            continue
-        verdict = labels[case["id"]]
-        item = {**case, **verdict}
-        if case["branch"] >= 0:
-            by_branch[case["key"], case["branch"]].append(item)
-        if verdict["label"] == "B":
-            controls[case["key"]].append(case)
-    verified = defaultdict(list)
-    for (key, _), evidence in by_branch.items():
-        if adequate_branch(evidence):
-            verified[key].extend(row for row in evidence if row["label"] == "A" and row["in_window"])
-    group_cases = []
-    for key, evidence in verified.items():
-        distinct = diverse_docs([row["example"] for row in evidence], 5)
-        if len(distinct) < 2:
-            continue
-        rule = evidence[0]
-        ordinary = sorted(controls[key], key=lambda case: not case["in_window"])
-        group_cases.append({"id": f"{key}|use", "key": key, "branch": -2,
-                            "name": rule["name"], "definition": rule["definition"], "basis": rule["basis"],
-                            "group_examples": distinct, "counterexamples": diverse_docs(
-                                [row["example"] for row in ordinary], 2,
-                            )})
-    filename = "verify_named_group_inputs.json" if named_only else "verify_group_inputs.json"
-    if named_only and group_cases:
-        existing = read_json(run.work / "verify_group_inputs.json")["cases"]
-        print(f"Named uses with independently supported context rules: {len(group_cases):,}", flush=True)
-        use_model = classify_cultural_use(run, freeze(run), existing + group_cases)
-        cutoff = use_model["model"]["operating_cutoff"]
-        group_cases = [case for case in group_cases if use_model["scores"][case["key"]] >= cutoff]
-    write_json(run.work / filename, {"cases": group_cases})
-    print(f"Concrete-use group review: {len(group_cases):,} with independently supported context rules", flush=True)
+            result[key] = evaluate_one(run, key, frame, denoms, days, int(starts.astype(int)))
+    item = {"replay_signature": stamp, "months": run.months, "candidates": result,
+            "break_diagnostics": break_diagnostics(run, counts=observed)}
+    write_json(run.work / "propagation.json", item)
+    print(f"Adoption windows: {sum(bool(row['active_windows']) for row in result.values()):,} / {len(result):,}", flush=True)
+    return item
 
 
 def compact_episode(windows):
-    groups = []
-    for row in sorted(windows, key=lambda item: item["start"]):
-        start, end = row["start"], row["last_active"]
-        if groups and date.fromisoformat(start) <= date.fromisoformat(groups[-1]["last_active"]) + timedelta(days=1):
-            groups[-1]["last_active"] = max(end, groups[-1]["last_active"])
-            groups[-1]["channels"] = sorted(set(groups[-1]["channels"]) | {row["channel"]})
-            groups[-1]["regions"] = sorted(set(groups[-1]["regions"]) | set(row["regions"]))
+    episodes = []
+    for window in sorted(windows, key=lambda item: (item["start"], item["last_active"])):
+        if episodes and date.fromisoformat(window["start"]) <= (
+            date.fromisoformat(episodes[-1]["last_active"]) + timedelta(days=7)
+        ):
+            episode = episodes[-1]
+            episode["last_active"] = max(episode["last_active"], window["last_active"])
+            episode["windows"].append(window)
         else:
-            groups.append({"start": start, "last_active": end,
-                           "channels": [row["channel"]], "regions": row["regions"]})
-    return groups
-
-
-
-def classify_cultural_use(run, frozen, cases):
-    from processing.trend_association import fit_use_model
-    from processing.trend_semantic import OnnxBge
-
-    groups = [row for row in cases if row["branch"] == -2]
-    if not groups:
-        return {"scores": {}, "model": {"operating_cutoff": run.cfg["discovery"]["evidence"]["use_validation_cutoff"]}}
-    destination = run.work / "cultural_use_scores.json"
-    keys = {row["key"] for row in groups}
-    result = read_json(destination) if destination.exists() else {}
-    if not keys.issubset(result.get("scores", {})):
-        learning = [(rule["name"], rule["discovery_examples"]) for rule in frozen["rules"]
-                    if rule["path"] != "named_use"]
-        named = run.work / "review_named_uses.json"
-        if named.exists():
-            learning.extend((case["hint"], case["examples"]) for case in read_json(named)["cases"])
-        evidence = run.work / "use_training_examples.json"
-        if evidence.exists():
-            reviewed = read_json(evidence)
-        else:
-            previous = ROOT / run.runtime["permanent_evidence"]
-            reviewed = read_json(previous).get("use_training_examples", []) if previous.exists() else []
-        scores, parameters = fit_use_model(learning, [(row["name"], row["group_examples"]) for row in groups],
-                                          reviewed, encode=OnnxBge(run).encode)
-        result = {"model": parameters, "scores": {row["key"]: score for row, score in zip(groups, scores)},
-                  "reviewed_discovery_examples": reviewed}
-    evaluation = run.work / "use_validation_examples.json"
-    operating = run.cfg["discovery"]["evidence"].get("use_validation_cutoff", result["model"]["threshold"])
-    result["model"]["operating_cutoff"] = operating
-    if evaluation.exists():
-        reference = read_json(evaluation)
-        result["validation"] = {
-            "specific": sum(row["label"] == 1 for row in reference),
-            "ordinary": sum(row["label"] == 0 for row in reference),
-            "specific_found": sum(row["label"] == 1 and result["scores"].get(row["key"], -1) >= operating
-                                  for row in reference),
-            "ordinary_admitted": sum(row["label"] == 0 and result["scores"].get(row["key"], -1) >= operating
-                                     for row in reference),
-        }
-    write_json(destination, result)
-    print(f"Cultural-use classifier applied to {len(groups):,} validation groups", flush=True)
-    return result
-
-
-def use_description_inputs(run):
-    cases = read_json(run.work / "verify_group_inputs.json")["cases"]
-    named = run.work / "verify_named_group_inputs.json"
-    if named.exists():
-        cases.extend(read_json(named)["cases"])
-    write_json(run.work / "verify_use_inputs.json", {"cases": cases})
-    print(f"Describe concrete use from {len(cases):,} held-out groups", flush=True)
-
-
-def describe_use(record, examples):
-    value = record.get("description", [])
-    if len(value) != 6 or not all(isinstance(field, str) for field in value):
-        return {"status": "insufficient", "reason": "no_structured_heldout_description"}
-    status, name, usage, citations, quote, category = (field.strip() for field in value)
-    if status != "具体":
-        return {"status": "excluded" if status == "普通" else "insufficient",
-                "reason": "ordinary_or_undefined_heldout_use", "explanation": usage}
-    matched = [examples[i] for i in indexes(citations, len(examples))]
-    cues = [quote.strip("'\"“”‘’「」《》"), *re.findall(r"[‘“「《']([^’”」》']{2,50})[’”」》']", quote)]
-    cited = [normalized(doc["text"]) for doc in matched]
-    grounded = [token for token in cues if len(token) >= 2 and any(normalized(token) in doc for doc in cited)]
-    if not name or len(usage) < 5 or not grounded:
-        return {"status": "insufficient", "reason": "description_not_tied_to_heldout_originals",
-                "explanation": usage}
-    return {"status": "concrete", "name": name, "explanation": usage, "cues": list(dict.fromkeys(grounded)),
-            "examples": matched, "category": category}
-
+            episodes.append({"start": window["start"], "last_active": window["last_active"], "windows": [window]})
+    return episodes
 
 
 def adjudicate(run):
-    from processing.trend_association import BATCH_FILENAME, FILE_CONTEXT
+    from processing.trend_evidence import freeze, review_inputs, term_key
 
     frozen = freeze(run)
-    timelines = build(run)["candidates"]
-    cases = [case for case in read_json(run.work / "verify_inputs.json")["cases"] if case["branch"] >= -1]
-    cases.extend(read_json(run.work / "verify_group_inputs.json")["cases"])
-    labels = review_records(run.work / "verify_reviews.jsonl")
-    if any(rule["path"] == "named_use" for rule in frozen["rules"]):
-        cases.extend(read_json(run.work / "verify_named_inputs.json")["cases"])
-        cases.extend(read_json(run.work / "verify_named_group_inputs.json")["cases"])
-        labels.update(review_records(run.work / "verify_named_reviews.jsonl"))
-    missing_labels = {case["id"] for case in cases} - labels.keys()
-    if missing_labels:
-        raise ValueError(f"Held-out review incomplete: {len(missing_labels):,} missing judgments")
-    use_model = classify_cultural_use(run, frozen, cases)
-    description_path = run.work / "verify_use_reviews.jsonl"
-    descriptions = review_records(description_path)
-    expected = {case["id"] for case in cases if case["branch"] == -2}
-    if expected - descriptions.keys():
-        raise ValueError(f"Held-out use descriptions incomplete: {len(expected - descriptions.keys()):,} missing descriptions")
-    cutoff = use_model["model"]["operating_cutoff"]
+    spread = read_json(run.work / "propagation.json")
+    stamp = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
+    if spread["replay_signature"] != stamp or spread["months"] != run.months:
+        raise ValueError("Rebuild the timeline for the current source judgments before adjudication")
+    reviewed = review_inputs(run)
+    by_windows = {row["key"]: row["active_windows"] for row in spread["candidates"].values()}
     proof = defaultdict(list)
-    start, end = (np.datetime64(value) for value in run.bounds)
-    days = np.arange(start, end + np.timedelta64(1, "D"))
-    observed = grid(run)
-    counts = pl.scan_parquet(match_files(run, "parquet"))
-    confirmed, disposition = [], frozen["disposition"].copy()
-    overrides_path = run.work / "release_adjudications.json"
-    overrides = read_json(overrides_path) if overrides_path.exists() else {}
-    rejected_matchers = {
-        tuple(tuple(branch) for branch in rule["branches"]): overrides[rule["key"]]
-        for rule in frozen["rules"] if overrides.get(rule["key"], {}).get("same_matcher")
-    }
-    for case in cases:
-        record = labels[case["id"]]
-        proof[case["key"], case["branch"]].append({
-            **({"pair_trials": record["pair_trials"]} if "pair_trials" in record else {}),
-            "label": record["label"], "probabilities": record["probabilities"],
-            "example": case.get("example"), "in_window": case.get("in_window"),
-            "group_examples": case.get("group_examples"),
-            "explanation": record.get("explanation"), "citations": record.get("citations"),
-        })
-    for frozen_rule in frozen["rules"]:
-        rule = frozen_rule.copy()
+    for month in run.months:
+        for row in read_json(run.work / "matched" / f"{month}.json"):
+            if any(window["start"] <= row["date"] <= window["last_active"]
+                   for window in by_windows[row["key"]]):
+                proof[row["key"]].append(row)
+    _, _, first = replay_counts(run)
+    events = first.collect(engine="streaming").partition_by("key", include_key=False, as_dict=True)
+    audit_by_key = {row["key"]: row for row in [
+        *reviewed["candidate_disposition"], *frozen.get("supplements", [])
+    ]}
+    family_paths = [run.work / "matched" / f"{month}.families.parquet" for month in run.months]
+    families = pl.scan_parquet(family_paths) if all(path.exists() for path in family_paths) else None
+    confirmed, excluded = [], frozen["excluded"].copy()
+    explained = run.work / "release_witnesses.json"
+    decisions = read_json(explained) if explained.exists() else {}
+    for rule in frozen["rules"]:
         key = rule["key"]
-        result = timelines[key]
-        if not result.get("active_windows"):
-            disposition[key] = {"status": "excluded", "reason": result["reason"],
-                                "name": rule["name"], "path": rule["path"]}
+        audit = audit_by_key[key]
+        if rule["status"] == "attention_only":
             continue
-        judgment = proof[key, -2]
-        if not judgment or judgment[0]["label"] != "A":
-            score = use_model["scores"].get(key)
-            if judgment:
-                reason = "concrete_use_not_verified_across_videos"
-            else:
-                reason = "specific_cultural_use_classifier" if score is not None else "no_context_rule_replicated_in_holdout"
-            disposition[key] = {"status": "excluded" if judgment and judgment[0]["label"] == "B" else "insufficient",
-                                "reason": reason, "name": rule["name"], "path": rule["path"], "use_score": score,
-                                "group_evidence": judgment}
-            continue
-        score = use_model["scores"][key]
-        source = judgment[0]
-        detail = describe_use(descriptions[f"{key}|use"], source["group_examples"])
-        hearing = overrides.get(key, rejected_matchers.get(tuple(map(tuple, rule["branches"])), {}))
-        if hearing.get("status") in {"excluded", "insufficient", "merged"}:
-            disposition[key] = {**hearing, "name": rule["name"], "path": rule["path"]}
-            continue
-        if detail["status"] == "excluded" and not hearing:
-            disposition[key] = {**detail, "name": rule["name"], "path": rule["path"], "use_score": score,
-                                "group_evidence": judgment}
-            continue
-        if score < cutoff:
-            disposition[key] = {"status": "insufficient", "reason": "specific_cultural_use_classifier",
-                                "name": rule["name"], "path": rule["path"], "use_score": score,
-                                "group_evidence": judgment}
-            continue
-        wanted = hearing.get("verified_branches", list(range(len(rule["branches"]))))
-        branch_evidence = []
-        for index, clause in enumerate(rule["branches"]):
-            rows = proof[key, index]
-            if index in wanted and adequate_branch(rows):
-                branch_evidence.append({"terms": clause, "support": rows, "branch_index": index})
-        if not branch_evidence:
-            disposition[key] = {"status": "insufficient", "reason": "no_context_rule_replicated_in_holdout",
-                                "name": rule["name"], "path": rule["path"],
-                                "examples": [row for i in range(len(rule["branches"])) for row in proof[key, i]][:6]}
-            continue
-        valid = {b["branch_index"] for b in branch_evidence}
-        if len(valid) < len(rule["branches"]):
-            replay = verified_counts(counts, key, valid).collect(engine="streaming")
-            result = evaluate_one(run, key, replay, observed, days, int(start.astype(int)))
-            if not result.get("active_windows"):
-                disposition[key] = {"status": "insufficient", "reason": "verified_branches_lack_independent_spread",
-                                    "name": rule["name"], "path": rule["path"]}
+        time = spread["candidates"][key]
+        audit.update(status="pending", reason=time.get("reason", "matching_has_no_verified_episode"))
+        rows = proof[key]
+        valid = []
+        branches = {number: [] for number in range(len(rule["branches"]))}
+        for window in by_windows[key]:
+            start, stop = date.fromisoformat(window["start"]), date.fromisoformat(window["last_active"])
+            family = events[(key,)].filter(pl.col("date").is_between(start, stop)
+                                           & pl.col("channel").eq(window["channel"])
+                                           & pl.col("region").is_in(window["regions"]))
+            heldout_family = set(family.filter(pl.col("holdout"))["source_group"])
+            witnesses = [row for row in rows if row["active"] and row["cohort"] == "holdout"
+                         and row["channel"] == window["channel"] and row["region"] in window["regions"]
+                         and window["start"] <= row["date"] <= window["last_active"]
+                         and row["source_group"] in heldout_family]
+            if len({row["source_group"] for row in witnesses}) < run.cfg["propagation"]["min_holdout_families"]:
                 continue
-        # Require two distinct verified samples to support each retained
-        # network episode across the scopes and channels it was attributed to.
-        supporting = [x["example"] for i in valid for x in proof[key, i] if x["label"] == "A"]
-        reproduced = {example["bvid"] for example in supporting}
-        primary_uses = [source["group_examples"][number - 1] for number in source["citations"]]
-        references = [example for example in primary_uses if example["bvid"] in reproduced]
-        if len({example["bvid"] for example in references}) < 2:
-            disposition[key] = {"status": "insufficient", "reason": "group_citations_not_supported_by_verified_contexts",
-                                "name": rule["name"], "path": rule["path"], "group_evidence": judgment}
+            for row in witnesses:
+                branches[row["branch"]].append(row)
+            attention = None
+            if families is not None:
+                observed = families.filter(
+                    pl.col("key").eq(key) & pl.col("date").is_between(start, stop)
+                    & pl.col("channel").eq(window["channel"]) & pl.col("region").is_in(window["regions"])
+                )
+                observed_sources = (observed.group_by("source_group").agg(pl.col("bvid").n_unique().alias("bvs"))
+                                    .sort(["bvs", "source_group"], descending=[True, False]).collect(engine="streaming"))
+                if not observed_sources.is_empty():
+                    top = observed_sources.row(0, named=True)
+                    observed_bvs = observed.select(pl.col("bvid").n_unique()).collect().item()
+                    attention = {"matched_bvids": observed_bvs, "largest_source_group": top,
+                                 "largest_source_share": top["bvs"] / observed_bvs,
+                                 "new_adoptions_outside_largest_source": (
+                                     family.filter(pl.col("source_group").ne(top["source_group"]))["source_group"].n_unique()
+                                 )}
+            valid.append({**window, "adoption_families": family["source_group"].n_unique(),
+                          "holdout_families": len(heldout_family), "attention_spread": attention})
+        if not valid:
             continue
-        independent = set()
-        for example in separate_copies(references):
-            if example["channel"] == "video":
-                heading, _, context = example["text"].partition("\n")
-                filename_only = FILE_CONTEXT.search(heading) or BATCH_FILENAME.search(heading)
-                if filename_only and (len(context.strip()) < 24 or FILE_CONTEXT.search(context)
-                                      or BATCH_FILENAME.search(context)):
-                    continue
-                text = re.sub(r"第[0-9一二三四五六七八九十百]+[天回]", "", example["text"])
-                independent.add(("video", key_text(text, "video")))
-            else:
-                independent.add((example["channel"], example["bvid"]))
-        if len(independent) < 2:
-            disposition[key] = {"status": "insufficient", "reason": "heldout_evidence_from_one_serial_template",
-                                "name": rule["name"], "path": rule["path"], "group_evidence": judgment}
-            continue
-        covered = []
-        for window in result["active_windows"]:
-            support = {ex["bvid"] for ex in supporting
-                       if window["start"] <= ex["date"] <= window["last_active"]
-                       and ex["channel"] == window["channel"] and ex["region"] in window["regions"]}
-            if len(support) >= 2:
-                covered.append(window)
-        if not covered:
-            disposition[key] = {"status": "insufficient", "reason": "active_window_not_supported_by_valid_branches",
-                                "name": rule["name"], "path": rule["path"]}
-            continue
-        result = restrict_timeline(result, covered)
-        result["episodes"] = compact_episode(result["active_windows"])
-        rule.update({field: hearing[field] for field in ("name", "definition", "category") if field in hearing})
-        confirmed.append({"rule": rule, "time": result, "branches": branch_evidence,
-                          "heldout_description": {field: value for field, value in detail.items() if field != "examples"},
-                          "review_override": hearing,
-                          "ordinary_controls": proof[key, -1], "group_evidence": judgment,
-                          "confirmation": "matched_independent_bv_concrete_use_and_spread", "use_score": score})
-        disposition[key] = {"status": "confirmed", "name": rule["name"], "path": rule["path"]}
-    def signature(row):
-        return (tuple(sorted(row["rule"].get("channels", []))),
-                tuple(sorted(tuple(branch["terms"]) for branch in row["branches"])))
-
-    best = {}
-    for row in sorted(confirmed, key=lambda item: (
-        -item["use_score"], -len(item["rule"]["discovery_examples"]), item["rule"]["key"],
-    )):
-        best.setdefault(signature(row), row)
-    confirmed.sort(key=lambda row: (row["time"]["start_date"], row["rule"]["name"], row["rule"]["key"]))
-    seen = set()
-    distinct = []
-    for row in confirmed:
-        rule = row["rule"]
-        representative = best[signature(row)]["rule"]
-        if representative["key"] != rule["key"]:
-            same_name = rule["name"].casefold() == representative["name"].casefold()
-            disposition[rule["key"]] = {
-                "status": "merged" if same_name else "insufficient",
-                "reason": "duplicate_verified_matcher", "name": rule["name"],
-                "into": representative["key"],
+        semantic = decisions.get(key, {})
+        if not rule.get("definition"):
+            # An automatically screened rule may acquire a description from
+            # its discovery examples after replay without rescanning the raw archive.
+            descriptions = semantic.get("discovery_witnesses", [])
+            independent_proof = {
+                row["source_group"] for row in rows
+                if row["cohort"] == "discovery" and row["active"]
+                and any(ref["bvid"] == row["bvid"] and ref["quote"] in row["text"]
+                        for ref in descriptions)
             }
-            continue
-        plain = re.sub(r"[\W_]+", "", rule["name"]).lower()
-        if not plain:
-            disposition[rule["key"]] = {"status": "insufficient", "reason": "missing_concrete_name"}
-            continue
-        if plain in seen:
-            qualifying = " + ".join(row["branches"][0]["terms"])
-            new_name = rule["name"] + "（" + qualifying + "）"
-            new_plain = re.sub(r"[\W_]+", "", new_name).lower()
-            if new_plain in seen or qualifying in rule["name"]:
-                disposition[rule["key"]] = {"status": "insufficient", "reason": "unresolved_usage_overlap",
-                                            "name": rule["name"]}
+            if len(independent_proof) < 2 or not all(semantic.get(field) for field in ("name", "category", "definition")):
+                audit["reason"] = "replicated_adoption_peak_without_grounded_common_use"
                 continue
-            rule["name"], plain = new_name, new_plain
-        seen.add(plain)
-        distinct.append(row)
-    keys = {item["rule"]["key"] for item in distinct}
-    links = [row for row in frozen["relations"] if row["left"] in keys and row["right"] in keys]
-    payload = {"months": run.months, "coverage": read_json(run.work / "coverage.json"),
-               "rule_frozen_at": frozen["frozen_at"], "confirmed": distinct,
-               "disposition": disposition, "relations": links, "use_classifier": use_model["model"],
-               "use_classifier_validation": use_model.get("validation"),
-               "use_training_examples": use_model.get("reviewed_discovery_examples", []),
-               "release_adjudications": overrides,
-               "break_diagnostics": build(run).get("break_diagnostics", [])}
-    write_json(run.work / "decisions.json", payload)
-    print(f"Automatic acceptance: {len(distinct):,} verified phenomena", flush=True)
-    return payload
+            rule = {**rule, "name": semantic["name"], "category": semantic["category"],
+                    "definition": semantic["definition"], "origin": semantic.get("origin"),
+                    "witnesses": descriptions, "status": "adoption"}
+        if not all(len({row["source_group"] for row in items}) >= 2 for items in branches.values()):
+            audit["reason"] = "branch_not_replicated_in_independent_contexts"
+            continue
+        if not semantic.get("validated"):
+            audit["reason"] = "heldout_common_use_requires_original_text_review"
+            continue
+        selected = semantic.get("witnesses", [])
+        witnessed_bvs = {ref["bvid"] for ref in selected}
+        eligible = [row for items in branches.values() for row in items
+                    if any(row["bvid"] == ref["bvid"] and ref["quote"] in row["text"]
+                           for ref in selected)]
+        if len({row["source_group"] for row in eligible}) < 2 or witnessed_bvs - {row["bvid"] for row in eligible}:
+            audit["reason"] = "heldout_description_does_not_match_distinct_quoted_adoption"
+            continue
+        # A recognizable use in one episode cannot certify unrelated spikes
+        # picked up by the same words in another period or channel.
+        uncorroborated = []
+        confirmed_windows = []
+        for window in valid:
+            corroboration = {row["source_group"] for row in eligible
+                             if row["channel"] == window["channel"] and row["region"] in window["regions"]
+                             and window["start"] <= row["date"] <= window["last_active"]}
+            if len(corroboration) >= 2:
+                confirmed_windows.append({**window, "manually_corroborated_holdout_families": len(corroboration)})
+            else:
+                uncorroborated.append(window)
+        if not confirmed_windows:
+            audit["reason"] = "no_window_has_two_corroborated_heldout_uses"
+            continue
+        valid = confirmed_windows
+        def in_confirmed_window(row):
+            return any(window["start"] <= row["date"] <= window["last_active"]
+                       and row["channel"] == window["channel"] and row["region"] in window["regions"]
+                       for window in valid)
+
+        eligible = list({(row["bvid"], row["date"], row["channel"]): row for row in eligible
+                         if in_confirmed_window(row)}.values())
+        branches = {number: [row for row in examples if in_confirmed_window(row)]
+                    for number, examples in branches.items()}
+        end = max(item["last_active"] for item in valid)
+        statuses = {item["followup"]["status"] for item in valid if item["last_active"] == end}
+        status = next(label for label in ("active_at_study_end", "study_boundary", "coverage_insufficient", "declined")
+                      if label in statuses)
+        time = {**time, "active_windows": valid, "uncorroborated_windows": uncorroborated,
+                "episodes": compact_episode(valid),
+                "start_date": min(item["start"] for item in valid), "end_date": end if status == "declined" else None,
+                "end_status": status, "channels": sorted({item["channel"] for item in valid}),
+                "scopes": sorted({region for item in valid for region in item["regions"]})}
+        records = [{"terms": rule["branches"][i], "branch_index": i,
+                    "holdout_source_families": len({row["source_group"] for row in items}),
+                    "examples": items[:12]} for i, items in branches.items()]
+        variants = []
+        for proposed in semantic.get("variant_terms", ()):
+            term = normalized(proposed)
+            base = next((branch for branch in rule["branches"] if branch[0] in term and branch[0] != term), None)
+            if base is None:
+                continue
+            support = {cohort: {} for cohort in ("discovery", "holdout")}
+            for row in rows:
+                if row["active"] and row["cohort"] in support and term in normalized(row["text"]) and any(
+                    window["start"] <= row["date"] <= window["last_active"]
+                    and row["channel"] == window["channel"] and row["region"] in window["regions"]
+                    for window in valid
+                ):
+                    support[row["cohort"]].setdefault(row["source_group"], row)
+            if all(len(cohort) >= 2 for cohort in support.values()):
+                variants.append({"text": proposed, "within_verified_branch": base,
+                                 "examples": {cohort: [{"bvid": row["bvid"], "date": row["date"], "text": row["text"]}
+                                                      for row in list(observed.values())[:4]]
+                                              for cohort, observed in support.items()}})
+        attention = [row for row in rows if not row["active"]]
+        confirmed.append({"rule": rule, "time": time, "branches": records, "origin": rule.get("origin") or "unknown",
+                          "adoption_examples": eligible, "attention_only_examples": attention[:20],
+                          "attested_aliases": variants,
+                          "relation_proposals": rule.get("aliases", []), "heldout_description": semantic})
+        audit.update(status="confirmed", reason="concrete_use_independent_adoption_and_exposure_adjusted_replication")
+    for decision in excluded:
+        for key in decision["candidate_keys"]:
+            audit_by_key[key].update(status="excluded", reason=decision["reason"])
+    kept_keys = {row["rule"]["key"] for row in confirmed}
+    for rule in frozen["rules"]:
+        if rule["key"] in kept_keys:
+            for alias_key in rule["candidate_keys"][1:]:
+                audit_by_key[alias_key].update(status="merged", target=rule["key"], reason="direct_comparison_of_use")
+    for record in confirmed:
+        key = record["rule"]["key"]
+        for variant in record["attested_aliases"]:
+            alias = term_key(normalized(variant["text"]))
+            if alias in audit_by_key and alias != key and alias not in kept_keys:
+                audit_by_key[alias].update(status="merged", target=key, reason="same_use_attested_in_both_cohorts")
+    confirmed.sort(key=lambda record: (record["time"]["start_date"], record["rule"]["name"]))
+    book = {"months": run.months, "signature": run.signature, "replay_signature": spread["replay_signature"],
+            "confirmed": confirmed, "candidate_disposition": list(audit_by_key.values()),
+            "classifier": reviewed["classifier"], "break_diagnostics": spread["break_diagnostics"],
+            "coverage": read_json(run.work / "coverage.json"), "relations": [],
+            "context_decisions": [rule for rule in frozen["rules"] if rule.get("definition")] + excluded}
+    write_json(run.work / "decisions.json", book, compact=True)
+    statuses = defaultdict(int)
+    for row in audit_by_key.values():
+        statuses[row["reason"]] += 1
+    print(dict(statuses), flush=True)
+    return book
 
 
-def restrict_timeline(result, windows):
-    final_day = max(w["last_active"] for w in windows)
-    statuses = {w["followup"]["status"] for w in windows if w["last_active"] == final_day}
-    status = "active_at_study_end" if "active_at_study_end" in statuses else (
-        "declined" if statuses == {"declined"} else "followup_inconclusive"
-    )
-    return {**result, "active_windows": windows, "start_date": min(w["start"] for w in windows),
-            "end_date": final_day if status == "declined" else None, "end_status": status,
-            "scopes": sorted({region for w in windows for region in w["regions"]}),
-            "channels": sorted({w["channel"] for w in windows}), "long_tail_from": final_day}
-
-
-def verified_counts(counts, key, selected):
-    # Different valid branches can match the same video. The maximum cell
-    # count is a conservative union when an ambiguous branch was dropped.
-    branches = sorted(f"{key}~{branch}" for branch in selected)
-    return counts.filter(pl.col("key").is_between(pl.lit(branches[0]), pl.lit(branches[-1]))
-                         & pl.col("key").is_in(branches)).group_by(
-        DEPTH_STRATUM
-    ).agg(pl.col("c", "independent_c").max()).with_columns(pl.lit(key).alias("key"))
-
-
-
-def internal_counts(run, confirmed):
-    """Keep sparse verified rule matches with their observed denominators."""
-    keys = {(row["rule"]["key"]): row["trend_id"] for row in confirmed}
-    observed = pl.scan_parquet(match_files(run, "parquet"))
-    changed = {row["rule"]["key"]: [branch["branch_index"] for branch in row["branches"]]
-               for row in confirmed if len(row["branches"]) < len(row["rule"]["branches"])}
-    traces = [observed.filter(pl.col("key").is_in(set(keys) - set(changed)))]
-    traces.extend(verified_counts(observed, key, choices).select(traces[0].collect_schema().names())
-                  for key, choices in changed.items())
-    observed = pl.concat(traces).join(exposures(run), on=DEPTH_STRATUM, how="left", validate="m:1").with_columns(pl.col("key").replace_strict(keys, return_dtype=pl.String).alias("trend_id"), regime_column(run))
-    checked = observed.collect(engine="streaming")
-    if checked.filter(pl.col("n").is_null() | (pl.col("c") > pl.col("n")) | (pl.col("independent_c") > pl.col("c"))).height:
-        raise ValueError("Observed count exceeds its distinct BV exposure")
-    # Denominator-only rows preserve observed zeros for every channel cell.
-    # This compact layout avoids repeating the same exposure for every rule.
-    base = exposures(run).with_columns(regime_column(run)).collect(engine="streaming")
-    write_parquet(ROOT / run.runtime["permanent_propagation"], pl.concat(
-        [checked, base], how="diagonal_relaxed"
-    ))
+def formal_keywords(record):
+    branches = [item["terms"] for item in record["branches"]]
+    branches.extend([item["text"], *(term for term in item["within_verified_branch"][1:]
+                                     if term not in normalized(item["text"]))]
+                    for item in record.get("attested_aliases", []))
+    return list(dict.fromkeys(f"{terms[0]}〔同语境含{' + '.join(terms[1:])}〕" if len(terms) > 1 else terms[0]
+                              for terms in branches))
 
 
 def publish(run):
     if run.preset != "full":
-        raise ValueError("Only a complete period can replace the official trend table")
+        raise ValueError("The pilot cannot replace the official table")
     study = read_json(run.work / "decisions.json")
-    expected_months = (run.bounds[1].year - run.bounds[0].year) * 12 + run.bounds[1].month - run.bounds[0].month + 1
-    if len(study["months"]) != expected_months or study["months"] != run.months or not study["confirmed"]:
-        raise ValueError("Refusing to publish incomplete or empty acceptance results")
+    expected = (run.bounds[1].year - run.bounds[0].year) * 12 + run.bounds[1].month - run.bounds[0].month + 1
+    if len(study["months"]) != expected or study["months"] != run.months or study["signature"] != run.signature:
+        raise ValueError("Complete current-period decisions are required")
     audit = run.work / "reference_results.json"
-    if audit.exists():
-        study["reference_evaluation"] = read_json(audit)
-    evidence_path = ROOT / run.runtime["permanent_evidence"]
-    previous = read_json(evidence_path) if evidence_path.exists() else {}
-    method = "concrete_use_and_independent_spread"
-    current_rules = previous.get("confirmed", []) if previous.get("generation_method") == method else []
-    study["generation_method"] = method
-    study["model_settings"] = {
-        "semantic_revision": run.cfg["discovery"]["semantic"]["cuda_revision"],
-        "review_revision": run.cfg["discovery"]["evidence"]["review_revision"],
-        "review_batch": run.cfg["discovery"]["evidence"]["review_batch"],
-        "association": run.cfg["discovery"]["evidence"]["association"],
-        "cohorts": run.cfg["split"], "propagation": run.cfg["propagation"],
-    }
-    study["storage"] = {"propagation_denominators": "rows_with_null_trend_id",
-                        "no_match_with_observation": "join_denominator_and_fill_c_zero",
-                        "missing_exposure": "null_without_denominator"}
+    if not audit.exists():
+        raise ValueError("Run the independent group audit before publication")
+    reference = read_json(audit)
+    if reference.get("signature") != run.signature or reference.get("replay_signature") != study["replay_signature"]:
+        raise ValueError("The independent audit does not correspond to the current rule replay")
+    study["reference_evaluation"] = reference
+    study["generation_method"] = "contextual_adoption_with_source_family_holdout"
     study["published_at"] = datetime.now(ZoneInfo(run.study["timezone"])).isoformat(timespec="seconds")
-    def identity(entry):
-        rule = entry["rule"]
-        return rule["name"], rule["definition"], tuple(sorted(tuple(item["terms"]) for item in entry["branches"]))
-
-    identical = {identity(entry): entry for entry in current_rules}
-    next_index = max((int(entry["trend_id"][2:]) for entry in current_rules), default=0) + 1
-    rows, id_by_rule = [], {}
-    for evidence in study["confirmed"]:
-        rule, active = evidence["rule"], evidence["time"]
-        prior = identical.get(identity(evidence))
-        if prior is None:
-            trend_id = f"TR{next_index:06d}"
-            next_index += 1
-        else:
-            trend_id = prior["trend_id"]
-        id_by_rule[rule["key"]] = trend_id
-        evidence["trend_id"] = trend_id
-        evidence["rule_first_available_at"] = prior["rule_first_available_at"] if prior else study["published_at"]
-        branches = [entry["terms"] for entry in evidence["branches"]]
-        channel_names = {"video": "视频文本", "comment": "评论", "danmaku": "弹幕"}
-        witness_channels = "、".join(channel_names[channel] for channel in rule.get("channels", []))
-        qualifiers = []
-        for branch in branches:
-            context = f"同语境含{' + '.join(branch[1:])}" if len(branch) > 1 else ""
-            notes = "，".join(part for part in (context, witness_channels) if part)
-            qualifiers.append(f"{branch[0]}〔{notes}〕" if notes else branch[0])
-        aliases = observed_aliases(rule, evidence["branches"], evidence["ordinary_controls"],
-                                   run.cfg["discovery"]["evidence"]["context_chars"])
-        evidence["attested_aliases"] = aliases
-        for alias in aliases:
-            required = [word for word in alias["within_verified_branch"] if word not in alias["text"]]
-            context = f"同语境含{' + '.join(required)}" if required else ""
-            notes = "，".join(part for part in (context, witness_channels) if part)
-            qualifiers.append(f"{alias['text']}〔{notes}〕" if notes else alias["text"])
-        keywords = qualifiers
-        rows.append({"trend_id": trend_id, "trend_name": rule["name"], "keywords": list(dict.fromkeys(keywords)),
-                     "category": rule["category"],
-                     "start_date": date.fromisoformat(active["start_date"]),
-                     "end_date": date.fromisoformat(active["end_date"]) if active["end_date"] else None})
-    for relation in study["relations"]:
-        relation["left_id"] = id_by_rule[relation["left"]]
-        relation["right_id"] = id_by_rule[relation["right"]]
-    table = pl.DataFrame(rows, schema=run.table_schema()).sort("trend_id")
-    if table["trend_id"].n_unique() != table.height or table["trend_name"].n_unique() != table.height or table.filter(
-        (pl.col("keywords").list.len() < 1)
-        | (pl.col("end_date").is_not_null() & (pl.col("start_date") > pl.col("end_date")))
+    study["storage"] = {"propagation_denominators": "rows_with_null_trend_id",
+                        "c": "raw_matching_observable_bvid_days",
+                        "active_c": "daily_active_source_family_count",
+                        "independent_c": "first_independent_adoption_by_source_family",
+                        "missing_exposure": "null_without_denominator"}
+    rows, mapping = [], {}
+    for i, record in enumerate(study["confirmed"], 1):
+        rule, time = record["rule"], record["time"]
+        trend_id = f"TR{i:06d}"
+        record["trend_id"] = trend_id
+        record["rule_first_available_at"] = study["published_at"]
+        mapping[rule["key"]] = trend_id
+        keywords = formal_keywords(record)
+        rows.append({"trend_id": trend_id, "trend_name": rule["name"], "keywords": keywords,
+                     "category": rule["category"], "start_date": date.fromisoformat(time["start_date"]),
+                     "end_date": date.fromisoformat(time["end_date"]) if time["end_date"] else None})
+    table = pl.DataFrame(rows, schema=run.table_schema())
+    if table["trend_name"].n_unique() != table.height or table.filter(
+        (pl.col("keywords").list.len() == 0) | (pl.col("start_date") > pl.col("end_date")).fill_null(False)
     ).height:
-        raise ValueError("Invalid names, keywords or dates")
-    internal_counts(run, study["confirmed"])
-    write_json(evidence_path, study)
-    destination = ROOT / run.cfg["output"]
-    write_parquet(destination, table)
-    restored = pl.read_parquet(destination)
-    if restored.schema != pl.Schema(run.table_schema()) or not restored.equals(table):
-        raise RuntimeError("Failed to read back official parquet")
-    print(f"Read back {restored.height:,} verified rows at {destination}", flush=True)
+        raise ValueError("Invalid published name, date, or keyword list")
+    counts, _, _ = replay_counts(run)
+    active = (counts.filter(pl.col("key").is_in(list(mapping)))
+              .with_columns(pl.col("key").replace_strict(mapping, return_dtype=pl.String).alias("trend_id"))
+              .join(exposures(run), on=DEPTH_STRATUM, how="left", validate="m:1")
+              .with_columns(regime_column(run)).collect(engine="streaming"))
+    if active.filter(pl.col("n").is_null() | (pl.col("independent_c") > pl.col("c")) | (pl.col("c") > pl.col("n"))).height:
+        raise ValueError("Adoption or attention exceeds its observed BV population")
+    base = exposures(run).with_columns(regime_column(run)).collect(engine="streaming")
+    write_parquet(ROOT / run.runtime["permanent_propagation"], pl.concat([active, base], how="diagonal_relaxed"))
+    official = ROOT / run.cfg["output"]
+    write_parquet(official, table)
+    readback = pl.read_parquet(official)
+    if not readback.equals(table) or readback.schema != table.schema:
+        raise ValueError("The official table readback differs from the publication result")
+    study["formal_readback"] = {"rows": readback.height, "columns": readback.columns}
+    write_json(ROOT / run.runtime["permanent_evidence"], study, compact=True)
+    print(f"Published and read back {readback.height:,} rows and {readback.width} fields", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("build", "verify-groups", "verify-named-groups", "describe-use-inputs", "adjudicate", "publish"))
+    parser.add_argument("stage", choices=("build", "adjudicate", "publish"))
     parser.add_argument("--preset", choices=("pilot", "full"), default="full")
     args = parser.parse_args()
-    {"build": build, "verify-groups": verification_groups, "verify-named-groups": lambda run: verification_groups(run, named_only=True), "describe-use-inputs": use_description_inputs, "adjudicate": adjudicate, "publish": publish}[args.stage](Run(args.preset))
+    {"build": build, "adjudicate": adjudicate, "publish": publish}[args.stage](Run(args.preset))

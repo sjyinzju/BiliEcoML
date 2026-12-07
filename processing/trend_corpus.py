@@ -5,8 +5,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import time
+import unicodedata
+from collections import defaultdict
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import numpy as np
 import polars as pl
@@ -27,11 +31,15 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def write_json(path, data):
+def write_json(path, data, *, compact=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(".tmp")
-    partial.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    with partial.open("w", encoding="utf-8") as stream:
+        if compact:
+            json.dump(data, stream, ensure_ascii=False, separators=(",", ":"), default=str)
+        else:
+            json.dump(data, stream, ensure_ascii=False, indent=2, default=str)
     partial.replace(path)
 
 
@@ -58,6 +66,20 @@ class Run:
         relevant = {key: self.cfg[key] for key in ("inputs", "observation", "split", "discovery", "propagation")}
         self.signature = hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
         self.bounds = [self.store.start, self.store.end]
+        lexical = self.cfg["discovery"]["lexical"]
+        semantic = self.cfg["discovery"]["semantic"]
+        sampling_fields = ("sample_seed", "sample_per_week_stratum")
+        corpus_settings = {
+            "format": 2,
+            "bounds": [day.isoformat() for day in self.bounds],
+            "inputs": {key: self.cfg["inputs"][key] for key in ("videos", "interactions")},
+            "unknown_region": self.cfg["observation"]["unknown_region"],
+            "split": {key: value for key, value in self.cfg["split"].items() if key != "method"},
+            "lexical": {key: lexical[key] for key in (*sampling_fields, "clause_lengths", "sketch_width")},
+            "semantic": {key: semantic[key] for key in sampling_fields},
+            "sample_text_chars": self.runtime["working_text_chars"],
+        }
+        self.corpus_signature = hashlib.sha256(json.dumps(corpus_settings, sort_keys=True).encode()).hexdigest()
         self.preset = preset
         if samples_only:
             self.months = sorted(p.name.split(".")[0] for p in self.corpus.glob("*.embedding.parquet"))
@@ -69,47 +91,54 @@ class Run:
                 if self.store.start.strftime("%Y-%m") <= path.stem <= self.store.end.strftime("%Y-%m")
             )
 
-    def bucket(self):
+    def bucket(self, identity="bvid"):
         split = self.cfg["split"]
-        return pl.col("bvid").hash(seed=split["seed"]) % split["total_buckets"]
+        value = pl.col(identity) if isinstance(identity, str) else identity
+        return value.hash(seed=split["seed"]) % split["total_buckets"]
 
-    def reference(self):
-        return (self.bucket() < self.cfg["split"]["reference_buckets"]).alias("reference")
+    def reference(self, identity="bvid"):
+        return (self.bucket(identity) < self.cfg["split"]["reference_buckets"]).alias("reference")
 
-    def split(self):
+    def split(self, identity="bvid"):
         split = self.cfg["split"]
-        return (self.bucket() < split["holdout_buckets"] + split["reference_buckets"]).alias("holdout")
+        return (self.bucket(identity) < split["holdout_buckets"] + split["reference_buckets"]).alias("holdout")
 
     def region(self):
         return pl.col(self.cfg["inputs"]["videos"]["region"]).fill_null(
             self.cfg["observation"]["unknown_region"]
         ).alias("region")
 
-    def videos(self, month):
+    def videos(self, month, *, context=False):
         spec = self.cfg["inputs"]["videos"]
         fields = [
             pl.col(name).list.join("\n") if self.store.schema(spec["table"])[name] == pl.List(pl.String)
             else pl.col(name)
             for name in spec["text"]
         ]
+        host_fields = ["title", "description", "tags", "topic"] if context else ["title"]
         return (
             self.store.scan(spec["table"], month=month).select(
                 "bvid", pl.col(spec["date"]).alias("date"), self.region(),
-                pl.lit("video").alias("channel"),
+                pl.lit("video").alias("channel"), *host_fields,
                 pl.concat_str(fields, separator="\n", ignore_nulls=True).alias("text"),
             ).filter(pl.col("date").is_between(*self.bounds))
         )
 
     def lookup(self):
         path = self.base / "interaction_video_lookup.parquet"
-        if not path.exists():
+        if not path.exists() or "title" not in pl.scan_parquet(path).collect_schema():
             spec = self.cfg["inputs"]
             interaction_bv = self.store.scan(spec["interactions"]["table"]).select("bvid").unique()
             video_index = self.store.scan(spec["videos"]["table"]).select(
-                "bvid", self.region(), pl.col(spec["videos"]["date"]).alias("published")
+                "bvid", self.region(), pl.col(spec["videos"]["date"]).alias("published"),
+                "title", "description", "tags", "topic",
             )
-            matched = video_index.join(interaction_bv, on="bvid", how="semi").collect(engine="streaming")
-            write_parquet(path, matched)
+            print("Indexing one host metadata record per interaction BV", flush=True)
+            partial = path.with_suffix(".tmp")
+            video_index.join(interaction_bv, on="bvid", how="semi").sink_parquet(
+                partial, compression="zstd", maintain_order=False, engine="streaming",
+            )
+            partial.replace(path)
         return pl.scan_parquet(path)
 
     def interactions(self, month):
@@ -119,11 +148,13 @@ class Run:
             .select("bvid", pl.col(spec["date"]).alias("date"), pl.col(spec["type"]).alias("channel"),
                     pl.col(spec["text"]).alias("text"))
             .filter(pl.col("date").is_between(*self.bounds) & pl.col("channel").is_in(spec["channels"]))
-            .join(self.lookup(), on="bvid", how="left")
+            .join(self.lookup().select("bvid", "region", "published"), on="bvid", how="left")
         )
 
-    def video_batches(self, month):
-        return self.videos(month).collect_batches(chunk_size=self.runtime["batch_rows"], engine="streaming")
+    def video_batches(self, month, *, context=False):
+        return self.videos(month, context=context).collect_batches(
+            chunk_size=self.runtime["batch_rows"], maintain_order=False, engine="streaming",
+        )
 
     def interaction_month(self, month):
         raw = self.interactions(month).collect(engine="streaming")
@@ -139,6 +170,186 @@ class Run:
     def table_schema(self):
         fields = self.study["trend_data"]["tables"]["trends"]
         return {column: COLUMN_TYPES[dtype][0] for column, dtype in fields.items()}
+
+
+def host_context(run, bvids):
+    """Enrich selected interaction witnesses without expanding the interaction corpus."""
+    ids = set(bvids)
+    if not ids:
+        return {}
+    frame = run.lookup().filter(pl.col("bvid").is_in(list(ids))).collect(engine="streaming")
+    return {row.pop("bvid"): row for row in frame.iter_rows(named=True)}
+
+
+COPY_PREFIX = re.compile(
+    r"^[\W_]*(?:外网|跨站|授权|获授权|油管|抖音|tiktok|youtube|twitter|ins|短剧|官方|直播)?\s*"
+    r"(?:转载|搬运(?=[\W_]|自|$)|切片(?=[\W_]|熟|$)|原片(?=[\W_]|直出|放送|$))(?:\s*自)?"
+    r"|^[\W_]*(?:外网|跨站|授权|获授权|油管|抖音|tiktok|youtube|twitter|ins)\s*搬运", re.IGNORECASE,
+)
+COPY_TITLE = re.compile(
+    r"[【\[（(][^】\]）)\n]{0,18}(?:转载|搬运(?=[\W_]|自)|仅切片|直播切片|原片(?=[\W_])|直播录屏)"
+    r"[^】\]）)\n]{0,10}[】\]）)]"
+    r"|(?:转载自|搬运自)\s*\S|(?:全程录屏|原片直出|官方原片|直播原片|直播切片|纯搬运)(?:[\W_]|$)",
+    re.IGNORECASE,
+)
+COPY_DESCRIPTION = re.compile(
+    r"(?:^|\n)\s*[-—]*\s*(?:本视频为搬运|本视频为转载|转载自|搬运自|转载来源|未经授权转载|"
+    r"已获.{0,12}授权转载|纯搬运|同源切片)\s*[:：]?", re.IGNORECASE,
+)
+ORIGINAL_TITLE = re.compile(r"^[\W_]*(?:首发原片|官方原版|官方首发|原片首发|原作完整放送)(?:[\W_]|$)")
+FIRST_PART = re.compile(r"第\s*[1-9一二三四五六七八九十百零两][0-9一二三四五六七八九十百零两]{0,3}\s*[集话章回]|(?:[\W_]|^)(?:ep|part|p)\s*[.\- ]?\d{1,3}\b", re.IGNORECASE)
+ATTRIBUTION = re.compile(
+    r"(?:^|\n|[。；;])\s*(?:转载自|搬运自|转载来源|原视频(?:链接|地址)?|原稿件|原片链接|视频来源|"
+    r"原链接|来源|出处|本家|原曲链接|原曲出处|灵感来源)\s*[:：]?\s*([^\n。；;]{1,260})", re.IGNORECASE,
+)
+ORIGINAL_HEADING = re.compile(r"(?:^|\n)\s*原标题\s*[:：]\s*([^\n]{5,180})")
+BV_LINK = re.compile(r"(?<![A-Za-z0-9])[Bb][Vv][A-Za-z0-9]{10}(?![A-Za-z0-9])")
+SOURCE_URL = re.compile(r"https?://[^\s<>'\"，。；;【】]+", re.IGNORECASE)
+
+
+def normalized_title(title):
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", title).casefold())
+
+
+def work_fields(row):
+    title, description = row.get("title"), row.get("description")
+    if not title and row.get("channel") == "video":
+        title, _, fallback = (row.get("text") or "").partition("\n")
+        description = description or fallback
+    return title or "", description or ""
+
+
+def copied_title(title, description):
+    original = ORIGINAL_HEADING.search(description)
+    if original:
+        return normalized_title(original[1])
+    trimmed = COPY_TITLE.sub("", COPY_PREFIX.sub("", title))
+    trimmed = re.sub(r"[（(【\[ ]*(?:高清|高画质|完整版|纯享|修复版)[）)】\] ]*$", "", trimmed)
+    return normalized_title(trimmed)
+
+
+def linked_source(text, current_bvid):
+    for match in BV_LINK.finditer(text):
+        bvid = "BV" + match[0][2:]
+        if bvid != current_bvid:
+            return bvid
+    for match in SOURCE_URL.finditer(text):
+        try:
+            url = urlsplit(match[0].rstrip(").，。；;"))
+        except ValueError:
+            continue
+        host = re.sub(r"^(?:www|m)\.", "", url.hostname or "")
+        path = url.path.rstrip("/")
+        if host == "youtu.be" and path:
+            return f"url:youtube.com/watch?v={path.lstrip('/')}"
+        if host == "youtube.com":
+            video = parse_qs(url.query).get("v", [""])[0]
+            if not video and path.startswith(("/shorts/", "/live/", "/embed/")):
+                video = path.rsplit("/", 1)[-1]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+                return f"url:youtube.com/watch?v={video}"
+            continue
+        if host.endswith("bilibili.com") and not path.startswith("/video/"):
+            continue
+        if host and ".." not in host and path and not path.startswith(("/@", "/c/", "/channel/", "/user/")):
+            query = parse_qs(url.query)
+            identities = {key: query[key] for key in ("id", "vid", "video", "video_id", "item_id") if key in query}
+            if identities:
+                return f"url:{host}{path}?{urlencode(identities, doseq=True)}"
+            if path.count("/") >= 2 or host in {"b23.tv", "v.douyin.com", "vm.tiktok.com"}:
+                return f"url:{host}{path}"
+    return None
+
+
+def production_fingerprint(title, description):
+    heading = normalized_title(title)
+    details = description.strip()
+    if len(heading) < 12 or len(details) < 45 or normalized_title(details) == heading:
+        return None
+    # Use the complete description so a shared introductory credit or template
+    # does not erase distinct details later in another independent production.
+    record = heading.encode() + b"\0" + details.encode()
+    return "production:" + hashlib.blake2s(record, digest_size=16).hexdigest()
+
+
+def source_info(row):
+    """Describe a host's observable production source using its own metadata."""
+    bvid = row["bvid"]
+    title, description = work_fields(row)
+    title = unicodedata.normalize("NFKC", title)
+    own_source = ORIGINAL_TITLE.search(title)
+    copy = bool(not own_source and (COPY_PREFIX.search(title) or COPY_TITLE.search(title)
+                                   or COPY_DESCRIPTION.search(description)))
+    attribution = [match[1] for match in ATTRIBUTION.finditer(description)]
+    if copy:
+        attribution.extend((title, description[:400]))
+    reference = next((link for value in attribution if (link := linked_source(value, bvid))), None)
+    part = FIRST_PART.search(title)
+    if copy and reference:
+        group, basis = reference, "copy_with_origin_link"
+    elif part and len(series := normalized_title(title[:part.start()])) >= 5:
+        group, basis = "series:" + series, "numbered_parts_of_named_series"
+    elif copy and len(signature := copied_title(title, description)) >= 8:
+        group, basis = "title:" + signature, "copy_with_normalized_title"
+    elif not copy and (fingerprint := production_fingerprint(title, description)):
+        group, basis = fingerprint, "title_and_detailed_description_fingerprint"
+    else:
+        group, basis = bvid, "copy_marker" if copy else "original_marker" if own_source else "separate_bv"
+    return {"source_group": group, "source_relation": "mechanical" if copy else "original" if own_source else "unknown",
+            "source_basis": basis, "source_reference": reference}
+
+
+def title_shingles(value):
+    return {value[i:i + 3] for i in range(len(value) - 2)}
+
+
+def group_sources(rows):
+    """Connect copy evidence to a matching original without merging peer remakes."""
+    docs = {row["bvid"]: row for row in rows}
+    sources = {bvid: source_info(row) for bvid, row in docs.items()}
+    titles = {}
+    copied_by = defaultdict(list)
+    copied_signatures = {info["source_group"][6:] for info in sources.values()
+                         if info["source_group"].startswith("title:")}
+    copy_prefixes = {title[:10] for title in copied_signatures}
+    for bvid, row in docs.items():
+        title, description = work_fields(row)
+        heading = copied_title(title, description)
+        titles[bvid] = heading
+        if heading[:10] in copy_prefixes and sources[bvid]["source_relation"] != "mechanical":
+            copied_by[heading[:10]].append(bvid)
+
+    for bvid, info in sources.items():
+        if info["source_basis"] != "copy_with_normalized_title":
+            continue
+        heading = titles[bvid]
+        options = copied_by.get(heading[:10], ())
+        choices = [other for other in options if titles[other] == heading]
+        if not choices and len(heading) >= 18:
+            left = title_shingles(heading)
+            for other in options:
+                if abs(len(titles[other]) - len(heading)) <= 6:
+                    right = title_shingles(titles[other])
+                    if len(left & right) >= .88 * len(left | right):
+                        choices.append(other)
+        if choices:
+            parent = min(choices, key=lambda other: (sources[other]["source_relation"] != "original", other))
+            info.update(source_group=parent, source_basis="copy_matching_source_title")
+
+    def root(bvid):
+        seen = set()
+        group = sources[bvid]["source_group"]
+        while group in sources and sources[group]["source_group"] != group:
+            if group in seen:
+                return min(seen)
+            seen.add(group)
+            group = sources[group]["source_group"]
+        return group
+
+    resolved = {bvid: root(bvid) for bvid in sources}
+    for bvid, info in sources.items():
+        info["source_group"] = resolved[bvid]
+    return sources
 
 
 def usable(frame):
@@ -169,20 +380,21 @@ def reservoir_key():
     return ["region", "channel", "week"]
 
 
-def sample_batch(rows, size, seed, chars):
+def sample_batch(rows, size, seed, chars, *, unique_bv=False):
     if rows.is_empty():
         return None
     week = (((pl.col("date").dt.day() - 1) // 7).cast(pl.UInt8)).alias("week")
     keys = reservoir_key()
+    document_fields = ["bvid", "date"] if unique_bv else ["bvid", "date", "text"]
     return (
-        rows.select("bvid", "date", "region", "channel", week, clipped(pl.col("text"), chars).alias("text"))
+        rows.select("bvid", "date", "region", "channel", week, "text")
         .with_columns(pl.col("bvid").hash(seed=seed).alias("order"),
-                      pl.struct("bvid", "date", "text").hash(seed=seed).alias("doc_order"))
+                      pl.struct(document_fields).hash(seed=seed).alias("doc_order"))
         .group_by(keys).agg(
             pl.struct("bvid", "date", "text", "order", "doc_order").bottom_k_by(
                 ["order", "doc_order"], k=size
             ).alias("record")
-        ).explode("record").unnest("record")
+        ).explode("record").unnest("record").with_columns(clipped(pl.col("text"), chars).alias("text"))
     )
 
 
@@ -302,7 +514,7 @@ def prepare_month(run, month):
     marker = run.corpus / f"{month}.json"
     if marker.exists():
         old = read_json(marker)
-        if old["signature"] == run.signature:
+        if old.get("corpus_signature") == run.corpus_signature:
             return old
     lex = run.cfg["discovery"]["lexical"]
     sem = run.cfg["discovery"]["semantic"]
@@ -320,10 +532,11 @@ def prepare_month(run, month):
             pl.col("n").cast(pl.UInt64).alias("texts"),
         ).select(*DEPTH_STRATUM, "n", "texts"))
         train = active.filter(~pl.col("holdout"))
-        counters.add(train)
-        lex_parts.append(sample_batch(train, lex["sample_per_week_stratum"], lex["sample_seed"], chars))
-        sem_parts.append(sample_batch(train, sem["sample_per_week_stratum"], sem["sample_seed"], chars))
-        ref_parts.append(sample_batch(observed.filter(pl.col("reference")), 2, 923, chars))
+        # Descriptions/tags provide context later. Repeated boilerplate there is not a title nomination.
+        counters.add(train.with_columns(pl.col("title").alias("text")))
+        lex_parts.append(sample_batch(train, lex["sample_per_week_stratum"], lex["sample_seed"], chars, unique_bv=True))
+        sem_parts.append(sample_batch(train, sem["sample_per_week_stratum"], sem["sample_seed"], chars, unique_bv=True))
+        ref_parts.append(sample_batch(observed.filter(pl.col("reference")), 2, 923, chars, unique_bv=True))
 
     interactions, interaction_info = run.interaction_month(month)
     active = interactions.filter(~pl.col("reference"))
@@ -354,7 +567,7 @@ def prepare_month(run, month):
         write_parquet(run.corpus / f"{month}.{label}.parquet", sample)
         counts[label + "_sample"] = sample.height
     coverage = {
-        "signature": run.signature, "month": month, "video_rows": raw_videos,
+        "corpus_signature": run.corpus_signature, "month": month, "video_rows": raw_videos,
         "usable_video_rows": usable_videos, "interactions": interaction_info, **counts,
         "clause_keys": recurrent.height, "clause_search_resolution": month_floor,
         "observed_strata": exposure.height, "seconds": round(time.perf_counter() - started, 2),

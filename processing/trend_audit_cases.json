@@ -1,0 +1,568 @@
+{
+  "method": "正式结果生成前独立阅读并标注。榜单样本覆盖原版关注和跨场景引用，榜外样本由原始视频和互动中选取。验收标题、原文与人工判定均不用于提名、训练或调参。所有代表 BV 来自保留分桶。",
+  "pairs": {
+    "X2022-MV": "最伟大的作品",
+    "X2026-W": "武bot"
+  },
+  "cases": [
+    {
+      "id": "H2020-M",
+      "candidate": "马保国劝架句式",
+      "expected": "adoption",
+      "archive_keyword": "马保国",
+      "month": "2020-11",
+      "terms": [
+        "耗子尾汁",
+        "不讲武德",
+        "来骗来偷袭"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1YD4y1X7UK",
+          "date": "2020-11-29",
+          "channel": "video",
+          "quote": "年轻人不讲武德，耗子尾汁",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "用劝架台词说街机对手在关服前偷袭。"
+        },
+        {
+          "bvid": "BV1ST4y1F7xx",
+          "date": "2020-11-12",
+          "channel": "comment",
+          "quote": "你这人不讲武德[吃瓜]我啪的一下就站起来了！很快啊！",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "原视频是玩家走不出去的场景，评论用另一段同源口述接话。",
+          "published_date": "2020-11-02"
+        },
+        {
+          "bvid": "BV1Hy4y1z7aT",
+          "date": "2020-11-20",
+          "channel": "comment",
+          "quote": "劝你耗子尾汁 冒充老夫",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "借‘老夫’和劝告句式回击评论区自称马掌门的账号，所属短剧是穿越爱情。",
+          "published_date": "2020-11-19"
+        }
+      ]
+    },
+    {
+      "id": "H2021-G",
+      "candidate": "我只会心疼哥哥",
+      "expected": "adoption",
+      "archive_keyword": "我只会心疼哥哥",
+      "month": "2021-05",
+      "terms": [
+        "只会心疼哥哥",
+        "心疼giegie",
+        "心疼表哥"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1DK4y1A7Gx",
+          "date": "2021-05-17",
+          "channel": "video",
+          "quote": "ロウ只会心疼哥哥",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "把原段台词换成獣音ロウ的跨语种调声。"
+        },
+        {
+          "bvid": "BV1Qf4y1p78n",
+          "date": "2021-05-05",
+          "channel": "video",
+          "quote": "我祢豆子只会心疼giegie",
+          "expected_use": "participate",
+          "role": "variant",
+          "reason": "把夸张撒娇台词套到《鬼灭之刃》祢豆子和相声。"
+        },
+        {
+          "bvid": "BV1Cv411j7Ui",
+          "date": "2021-05-09",
+          "channel": "video",
+          "quote": "我只会心疼表哥",
+          "expected_use": "participate",
+          "role": "variant",
+          "reason": "在 KinKi Kids 本地化，给出了广西话改称‘表哥’的原文。"
+        },
+        {
+          "bvid": "BV1Gp4y147N8",
+          "date": "2021-05-14",
+          "channel": "comment",
+          "quote": "我只会心疼gie～ gie～[doge]",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "在讨论影视对戏谁更‘可怕’的作品下用撒娇台词应答。",
+          "published_date": "2021-04-26"
+        },
+        {
+          "bvid": "BV1Xy4y1x7bX",
+          "date": "2021-05-03",
+          "channel": "comment",
+          "quote": "回复 @我只会心疼哥哥丶",
+          "expected_use": "reaction",
+          "role": "control",
+          "reason": "正文讨论光的质量与引力，短语只在被回复者的名字里。",
+          "published_date": "2021-04-14"
+        }
+      ]
+    },
+    {
+      "id": "H2021-N",
+      "candidate": "《禁忌女孩》剧情解说",
+      "expected": "attention",
+      "archive_keyword": "禁忌女孩",
+      "month": "2021-05",
+      "terms": [
+        "禁忌女孩",
+        "娜诺"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1Kf4y1Y721",
+          "date": "2021-05-11",
+          "channel": "video",
+          "quote": "娜诺也很想妈妈吧 两次心软都是因为看到了对方的妈妈",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "从同剧剪辑讨论角色在两处原剧情的情感。"
+        },
+        {
+          "bvid": "BV1J54y157WJ",
+          "date": "2021-05-09",
+          "channel": "video",
+          "quote": "高分泰剧《禁忌女孩》04：人人追捧的富二代",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "按原集解释角色剧情。"
+        },
+        {
+          "bvid": "BV1aQ4y1o7e7",
+          "date": "2021-05-11",
+          "channel": "video",
+          "quote": "高分泰剧《禁忌女孩》05：小伙为了流量炒cp",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "与上一条为同一解说系列的下一集。"
+        },
+        {
+          "bvid": "BV1YQ4y1o7mY",
+          "date": "2021-05-14",
+          "channel": "video",
+          "quote": "禁忌女孩2（全季解说）",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "全季解说，围绕同一个原作的剧情摘要。"
+        }
+      ]
+    },
+    {
+      "id": "H2020-B",
+      "candidate": "黑神话悟空早期实机预告围观",
+      "expected": "attention",
+      "archive_keyword": "黑神话：悟空",
+      "month": "2020-08",
+      "terms": [
+        "黑神话:悟空",
+        "实机演示",
+        "实机预告"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1Bv411y79Q",
+          "date": "2020-08-20",
+          "channel": "video",
+          "quote": "一起来看一下国产3A大作（黑神话：悟空）的实机演示",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "标题指向一起观看实机演示。"
+        },
+        {
+          "bvid": "BV1954y1U7r8",
+          "date": "2020-08-23",
+          "channel": "video",
+          "quote": "【国外主播开黑反应】黑神话：悟空 实机预告高潮部分",
+          "expected_use": "copy",
+          "role": "control",
+          "reason": "截取同一预告高潮及海外主播围观。"
+        }
+      ]
+    },
+    {
+      "id": "X2022-MV-P",
+      "candidate": "《最伟大的作品》重演 MV 场景",
+      "expected": "adoption",
+      "month": "2022-07",
+      "terms": [
+        "最伟大的作品"
+      ],
+      "pair": "X2022-MV",
+      "witnesses": [
+        {
+          "bvid": "BV1f94y1X7AW",
+          "date": "2022-07-09",
+          "channel": "video",
+          "quote": "动森还原周杰伦《最伟大的作品》MV",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "在动物森友会中重搭和重演 MV 的场景。"
+        },
+        {
+          "bvid": "BV17a411p79N",
+          "date": "2022-07-06",
+          "channel": "video",
+          "quote": "这才是《最伟大的作品》原版MV视频",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "简介标明重新用猫鼠动画片段配合原音乐，标题‘原版’是反讽。"
+        }
+      ]
+    },
+    {
+      "id": "X2022-MV-N",
+      "candidate": "《最伟大的作品》MV 的搬运和观看反应",
+      "expected": "attention",
+      "month": "2022-07",
+      "terms": [
+        "最伟大的作品"
+      ],
+      "pair": "X2022-MV",
+      "witnesses": [
+        {
+          "bvid": "BV17N4y1M74e",
+          "date": "2022-07-18",
+          "channel": "video",
+          "quote": "『搬运』国外民间音乐爱好者对周杰伦《最伟大的作品》MV评价",
+          "expected_use": "copy",
+          "role": "control",
+          "reason": "搬运同一 MV 的一个 YouTube 观看评论。"
+        },
+        {
+          "bvid": "BV1Z34y1p7yL",
+          "date": "2022-07-06",
+          "channel": "video",
+          "quote": "周杰伦 - 《最伟大的作品》【Reaction】",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "围绕原版 MV 录制观看反应。"
+        },
+        {
+          "bvid": "BV1NT411g74P",
+          "date": "2022-07-09",
+          "channel": "video",
+          "quote": "对周杰伦《最伟大的作品》的reaction （中文字幕）",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "翻译观看同一 MV 的口头评论。"
+        },
+        {
+          "bvid": "BV1Ha411p7KQ",
+          "date": "2022-07-08",
+          "channel": "video",
+          "quote": "《最伟大的作品》MV拍摄灵感",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "叙述原版的创作灵感。"
+        }
+      ]
+    },
+    {
+      "id": "X2023-Z",
+      "candidate": "尊嘟假嘟",
+      "expected": "adoption",
+      "month": "2023-09",
+      "terms": [
+        "尊嘟假嘟",
+        "尊的假嘟"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1pz4y1K7H9",
+          "date": "2023-09-01",
+          "channel": "video",
+          "quote": "尊嘟假嘟？CC110扩缸后跑得快还省油？",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "用拟音疑问套本田摩托车的真实性问题。"
+        },
+        {
+          "bvid": "BV13u4y1Q7hZ",
+          "date": "2023-09-01",
+          "channel": "video",
+          "quote": "紫幻你得注意下听说他们要治你 尊嘟假嘟",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "用同一疑问腔转述电竞选手间的传言。"
+        },
+        {
+          "bvid": "BV1ZN411k71z",
+          "date": "2023-09-27",
+          "channel": "comment",
+          "quote": "尊嘟假嘟？",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "在另一个已于6月发布的抽卡叙事中接话，互动时间单列。",
+          "published_date": "2023-06-15"
+        },
+        {
+          "bvid": "BV1744y1w7DB",
+          "date": "2023-08-05",
+          "channel": "video",
+          "quote": "兰加：尊嘟假嘟O.o",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "同人手书让滑板动画人物用表情符与疑问腔接无线耳机玩笑。"
+        },
+        {
+          "bvid": "BV1du4y1i7ch",
+          "date": "2023-08-14",
+          "channel": "video",
+          "quote": "你知道什么是尊嘟假嘟吗",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "标题在询问词义，没有新情境引用的具体内容。"
+        }
+      ]
+    },
+    {
+      "id": "H2024-P",
+      "candidate": "潘展乐奥运夺金的赛后报道与技术分析",
+      "expected": "attention",
+      "archive_keyword": "潘展乐破世界纪录夺金",
+      "month": "2024-08",
+      "terms": [
+        "潘展乐",
+        "自由泳"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1rw4m1r7YM",
+          "date": "2024-08-01",
+          "channel": "video",
+          "quote": "潘展乐破100米自由泳世界纪录，赛后采访信息量很大",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "播放和评论同一场比赛之后的采访。"
+        },
+        {
+          "bvid": "BV15NeTeWECd",
+          "date": "2024-08-16",
+          "channel": "video",
+          "quote": "本视频只作简要分析，点到即止",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "以夺金为背景讲运动员技术，原文明确界定内容。"
+        },
+        {
+          "bvid": "BV1vPnoeFERu",
+          "date": "2024-08-31",
+          "channel": "video",
+          "quote": "潘展乐教自由泳这四招绝了",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "展示游泳技巧，样本看不出由跨场景引用形成的梗。"
+        }
+      ]
+    },
+    {
+      "id": "X2025-Y",
+      "candidate": "春晚秧BOT的观看反应",
+      "expected": "attention",
+      "month": "2025-02",
+      "terms": [
+        "秧bot",
+        "机器人扭秧歌",
+        "机器人春晚转手绢"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1hyP4eaE99",
+          "date": "2025-02-25",
+          "channel": "video",
+          "quote": "国外网友看春晚机器人扭秧歌",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "围绕同一春晚节目汇总外网评论。"
+        },
+        {
+          "bvid": "BV1R7PNe6ES5",
+          "date": "2025-02-22",
+          "channel": "video",
+          "quote": "小黄鸟看春晚秧bot节目 感觉机器人能替代自己跳舞了",
+          "expected_use": "copy",
+          "role": "control",
+          "reason": "一场主播观看原节目的直播切片。"
+        },
+        {
+          "bvid": "BV1RiAneSEfE",
+          "date": "2025-02-20",
+          "channel": "video",
+          "quote": "机器人春晚转手绢震撼老外",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "对原节目整理海外观看反应。"
+        }
+      ]
+    },
+    {
+      "id": "X2025-D",
+      "candidate": "《大展鸿图》歌词和跨题材改唱",
+      "expected": "adoption",
+      "month": "2025-05",
+      "terms": [
+        "大展鸿图",
+        "大展宏图",
+        "别墅里面唱k",
+        "别墅里唱k",
+        "水池里面银龙鱼"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1F35LzwE79",
+          "date": "2025-05-09",
+          "channel": "video",
+          "quote": "一首明日牢步版《大展宏图》送给大家",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "将唱词表演搬到《明日之后》的玩家语境。"
+        },
+        {
+          "bvid": "BV1hzVpzwEg7",
+          "date": "2025-05-06",
+          "channel": "video",
+          "quote": "角都×飞段 | 别墅里唱K《大展鸿图》",
+          "expected_use": "participate",
+          "role": "variant",
+          "reason": "以《火影忍者》角色翻唱，简介明确标注原曲。"
+        },
+        {
+          "bvid": "BV1eXj9zeEVH",
+          "date": "2025-05-27",
+          "channel": "video",
+          "quote": "#非人哉#别墅里面唱k",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "以原曲为 BGM，歌词放进动画同人场景。"
+        },
+        {
+          "bvid": "BV1Xg5TzfEan",
+          "date": "2025-05-08",
+          "channel": "video",
+          "quote": "水池里面银龙鱼",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "角色扮演作品以连贯的两节歌词命名，即便题名用‘宏图’也可回到原曲。"
+        },
+        {
+          "bvid": "BV1T87nzNEf8",
+          "date": "2025-05-30",
+          "channel": "video",
+          "quote": "毕业前以为自己能大展宏图",
+          "expected_use": "reaction",
+          "role": "control",
+          "reason": "使用‘大展宏图’原义说明就业落差，没有歌词或原曲线索。"
+        },
+        {
+          "bvid": "BV1Kb5uzxEYt",
+          "date": "2025-05-08",
+          "channel": "video",
+          "quote": "大展宏图揽佬纯享版（无AR刘夫阳）",
+          "expected_use": "copy",
+          "role": "control",
+          "reason": "去掉另一歌手段落的原音纯享版，围绕原曲收听。"
+        }
+      ]
+    },
+    {
+      "id": "X2026-W-P",
+      "candidate": "武BOT表演模板的角色再演",
+      "expected": "adoption",
+      "month": "2026-02",
+      "terms": [
+        "武bot",
+        "武bots"
+      ],
+      "pair": "X2026-W",
+      "witnesses": [
+        {
+          "bvid": "BV1u3fbByEBq",
+          "date": "2026-02-25",
+          "channel": "video",
+          "quote": "是时候去火星灭灭蟑螂了（武bot版）",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "将武术机械人出场模板移到火星除虫的特摄叙事。"
+        },
+        {
+          "bvid": "BV1mzZ2BsEdF",
+          "date": "2026-02-17",
+          "channel": "video",
+          "quote": "疑似2027春晚节目，但是女武Bot",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "用生成工具虚构下一届的女版同玩法节目。"
+        },
+        {
+          "bvid": "BV1y2Z2BSEJt",
+          "date": "2026-02-17",
+          "channel": "video",
+          "quote": "武BOT超级爆爆回T800",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "把春晚机械人框架与终结者 T800 结合重排。"
+        }
+      ]
+    },
+    {
+      "id": "X2026-W-N",
+      "candidate": "武BOT完整节目与围观",
+      "expected": "attention",
+      "month": "2026-02",
+      "terms": [
+        "武bot",
+        "武bots"
+      ],
+      "pair": "X2026-W",
+      "witnesses": [
+        {
+          "bvid": "BV1JYZ3BkEHw",
+          "date": "2026-02-17",
+          "channel": "video",
+          "quote": "《武BOT》完整版视频出来了",
+          "expected_use": "copy",
+          "role": "control",
+          "reason": "完整节目与同一节目的细节介绍。"
+        },
+        {
+          "bvid": "BV1D1fwBiETf",
+          "date": "2026-02-23",
+          "channel": "video",
+          "quote": "白菜再看春晚机器人表演，《武BOT》太牛了",
+          "expected_use": "copy",
+          "role": "control",
+          "reason": "简介写明从另一直播录像 BV1L3fABUEVR 切出。"
+        },
+        {
+          "bvid": "BV1Y3fHBhE9R",
+          "date": "2026-02-22",
+          "channel": "video",
+          "quote": "日本水精灵看《武BOT》人和机器人傻傻分不清楚",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "主播看同一原节目并对画面发表评论。"
+        },
+        {
+          "bvid": "BV1p4Z3B2E5G",
+          "date": "2026-02-17",
+          "channel": "video",
+          "quote": "馆长看春晚《武BOT》宇树机器人大秀技震撼不已",
+          "expected_use": "watch",
+          "role": "control",
+          "reason": "原节目观看反应。"
+        }
+      ]
+    }
+  ]
+}

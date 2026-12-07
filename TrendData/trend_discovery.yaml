@@ -1,3 +1,19 @@
+研究定义:
+  phenomenon: >-
+    热梗／潮流是由事件、视频、片段、歌曲、人物、商品、作品、行为或其他事物引发，
+    在一定时间和范围内广泛传播的表达、文化符号、行为或具体对象。不同作品或交流场景
+    围绕可辨认的共同主题或玩法反复引用、接话、借用、改编、模仿或参与，带动相关视频、
+    评论和弹幕明显增长。可回查一组有关联的关键词、变体、对象、动作或参与方式，
+    并观察其兴起、扩散、退潮或复燃。
+  questions:
+    - 共同表达、笑点、模板、行为或参与对象是什么，原文在哪里？
+    - 合并原片、搬运、同源切片、重复公告和围观后，哪些独立作品或场景在主动采用？
+    - 哪些变体在独立作品中实际使用，什么时间开始扩散、退潮或复燃？
+  boundaries: >-
+    评论和弹幕可以是主要载体。原片或搬运中随画面齐刷、歌曲走红、统一征集文案和
+    单纯围观计入关注。照原话在新场景接梗、独立改词和实际参与可计入采用。
+    范围按观测到的场景确定，允许圈内潮流。长期稳定的惯例、零星投稿及极小分母下的
+    暴增需要进一步证据。原始出处查不到时标记未知。
 study: configs/research.yaml
 inputs:
   videos:
@@ -26,7 +42,7 @@ observation:
   cross_period_weights: matched_common_exposure_by_observed_region_and_depth
 
 split:
-  method: polars_hash_bvid
+  method: deterministic_bvid_cohorts_and_source_family_holdout
   seed: 697013
   total_buckets: 20
   reference_buckets: 2
@@ -36,51 +52,42 @@ discovery:
   lexical:
     character_ngrams: [2, 6]
     word_ngrams: [1, 3]
-    clause_lengths: [2, 30]
+    clause_lengths: [2, 48]
     sample_seed: 137
     # Limits working-set sizes, not the propagation significance or number of results.
     sketch_width: 8388608
-    sample_per_week_stratum: 12
-    named_uses: discovery_headlines_with_attributed_sources_and_remakes
+    sample_per_week_stratum: 24
+    named_uses: quoted_and_repeated_title_units
   semantic:
-    method: independent_weekly_reservoir_and_burst_contexts_bge_m3_hdbscan
+    method: independent_weekly_reservoir_char_tfidf_svd_minibatch_kmeans
     sample_seed: 293
-    sample_per_week_stratum: 6
-    model: BAAI/bge-m3
-    cuda_revision: 142964af7e05de16511657561de8e8750fc153a0
-    cpu_onnx: onnx-community/bge-m3-ONNX
-    cpu_revision: 25b9af8e87a38eb120cfe87125383677b9cd309e
-    cpu_weights: onnx/model_int8.onnx
-    max_tokens: 96
-    umap_input_dimensions: 64
-    umap_neighbors: 15
-    min_cluster_size: 9
-    distinct_bv_examples: 10
+    sample_per_week_stratum: 10
+    dimensions: 32
+    target_cluster_size: 42
+    min_cluster_size: 6
+    distinct_bv_examples: 12
   evidence:
-    context_chars: 75
-    examples_per_query: 8
-    review_model: Qwen/Qwen3-4B-Instruct-2507
-    review_revision: cdbee75f17c01a7cc42f958dc650907174af0554
-    review_batch: 32
-    association: direct_cross_bvid_evidence_and_context_review
-    use_classifier: discovery_bge_m3_and_character_features_logistic_regression
-    use_validation_cutoff: 0.25
+    context_chars: 100
+    examples_per_query: 16
+    association: direct_evidence_from_separate_source_families
+    use_classifier: codex_reviewed_candidate_text_host_logistic_regression
 
 propagation:
   baseline: discovery_only_negative_binomial_log_n_offset
   scopes: [pooled_region_offset, region]
   time_windows: [3, 7, 21, 56]
   false_discovery_rate: 0.05
-  windows: discovery_multiscale_excess_with_independent_bv_replication
+  windows: discovery_multiscale_adoption_excess_with_source_family_replication
+  min_adoption_families: 6
+  min_holdout_families: 2
+  min_active_days: 2
   decline: independent_followup_exposure_vs_active_rate
 
 runtime:
   work_dir: BilibiliData/.state/trend_discovery
-  model_dir: BilibiliData/.state/trend_discovery/model
   permanent_evidence: BilibiliData/.state/trend_discovery/evidence.json
   permanent_propagation: BilibiliData/.state/trend_discovery/propagation.parquet
   pilot_months: ['2020-08', '2025-01', '2025-02', '2025-11']
   batch_rows: 131072
   working_text_chars: 320
-  local: {polars_threads: 6, onnx_threads: 5, embedding_batch: 16, propagation_workers: 3}
-  gb10: {nodes: 1, device: cuda, dtype: float16, embedding_batch: 128, transfer: sampled_text_and_embeddings}
+  local: {polars_threads: 10}
