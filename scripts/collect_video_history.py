@@ -354,7 +354,7 @@ def epoch_day(value):
     return datetime.fromtimestamp(int(value), CHINA_TIME).date() if str(value).isdecimal() and int(value) > 0 else None
 
 
-def local_rows(source, path):
+def local_rows(store, source, path):
     if source == "kaggle_computer":
         artifact = "jessysisca/bilibili-computer-operation-video-metadata/bilibili_computer_video_info.jsonl"
         with path.open(encoding="utf-8-sig") as stream:
@@ -404,6 +404,33 @@ def local_rows(source, path):
                         tags_from_csv(row["tag"]), row["typename"], None, artifact, None,
                     )
 
+    elif source == "danmakutpp":
+        archive = json.loads(path.read_text(encoding="utf-8"))
+        for name, records in archive["files"]:
+            artifact = f"FRENKIE-CHIANG/DanmakuTPPBench@{archive['revision']}/{name}"
+            for row in records:
+                bvid = row["bv"]
+                source_url = urlsplit(row["url"])
+                if source_url.hostname != "www.bilibili.com" or source_url.path.rstrip("/") != f"/video/{bvid}":
+                    continue
+                try:
+                    day = datetime.strptime(row["creat_time"], "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                yield bvid, day, row["title"], None, None, None, None, artifact, None
+
+    elif source == "hf_masterpieces":
+        artifact = "wencan2024/bilibili-masterpieces@b852a10364a498bdedba78efb4e44cf013b8310c/bilibili-masterpieces-v0.jsonl"
+        declared = pl.read_ndjson(path).select("bvid", "title", "desc", "tname")
+        # This export supplies text and category for known BV keys; publication dates come from the existing table.
+        matches = (
+            store.scan("videos").filter(pl.col("publish_date").is_between(START, END))
+            .select("bvid", "publish_date").join(declared.lazy(), on="bvid", how="inner")
+            .collect(engine="streaming")
+        )
+        for bvid, day, title, description, category in matches.iter_rows():
+            yield bvid, day, title, description, None, category, None, artifact, None
+
 
 def stage_local(store, work, source, path):
     target = work / source
@@ -413,7 +440,7 @@ def stage_local(store, work, source, path):
         dict(bvid=bvid, publish_date=day, title=text_or_null(title), description=text_or_null(description),
              tags=tags, category=text_or_null(category), topic=topic, artifact=artifact, observed_at=observed,
              retrieved_at=retrieved, reported_views=None)
-        for bvid, day, title, description, tags, category, topic, artifact, observed in local_rows(source, path)
+        for bvid, day, title, description, tags, category, topic, artifact, observed in local_rows(store, source, path)
         if BVID.fullmatch(bvid or "") and day is not None and START <= day <= END
     ]
     stage_rows(store, rows, target / "metadata.parquet")
@@ -741,7 +768,7 @@ def main():
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
-        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun"}:
+        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces"}:
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path))
     for source in args.apply:
