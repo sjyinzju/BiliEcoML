@@ -45,37 +45,30 @@ TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起�
 
 ## B 站热梗与潮流发现
 
-[运行配置](TrendData/trend_discovery.yaml)定义研究区间、纳入标准和观测口径。主流程按月处理原始分区，从词法候选和独立语义抽样提名。Codex 阅读候选原文及宿主语境，标注可区分的用法。逻辑回归回查评论、弹幕和视频里的主动采用。传播统计按分区和渠道校正可观测 BV 及互动深度，并使用同源作品组复现传播窗口。
+[运行配置](TrendData/trend_discovery.yaml)规定研究区间、纳入标准和观测口径。流水线按月读取原始数据，用重复短句、N-gram 和分层样本提名。Word2Vec Skip-gram 学习站内关联，BGE-M3 和 HDBSCAN 保留共享语境、变体线索与代表原文。归并后的现象可以有多个精确或条件匹配分支。评论和弹幕保留发生日期和宿主语境。
 
-先安装仓库依赖和 `processing/requirements-trends.txt`，再从项目根目录执行。代表月份试跑时，给语料、提名、回查和传播命令都加上 `--preset pilot`，使用运行目录下的 `pilot`。正式发布使用 `full`。
+逻辑回归使用已核实原文和有来源依据的弱标签区分主动采用与关注。流水线按分区、渠道、互动深度和采集时期校正暴露量，按同源作品组计算首次采用与日度活跃。自动确认需要发现组和留出组的独立采用原文，以及校正后的传播窗口。遇到仍有歧义的用法，可以用运行目录已有的 `context_decisions.json` 或 `release_witnesses.json` 补充原文裁决。
+
+安装仓库依赖和 `processing/requirements-trends.txt` 后，在项目根目录顺序执行。代表月份试跑时为准备、学习、回查和验证命令加 `--preset pilot`。正式发布命令使用完整研究期。在 GB10 编码时，先用 `processing.trend_semantic sample --backend cuda` 生成语境样本。将样本中的 `context_text` 列和配置传给 GPU，运行 `processing.trend_semantic embed --samples-dir semantic_samples --model-dir model --config trend_discovery.yaml`。按月份把向量放回 `full/embeddings`，再运行聚类。下方命令使用本地 ONNX 编码。
 
 ~~~powershell
 $py = '.\.venv\Scripts\python.exe'
-$run = 'BilibiliData/.state/trend_discovery/full'
 & $py -X utf8 -B -m processing.trend_corpus
 & $py -X utf8 -B -m processing.trend_lexical
+& $py -X utf8 -B -m processing.trend_semantic word2vec
+& $py -X utf8 -B -m processing.trend_semantic embed --backend onnx
 & $py -X utf8 -B -m processing.trend_semantic cluster
 & $py -X utf8 -B -m processing.trend_evidence retrieve
 & $py -X utf8 -B -m processing.trend_evidence review-inputs
-~~~
-
-根据 `$run/review_inputs.json` 的候选索引、`$run/retrieval` 的原文和 `$run/context_use` 的月度分类结果，整理当轮 `$run/context_decisions.json`。文件为 JSON 数组。每项用 `candidate_keys` 引用当轮候选键，用 `status` 记录判断。确认有共同玩法的记录用 `adoption`，提供 `name`、`category`、具体的 `definition`、`branches` 和 `witnesses`。出处查不到时将 `origin` 写为 `unknown`。每个匹配分支是一组需要共同出现的词，备选分支分别列出。至少引用两个不同来源组的发现侧作品，格式为 `{"bvid": "作品 BV", "quote": "可逐字回查的原文"}`。排除的候选附上 `reason`。
-
-~~~powershell
 & $py -X utf8 -B -m processing.trend_evidence validate
 & $py -X utf8 -B -m processing.trend_propagation build
-~~~
-
-交叉阅读 `$run/propagation.json` 的复现窗口和 `$run/matched/*.json` 的留出语境，同一作品组的机械传播和围观只计关注。把有充分证据的结论写入 `$run/release_witnesses.json`，文件以冻结规则的 `key` 为键。每项含 `validated` 和 `witnesses`。引用格式沿用上一步，至少覆盖复现窗口内两个独立的留出采用组，并简述共同用法。材料不足的候选留待复查。
-
-~~~powershell
 & $py -X utf8 -B -m processing.trend_propagation adjudicate
 & $py -X utf8 -B -m processing.trend_audit --before-publication
 & $py -X utf8 -B -m processing.trend_propagation publish
 & $py -X utf8 -B -m processing.trend_audit
 ~~~
 
-发布前的独立验收使用保留的热搜和榜外材料。发布后读回 `TrendData/trends.parquet`，逐条核对六个正式字段和原文证据。代表 BV、条件关键词、同源判断、独立采用、各轮窗口及候选去向保存在运行配置指定的 `evidence.json` 和 `propagation.parquet`。
+独立验收使用预留 BV 的原文，新面板和历轮回归面板分别报告。发布后逐条读回 `TrendData/trends.parquet` 的六个正式字段。代表 BV、条件关键词、同源判断、独立采用、传播窗口及候选去向保存在配置指定的 `evidence.json` 和 `propagation.parquet`。
 
 ## 本地查询
 

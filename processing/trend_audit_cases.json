@@ -564,5 +564,251 @@
         }
       ]
     }
+  ],
+  "independent_cases": [
+    {
+      "id": "N2022-S",
+      "candidate": "鸡汤来咯",
+      "expected": "adoption",
+      "archive_keyword": "汤来咯",
+      "month": "2022-01",
+      "terms": [
+        "鸡汤来咯",
+        "鸡汤来喽",
+        "狙汤来咯"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1DF411i7XS",
+          "date": "2022-01-02",
+          "channel": "video",
+          "quote": "鸡汤来喽（元旦特供）",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "元旦特供版描述实地录制和演员表演。"
+        },
+        {
+          "bvid": "BV1ta411q764",
+          "date": "2022-01-10",
+          "channel": "video",
+          "quote": "[战舰世界] 鸡汤来咯",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "把片段移入战舰游戏，说明独立剪辑制作。"
+        },
+        {
+          "bvid": "BV1jr4y1i7bP",
+          "date": "2022-01-15",
+          "channel": "video",
+          "quote": "啊哈哈哈，狙汤来咯！",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "用狙击游戏替换句中对象。"
+        }
+      ]
+    },
+    {
+      "id": "N2023-C",
+      "candidate": "酱香拿铁",
+      "expected": "adoption",
+      "archive_keyword": "瑞幸加茅台",
+      "month": "2023-09",
+      "terms": [
+        "酱香拿铁",
+        "酱香馒头"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1nF41167An",
+          "date": "2023-09-04",
+          "channel": "video",
+          "quote": "酱香拿铁，yue！",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "实际试饮并用具体味道描述体验。"
+        },
+        {
+          "bvid": "BV1dN411n7Fj",
+          "date": "2023-09-16",
+          "channel": "video",
+          "quote": "二游中第一杯酱香拿铁也来了",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "将商品体验用语引入手游。"
+        },
+        {
+          "bvid": "BV1Rw411U7GH",
+          "date": "2023-09-11",
+          "channel": "video",
+          "quote": "酱香馒头安排一个吧",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "以不同食物复用同一搭配玩法。"
+        },
+        {
+          "bvid": "BV1mj41117o3",
+          "date": "2023-09-07",
+          "channel": "video",
+          "quote": "「酱香拿铁」 邀您品鉴",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "广告配音标题和自我推广，未展示实际参与。"
+        }
+      ]
+    },
+    {
+      "id": "N2021-O",
+      "candidate": "僕の戦争",
+      "expected": "adoption",
+      "archive_keyword": "巨人最终季",
+      "month": "2021-01",
+      "terms": [
+        "巨人最终季op",
+        "我的战争",
+        "僕の戦争",
+        "my war"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1WA411H7Y4",
+          "date": "2021-01-16",
+          "channel": "video",
+          "quote": "用「僕の戦争」给复仇者做了一个大型星际反战宣传片",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "作品说明把主题曲转用到漫威画面。"
+        },
+        {
+          "bvid": "BV18y4y1174s",
+          "date": "2021-01-21",
+          "channel": "video",
+          "quote": "主题曲 我的战争（My War）《僕の戦争》民乐合奏编曲调音",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "编成民乐合奏并说明后续加水果音轨。"
+        },
+        {
+          "bvid": "BV1RV41147m5",
+          "date": "2021-01-11",
+          "channel": "video",
+          "quote": "进击的巨人最终季ED《衝撃》",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "收录同一作品中另一首片尾曲。"
+        }
+      ]
+    },
+    {
+      "id": "N2020-P",
+      "candidate": "电影寄生虫",
+      "expected": "attention",
+      "archive_keyword": "电影寄生虫",
+      "month": "2020-02",
+      "terms": [
+        "电影寄生虫",
+        "寄生虫"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1D7411c7fY",
+          "date": "2020-02-21",
+          "channel": "video",
+          "quote": "韩国电影寄生虫奉俊昊获奥斯卡最佳导演",
+          "expected_use": "watching",
+          "role": "main",
+          "reason": "报道获奖与致辞。"
+        },
+        {
+          "bvid": "BV1g741157Qz",
+          "date": "2020-02-11",
+          "channel": "video",
+          "quote": "横扫92届奥斯卡电影-寄生虫OST",
+          "expected_use": "mechanical",
+          "role": "main",
+          "reason": "标明油管原声，正文是获奖信息。"
+        },
+        {
+          "bvid": "BV1z741147ya",
+          "date": "2020-02-10",
+          "channel": "video",
+          "quote": "韩国获首个奥斯卡奖！",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "原颁奖现场和获奖信息。"
+        }
+      ]
+    },
+    {
+      "id": "N2024-S",
+      "candidate": "福建舰首次海试",
+      "expected": "attention",
+      "archive_keyword": "福建舰完成首次航行试验",
+      "month": "2024-05",
+      "terms": [
+        "福建舰首次海试",
+        "福建舰003航母首次海试"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV11Z421J7pA",
+          "date": "2024-05-02",
+          "channel": "video",
+          "quote": "福建舰003航母首次海试",
+          "expected_use": "watching",
+          "role": "main",
+          "reason": "翻译国外网友的评论。"
+        },
+        {
+          "bvid": "BV1rZ421j7To",
+          "date": "2024-05-08",
+          "channel": "video",
+          "quote": "福建舰首次海试完成！",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "引用官方媒体图片并评价。"
+        }
+      ]
+    },
+    {
+      "id": "N2025-L",
+      "candidate": "甲亢哥重庆行片段",
+      "expected": "attention",
+      "archive_keyword": "甲亢哥重庆行",
+      "month": "2025-04",
+      "terms": [
+        "甲亢哥乘坐长江索道",
+        "甲亢哥坐船看重庆夜景",
+        "甲亢哥重庆行"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1jafNYYECK",
+          "date": "2025-04-02",
+          "channel": "video",
+          "quote": "甲亢哥乘坐长江索道缆车重庆行",
+          "expected_use": "mechanical",
+          "role": "main",
+          "reason": "双语字幕转载索道原片段。"
+        },
+        {
+          "bvid": "BV13mfTYcEQn",
+          "date": "2025-04-03",
+          "channel": "video",
+          "quote": "甲亢哥坐船看重庆夜景",
+          "expected_use": "mechanical",
+          "role": "main",
+          "reason": "简介标为 ishowspeed live。"
+        },
+        {
+          "bvid": "BV1yPZmYZEEF",
+          "date": "2025-04-03",
+          "channel": "video",
+          "quote": "外网热评网红甲亢哥重庆行",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "外网反应汇总。"
+        }
+      ]
+    }
   ]
 }

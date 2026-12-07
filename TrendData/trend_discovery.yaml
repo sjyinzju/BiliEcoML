@@ -27,7 +27,7 @@ inputs:
     date: date
     type: content_type
     channels: [comment, danmaku]
-  hot_search: {table: hot_search, use: independent_audit_after_freeze}
+  hot_search: {table: hot_search, use: discovery_hints_with_reserved_keywords}
 output: TrendData/trends.parquet
 
 observation:
@@ -58,24 +58,33 @@ discovery:
     sketch_width: 8388608
     sample_per_week_stratum: 24
     named_uses: quoted_and_repeated_title_units
+    word2vec_epochs: 6
+    vector_size: 120
+    context_radius_words: 5
   semantic:
-    method: independent_weekly_reservoir_char_tfidf_svd_minibatch_kmeans
+    method: bge_m3_quarterly_hdbscan_skipgram
+    model: BAAI/bge-m3
+    cuda_revision: 142964af7e05de16511657561de8e8750fc153a0
+    cpu_onnx: onnx-community/bge-m3-ONNX
+    cpu_revision: 25b9af8e87a38eb120cfe87125383677b9cd309e
+    cpu_weights: onnx/model_int8.onnx
+    max_tokens: 96
     sample_seed: 293
     sample_per_week_stratum: 10
-    dimensions: 32
-    target_cluster_size: 42
+    dimensions: 64
+    neighbors: 15
     min_cluster_size: 6
     distinct_bv_examples: 12
   evidence:
     context_chars: 100
     examples_per_query: 16
     association: direct_evidence_from_separate_source_families
-    use_classifier: codex_reviewed_candidate_text_host_logistic_regression
+    use_classifier: grouped_logistic_regression_with_corpus_evidence
 
 propagation:
   baseline: discovery_only_negative_binomial_log_n_offset
   scopes: [pooled_region_offset, region]
-  time_windows: [3, 7, 21, 56]
+  time_windows: [3, 7, 21, 56, 112]
   false_discovery_rate: 0.05
   windows: discovery_multiscale_adoption_excess_with_source_family_replication
   min_adoption_families: 6
@@ -90,4 +99,7 @@ runtime:
   pilot_months: ['2020-08', '2025-01', '2025-02', '2025-11']
   batch_rows: 131072
   working_text_chars: 320
-  local: {polars_threads: 10}
+  local: {polars_threads: 10, onnx_threads: 6, embedding_batch: 24, word2vec_workers: 4,
+          semantic_sample_per_month_stratum: 1, semantic_supplement_per_month: 96}
+  gb10: {device: cuda, dtype: float16, embedding_batch: 128,
+         semantic_sample_per_week_stratum: 3, semantic_supplement_per_month: 360}

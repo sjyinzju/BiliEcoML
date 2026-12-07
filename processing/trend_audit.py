@@ -19,8 +19,10 @@ ACTIVE_USE = {"reuse", "participate"}
 EXPLICIT = re.compile("二创|模仿|挑战|复刻|翻跳|改编|改唱|翻唱|混剪|还原")
 
 
-def load_cases(run):
-    panel = read_json(CASES)
+def load_cases(run, *, regression=False):
+    stored = read_json(CASES)
+    panel = {"method": stored["method"], "pairs": stored["pairs"] if regression else {},
+             "cases": stored["cases" if regression else "independent_cases"]}
     witnesses = [doc for case in panel["cases"] for doc in case["witnesses"]]
     ids = {doc["bvid"] for doc in witnesses}
     host_months = sorted({doc.get("published_date", doc["date"])[:7] for doc in witnesses})
@@ -30,14 +32,15 @@ def load_cases(run):
     ]).with_columns(run.reference()).collect(engine="streaming")
     hosts = {row["bvid"]: row for row in videos.iter_rows(named=True)}
     interaction_months = sorted({doc["date"][:7] for doc in witnesses if doc["channel"] != "video"})
-    interactions = pl.concat([
-        run.store.scan("interactions", month=month).filter(pl.col("bvid").is_in(ids))
-        for month in interaction_months
-    ]).collect(engine="streaming")
     messages = defaultdict(list)
-    for bvid, channel, text, day in interactions.iter_rows():
-        if text:
-            messages[bvid, channel, day].append(text)
+    if interaction_months:
+        interactions = pl.concat([
+            run.store.scan("interactions", month=month).filter(pl.col("bvid").is_in(ids))
+            for month in interaction_months
+        ]).collect(engine="streaming")
+        for bvid, channel, text, day in interactions.iter_rows():
+            if text:
+                messages[bvid, channel, day].append(text)
     archive_terms = [case["archive_keyword"] for case in panel["cases"] if "archive_keyword" in case]
     archive = run.store.scan("hot_search").filter(
         pl.col("keyword").is_in(archive_terms)
@@ -139,10 +142,7 @@ def score_cases(panel, publication, model, context):
         for doc, prediction, masked_prediction in zip(witnesses, matches, masked_matches, strict=True):
             doc["prediction"] = prediction
             doc["prediction_without_explicit_cues"] = masked_prediction
-            text = doc["text"]
-            if doc["channel"] == "video":
-                text = doc.get("title") or text
-            raw, _ = engine.check(normalized(text), doc["channel"], branch_info=True) if engine else ({}, {})
+            raw, _ = engine.check(normalized(doc["text"]), doc["channel"], branch_info=True) if engine else ({}, {})
             matched = sorted(raw)
             records = [{**doc, "candidate": by_key[key]["branches"][raw[key][0]]["terms"][0]} for key in matched]
             for record in records:
@@ -244,7 +244,11 @@ def prepare(run, publication=None, use_model=None):
     frame = formal_readback(run, confirmed) if postpublication else None
     panel = load_cases(run)
     context = run.cfg["discovery"]["evidence"]["context_chars"]
-    score_cases(panel, publication, use_model if use_model is not None else fit_use_model(), context)
+    model = use_model if use_model is not None else fit_use_model(run)
+    score_cases(panel, publication, model, context)
+    regression = load_cases(run, regression=True)
+    score_cases(regression, publication, model, context)
+    panel["historical_regression"] = regression
     panel["formal_summary"] = {
         "rows": len(confirmed),
         "read_back": frame is not None,
@@ -254,6 +258,7 @@ def prepare(run, publication=None, use_model=None):
     }
     dispositions = publication["candidate_disposition"]
     panel["catalog_sample"] = final_stratified(confirmed, dispositions)
+    panel["panel_role"] = "unseen_phenomena_with_reference_bvids"
     panel["signature"] = run.signature
     panel["replay_signature"] = publication.get("replay_signature")
     if not postpublication:

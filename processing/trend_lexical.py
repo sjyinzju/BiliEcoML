@@ -69,7 +69,8 @@ def ngrams(text, spec):
 
 def sample_terms(run):
     """Estimate n-gram distinction in weekly, regional and channel samples."""
-    path = run.work / f"sample_terms-{run.signature[:12]}.json"
+    months = hashlib.blake2s(",".join(run.months).encode(), digest_size=4).hexdigest()
+    path = run.work / f"sample_terms-{run.signature[:12]}-{months}.json"
     if path.exists():
         return read_json(path)
     configure_text_cache(run)
@@ -174,8 +175,10 @@ def clause_terms(run):
 
 def make_candidates(run):
     output = run.work / "lexical_candidates.json"
-    if output.exists() and read_json(output).get("signature") == run.signature:
-        return read_json(output)
+    if output.exists():
+        cached = read_json(output)
+        if cached.get("signature") == run.signature and cached.get("months", run.months) == run.months:
+            return cached
     started = time.perf_counter()
     from_ngrams = sample_terms(run)
     clauses, scanned_nominations = clause_terms(run)
@@ -195,7 +198,8 @@ def make_candidates(run):
                 seasons[season] = row
         records.append({"id": f"L{index + 1:06d}", "term": term,
                         "sources": list(seasons.values()), "score": sources[0]["contrast"]})
-    result = {"signature": run.signature, "candidates": records, "clause_nominations": len(from_clauses),
+    result = {"signature": run.signature, "months": run.months, "candidates": records,
+              "clause_nominations": len(from_clauses),
               "ngram_nominations": len(from_ngrams), "pre_context_clause_signals": scanned_nominations}
     write_json(output, result)
     print(f"Lexical: {len(records):,} distinct probes from {len(from_clauses):,} natural and "

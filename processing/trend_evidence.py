@@ -6,7 +6,7 @@ import argparse
 import gzip
 import hashlib
 import json
-import os
+import math
 import re
 from collections import Counter, defaultdict
 from functools import lru_cache
@@ -19,22 +19,26 @@ from processing.trend_corpus import (
     read_json, source_info, usable, write_json, write_parquet,
 )
 from processing.trend_lexical import admissible, exact_words, make_automaton, make_candidates
-from processing.trend_semantic import normalized
+from processing.trend_semantic import configure_text_cache, normalized
 
 COUNT_SCHEMA = {"key": pl.String, "date": pl.Date, "region": pl.String, "channel": pl.String,
                 "holdout": pl.Boolean, "depth": pl.UInt8, "c": pl.UInt64, "independent_c": pl.UInt64}
 CHANNELS = ("video", "comment", "danmaku")
-REPLAY_REVISION = "context-adoption-complete-use-2026-12-07"
+CANDIDATE_REVISION = "multi-context-candidates-v2"
+CONTEXT_REVIEW_REVISION = "bounded-context-proof-v1"
+REPLAY_REVISION = "phenomenon-adoption-v3"
 
 
 def rows_for_run(run, month, interaction=None):
-    videos = run.videos(month, context=True).with_columns(pl.col("title").alias("text"))
+    videos = run.videos(month, context=True)
     for batch in videos.collect_batches(chunk_size=run.runtime["batch_rows"], maintain_order=False, engine="streaming"):
         yield usable(batch).with_columns(run.split(), run.reference()), "video"
     if interaction is None:
         interaction, _ = run.interaction_month(month)
     for channel in CHANNELS[1:]:
-        yield interaction.filter(pl.col("channel") == channel), channel
+        messages = interaction.filter(pl.col("channel") == channel)
+        for batch in messages.iter_slices(run.runtime["batch_rows"]):
+            yield batch, channel
 
 
 def video_context(doc):
@@ -44,53 +48,153 @@ def video_context(doc):
             doc["description"] = remainder
 
 
-def training_revision():
-    return hashlib.blake2s(Path(__file__).with_name("trend_use_training.json").read_bytes()).hexdigest()
-
 def term_key(term):
     return "L" + hashlib.blake2s(term.encode(), digest_size=8).hexdigest()
 
 
-def proposals(run):
+def archive_nominations(run):
+    """Use a deterministic discovery/reference split of historical search terms."""
+    spec = run.cfg["inputs"]["hot_search"]
+    if spec.get("use") == "independent_audit_after_freeze":
+        return []
+    table = run.store.scan(spec["table"])
+    audit_path = Path(__file__).with_name("trend_audit_cases.json")
+    audit = read_json(audit_path)
+    reserved = [normalized(case["archive_keyword"]) for case in audit["cases"] if case.get("archive_keyword")]
+    retained = (
+        table.with_columns(normalize(pl.col("keyword")).alias("term"))
+        .filter((pl.col("best_rank") <= 10) & ~pl.col("term").is_in(reserved))
+        .filter((pl.col("term").hash(seed=run.cfg["split"]["seed"]) % 5) != 0)
+        .with_columns(pl.col("date").dt.strftime("%Y-%m").alias("month"))
+        .filter(pl.col("month").is_in(run.months))
+        .group_by("term", "month").agg(pl.col("best_rank").min().alias("rank"))
+        .collect(engine="streaming")
+    )
+    return [{"term": row["term"], "month": row["month"], "channel": "video",
+             "source": "hot_search", "rank": row["rank"]} for row in retained.iter_rows(named=True)
+            if admissible(row["term"])]
+
+
+def semantic_candidates(run):
+    path = run.work / "semantic_candidates.json"
+    if not path.is_file():
+        return {}
+    artifact = read_semantic(path, path.stat().st_mtime_ns)
+    if artifact.get("signature") != run.signature:
+        return {}
+    return artifact
+
+
+@lru_cache(maxsize=1)
+def read_semantic(path, revision):
+    return read_json(path)
+
+
+def proposals(run, semantic=None):
     lexical = make_candidates(run)
-    by_term = {}
-    for row in lexical["candidates"]:
-        term = row["term"]
-        by_term[term] = {"key": term_key(term), "term": term, "sources": row["sources"], "score": row["score"]}
-    semantic = run.work / "semantic_candidates.json"
-    if semantic.exists():
-        for cluster in read_json(semantic)["topics"]:
-            for term in cluster["terms"]:
-                term = normalized(term)
-                if not admissible(term) or (len(term) < 4 and term not in by_term):
-                    continue
-                for stratum in cluster["strata"]:
-                    if stratum["len"] < 2:
-                        continue
-                    row = by_term.setdefault(term, {"key": term_key(term), "term": term, "sources": [], "score": 0})
-                    row["sources"].append({"source": "semantic", "cluster": cluster["id"],
-                                           "month": stratum["month"], "channel": stratum["channel"],
-                                           "region": stratum["region"]})
+    by_term = {
+        row["term"]: {"key": term_key(row["term"]), "term": row["term"], "sources": row["sources"],
+                      "score": row["score"]}
+        for row in lexical["candidates"]
+    }
+    if semantic is None:
+        semantic = semantic_candidates(run)
+
+    def add(term, source):
+        row = by_term.setdefault(term, {"key": term_key(term), "term": term, "sources": [], "score": 0})
+        row["sources"].append(source)
+
+    for cluster in semantic.get("topics", ()):
+        for term in map(normalized, cluster["terms"]):
+            if not admissible(term):
+                continue
+            for stratum in cluster["strata"]:
+                if stratum["len"] >= 2:
+                    add(term, {"source": "semantic", "cluster": cluster["id"], "month": stratum["month"],
+                               "channel": stratum["channel"], "region": stratum["region"],
+                               "cluster_docs": stratum["len"]})
+    for term, edges in semantic.get("term_links", {}).items():
+        if term not in by_term:
+            continue
+        for edge in edges:
+            neighbor = normalized(edge["term"])
+            if not admissible(neighbor):
+                continue
+            observed = {(str(doc["date"])[:7], doc["channel"]) for doc in edge["examples"]}
+            for month, channel in observed:
+                add(neighbor, {"source": "community_association", "month": month, "channel": channel,
+                               "related_term": term})
+    for row in archive_nominations(run):
+        add(row["term"], row)
     return by_term
 
 
+def retrieval_revision(run, *, with_semantic=True):
+    path = run.work / "semantic_candidates.json"
+    revision = path.stat().st_mtime_ns if with_semantic and semantic_candidates(run) else None
+    return hashlib.blake2s(json.dumps([run.signature, CANDIDATE_REVISION, revision]).encode(),
+                           digest_size=10).hexdigest()
+
+
 def retrieve(run):
-    """Search every nominated month. Sample evidence after chunk-level aggregation by BV."""
+    """Recover raw witnesses by month, after sparse nomination and support screening."""
+    target = run.work / "retrieval"
+    marker = target / "signature.json"
+    revision = retrieval_revision(run)
+    baseline = retrieval_revision(run, with_semantic=False)
+    stamp = read_json(marker) if marker.is_file() else {}
+    same_revision = stamp.get("signature") == revision
+    done = set(stamp["months"]) if same_revision else set()
+    if same_revision:
+        lexical_only = set(stamp.get("lexical_only", ()))
+    elif stamp.get("signature") == baseline:
+        lexical_only = set(stamp["months"])
+    else:
+        lexical_only = set()
+    if done == set(run.months):
+        return
     candidates = proposals(run)
-    exact, sampled = defaultdict(set), defaultdict(set)
+    exact, targeted, semantic_queries = defaultdict(set), defaultdict(set), defaultdict(set)
+    hot_search = defaultdict(set)
+    minimum = run.cfg["propagation"]["min_adoption_families"]
     for term, row in candidates.items():
         for source in row["sources"]:
-            group = exact if source["source"] == "full_clauses" else sampled
-            group[source["month"], source["channel"]].add(term)
-    size = run.cfg["discovery"]["evidence"]["examples_per_query"]
-    for month in run.months:
-        path = run.work / "retrieval" / f"{month}.parquet"
-        if path.exists():
-            continue
-        parts = []
+            cell = source["month"], source["channel"]
+            if source["source"] == "full_clauses":
+                if source["n"] >= minimum:
+                    exact[cell].add(term)
+            elif source["source"] == "hot_search":
+                for channel in CHANNELS:
+                    targeted[source["month"], channel].add(term)
+                    hot_search[source["month"], channel].add(term)
+            elif source["source"] in {"semantic", "community_association"}:
+                semantic_queries[cell].add(term)
+            else:
+                targeted[cell].add(term)
+    del candidates
 
-        def pack(parts):
-            data = pl.concat(parts).group_by("term", "channel").agg(
+    # Discovery queries use a small witness sample; full replay collects
+    # more contexts, including model-uncertain and holdout works.
+    size = min(run.cfg["discovery"]["evidence"]["examples_per_query"], minimum + 2)
+    schema = {"term": pl.String, "channel": pl.String, "attention": pl.UInt64,
+              "examples": pl.List(pl.Struct({"bvid": pl.String, "date": pl.Date, "region": pl.String,
+                                               "text": pl.String, "sample": pl.UInt64, "title": pl.String,
+                                               "description": pl.String, "tags": pl.List(pl.String),
+                                               "topic": pl.String}))}
+    for month in run.months:
+        if month in done:
+            continue
+        path = target / f"{month}.parquet"
+        enrich = month in lexical_only
+        parts = [pl.read_parquet(path)] if enrich else []
+        coverage = read_json(run.corpus / f"{month}.json")
+        # The directed archive pass recovers enough original contexts for
+        # disambiguation. Equalized sampling keeps dense periods from buying
+        # vastly more discovery chances. Full replay uses the entire archive.
+        directed_stride = math.ceil(max(1, coverage["video_rows"] / 1_200_000))
+
+        def pack(items):
+            data = pl.concat(items, how="vertical_relaxed").group_by("term", "channel").agg(
                 pl.col("attention").sum(), pl.col("examples").explode(),
             )
             docs = (data.explode("examples").unnest("examples")
@@ -101,63 +205,120 @@ def retrieve(run):
                                                        "title", "description", "tags", "topic").alias("examples"),
             )
 
-        def witness(rows, channel, terms, exact_clause):
-            if rows.is_empty() or not terms:
-                return
-            metadata = ["title", "description", "tags", "topic"]
-            for name in metadata:
-                if name not in rows.columns:
-                    dtype = pl.List(pl.String) if name == "tags" else pl.String
-                    rows = rows.with_columns(pl.lit(None, dtype).alias(name))
-            field = pl.coalesce("title", "text") if channel == "video" else pl.col("text")
+        def hits(rows, terms, *, exact_clause=False):
+            if not terms or rows.is_empty():
+                return None
+            metadata = {"title": pl.String, "description": pl.String, "tags": pl.List(pl.String),
+                        "topic": pl.String}
+            rows = rows.with_columns([pl.lit(None, dtype).alias(name) for name, dtype in metadata.items()
+                                      if name not in rows.columns])
+            field = pl.coalesce("title", "text") if exact_clause else pl.col("text")
             value = normalize(field)
             if exact_clause:
-                hits = value.str.replace_all(DELIMITERS, "\n").str.split("\n").list.eval(
+                terms_expr = value.str.replace_all(DELIMITERS, "\n").str.split("\n").list.eval(
                     pl.element().str.strip_chars()
                 )
-            else:
-                hits = value.str.extract_many(sorted(terms), overlapping=True).list.unique()
-            selected = (rows.select("bvid", "date", "region", "channel", field.alias("text"),
-                                    pl.col("title"), pl.col("description").str.slice(0, 400), "tags", "topic",
-                                    hits.alias("term")).filter(pl.col("term").list.len() > 0).explode("term"))
-            if exact_clause:
-                selected = selected.join(pl.DataFrame({"term": sorted(terms)}), on="term", how="semi")
-            selected = (selected.with_columns(pl.struct("bvid", "term").hash(seed=891).alias("sample"))
+                # A complete-clause match belongs to this original field.
+                # Keep that passage plus host metadata without also storing a
+                # second copy of every field in the text column.
+                selected = (rows.select("bvid", "date", "region", "channel", field.alias("text"), *metadata,
+                                        terms_expr.alias("term")).explode("term")
+                            .join(pl.DataFrame({"term": terms}), on="term", how="semi"))
+                return selected
+            selected = (rows.select("bvid", "date", "region", "channel", "text", *metadata,
+                                    value.alias("_value"))
+                        .with_columns(pl.col("_value").str.extract_many(terms, overlapping=True)
+                                      .list.unique().alias("term"))
+                        .filter(pl.col("term").list.len() > 0).explode("term"))
+            boundary = pl.col("term").str.contains(r"^[a-z0-9]|[a-z0-9]$")
+            latin = selected.filter(boundary)
+            if not latin.is_empty():
+                regex = {term: literal_pattern(term) for term in latin["term"].unique()}
+                latin = latin.filter(pl.col("_value").str.contains(
+                    pl.col("term").replace_strict(regex, return_dtype=pl.String)
+                ))
+                selected = pl.concat([selected.filter(~boundary), latin])
+            return selected.drop("_value")
+
+        def witness(selected):
+            if selected is None or selected.is_empty():
+                return
+            # Keep real passages with the match in the stored text. Retain
+            # metadata separately for classifying a matched description/tag.
+            selected = (selected.with_columns(pl.struct("bvid", "term").hash(seed=891).alias("sample"),
+                                              pl.col("description").str.slice(0, 400))
                         .unique(subset=["term", "bvid"], keep="any"))
             sample = selected.group_by("term", "channel").agg(
-                pl.len().alias("attention"),
+                pl.len().cast(pl.UInt64).alias("attention"),
                 pl.struct("bvid", "date", "region", "text", "sample", "title", "description", "tags", "topic")
                 .bottom_k_by("sample", k=size).alias("examples"),
             )
             parts.append(sample)
-            if len(parts) >= 10:
+            if len(parts) >= 8:
                 parts[:] = [pack(parts)]
 
-        for raw, channel in rows_for_run(run, month):
-            witness(raw.filter(~pl.col("holdout")), channel, exact[month, channel], True)
-        drawn = pl.concat([pl.read_parquet(run.corpus / f"{month}.{label}.parquet")
-                           for label in ("lexical", "semantic")]).unique(subset=["bvid", "channel", "text"])
+        draws = [pl.read_parquet(run.corpus / f"{month}.{label}.parquet",
+                                 columns=["bvid", "date", "region", "channel", "text"])
+                 for label in ("lexical", "semantic")]
+        semantic_sample = run.work / "semantic_samples" / f"{month}.parquet"
+        if any(semantic_queries[month, channel] for channel in CHANNELS) and semantic_sample.is_file():
+            # Reuse conditionally drawn original documents that supplied the
+            # semantic clusters, including their host fields for interactions.
+            draws.insert(0, pl.read_parquet(semantic_sample, columns=[
+                "bvid", "date", "region", "channel", "text", "title", "description", "tags", "topic",
+            ]))
+        drawn = pl.concat(draws, how="diagonal_relaxed").unique(
+            subset=["bvid", "channel", "text"], keep="first",
+        )
+        query = {}
         for channel in CHANNELS:
-            # These matches are a sample count for n-grams and semantic probes,
-            # not a count imputed to the archive.
-            witness(drawn.filter(pl.col("channel") == channel), channel, sampled[month, channel] - exact[month, channel], False)
-        if parts:
-            data = pack(parts)
-        else:
-            data = pl.DataFrame(schema={"term": pl.String, "channel": pl.String, "attention": pl.UInt32,
-                                        "examples": pl.List(pl.Struct({"bvid": pl.String, "date": pl.Date,
-                                                                      "region": pl.String, "text": pl.String, "sample": pl.UInt64, "title": pl.String, "description": pl.String,
-                                                                      "tags": pl.List(pl.String), "topic": pl.String}))})
-        write_parquet(path, data)
-        print(f"Context {month} {data.height:,} supported term/channel pairs", flush=True)
+            cell = month, channel
+            hints = semantic_queries[cell] - targeted[cell] if enrich else semantic_queries[cell] | targeted[cell]
+            exact_cell = set() if enrich else exact[cell]
+            source = drawn.filter(pl.col("channel") == channel)
+            sample_hits = hits(source, sorted(hints))
+            # Rare observed strings get a targeted raw pass when the sample
+            # already reproduces them on distinct BVs. A common fragment can
+            # instead enter as a full clause or condition in its own cluster.
+            full = set()
+            if sample_hits is not None and not sample_hits.is_empty():
+                distinct = sample_hits.group_by("term").agg(pl.col("bvid").n_unique().alias("bvs"))
+                full.update(distinct.filter((pl.col("bvs") >= 2)
+                            & (pl.col("bvs") <= max(minimum, source["bvid"].n_unique() * .015)))["term"])
+            full.update(hints & hot_search[cell])
+            if sample_hits is not None:
+                # This count is a discovery support proxy. Raw statistical
+                # evidence and exposure are recomputed in all-period replay.
+                excluded = exact_cell | (full if directed_stride == 1 or channel != "video" else set())
+                witness(sample_hits.filter(~pl.col("term").is_in(excluded)))
+            query[channel] = sorted(full), sorted(exact_cell - full)
+
+        planned = sum(len(terms) + len(clause) for terms, clause in query.values())
+        if planned:
+            for raw, channel in rows_for_run(run, month):
+                terms, clause_only = query[channel]
+                discovery = raw.filter(~pl.col("holdout"))
+                witness(hits(discovery, clause_only, exact_clause=True))
+                directed = discovery if channel != "video" or directed_stride == 1 else discovery.filter(
+                    pl.col("bvid").hash(seed=931) % directed_stride == 0
+                )
+                witness(hits(directed, terms))
+        if not enrich or len(parts) > 1 or planned:
+            write_parquet(path, pack(parts) if parts else pl.DataFrame(schema=schema))
+        done.add(month)
+        lexical_only.discard(month)
+        write_json(marker, {"signature": revision, "months": sorted(done), "lexical_only": sorted(lexical_only)})
+        print(f"Context {month}: {planned:,} raw {'semantic supplements' if enrich else 'search cues'}", flush=True)
 
 
 def this_candidate_source(row):
     info = source_info(row)
     # Reposting the host does not establish that an interaction is reacting
     # to this candidate's original. Keep the host family, test the use separately.
+    tags = row.get("tags") or ()
     if row["channel"] != "video" and normalized(row["candidate"]) not in normalized(
-        " ".join(row.get(key) or "" for key in ("title", "description", "topic"))
+        " ".join([*(row.get(key) or "" for key in ("title", "description", "topic")),
+                  tags if isinstance(tags, str) else " ".join(tags)])
     ):
         info["source_relation"] = "unknown"
     return info
@@ -170,142 +331,266 @@ def keep_example(picked, row):
     previous = picked.get(scene)
     if previous is None or (row["active"] and row["score"] > previous["score"]):
         picked[scene] = row
-    if len(picked) > 24:
-        for key in sorted(picked, key=lambda key: (not picked[key]["active"], -picked[key]["score"], key))[20:]:
+    if len(picked) > 10:
+        for key in sorted(picked, key=lambda key: (not picked[key]["active"], -picked[key]["score"], key))[8:]:
             del picked[key]
 
 
 @lru_cache(maxsize=1)
-def context_model():
+def context_model(run):
     from processing.trend_association import fit_use_model
-    return fit_use_model()
+    configure_text_cache(run)
+    return fit_use_model(run)
 
 
-def score_context_month(preset, month, revision):
-    """Score one disjoint input month with the same frozen development model."""
-    run = Run(preset)
+def review_month(run, month, supported, model, contextual_terms):
+    """Score one archive month and return its compact family-level summary."""
     path = run.work / "retrieval" / f"{month}.parquet"
-    output = run.work / "context_use" / f"{month}-{revision}.json.gz"
-    if output.exists():
-        return output
-    frame = (pl.scan_parquet(path).join(pl.scan_parquet(run.work / "context_support.parquet").select("term"),
-                                      on="term", how="semi").collect(engine="streaming"))
-    shortlisted = frame.to_dicts()
-    bvids = {doc["bvid"] for row in shortlisted if row["channel"] != "video" for doc in row["examples"]}
-    context = host_context(run, bvids)
-    model = context_model()
-    sample_sizes, positives, evidence = Counter(), defaultdict(set), defaultdict(dict)
-    for offset in range(0, len(shortlisted), 600):
-        docs = []
-        for group in shortlisted[offset:offset+600]:
-            for doc in group["examples"]:
-                doc.pop("sample", None)
-                doc.update(channel=group["channel"], candidate=group["term"])
-                doc.update(context.get(doc["bvid"], {}))
-                if doc["channel"] == "video":
+    frame = (pl.scan_parquet(path).filter(pl.col("term").is_in(supported.implode()))
+             .collect(engine="streaming"))
+    interaction_bvs = {doc["bvid"] for term, channel, n, examples in frame.iter_rows()
+                       if channel != "video" for doc in examples}
+    hosts = host_context(run, interaction_bvs)
+    sizes, positive, strong, observed_use = Counter(), defaultdict(set), defaultdict(set), defaultdict(set)
+    families, variation, evidence = defaultdict(set), defaultdict(set), defaultdict(dict)
+
+    def record(docs, predictions):
+        for row, result in zip(docs, predictions, strict=True):
+            row.update(result)
+            term, group = row["candidate"], row["source_group"]
+            sizes[term] += 1
+            if row["active"]:
+                positive[term].add(group)
+            if row.get("release_witness"):
+                strong[term].add(group)
+            if row.get("use_evidence"):
+                observed_use[term].add(group)
+            if row.get("use_evidence") or (term in contextual_terms and row["active"]):
+                keep_example(evidence[term], row)
+
+    for chunk in frame.iter_slices(300):
+        initial, remainder = [], defaultdict(list)
+        for term, channel, _, examples in chunk.iter_rows():
+            chosen = set()
+            for doc in sorted(examples, key=lambda item: (item["sample"], item["bvid"])):
+                del doc["sample"]
+                doc.update(channel=channel, candidate=term)
+                doc.update(hosts.get(doc["bvid"], {}))
+                if channel == "video":
                     video_context(doc)
                 doc.update(this_candidate_source(doc))
-                docs.append(doc)
-        for row, result in zip(docs, model.predict(docs), strict=True):
-            row.update(result)
-            term = row["candidate"]
-            sample_sizes[term] += 1
-            if row["active"]:
-                positives[term].add(row["source_group"])
-            if positives.get(term):
-                keep_example(evidence[term], row)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_suffix(".tmp")
-    with gzip.open(temporary, "wt", encoding="utf-8", compresslevel=2) as stream:
-        for term, n in sample_sizes.items():
-            row = term, n, sorted(positives.get(term, ())), list(evidence.get(term, {}).values())
+                if doc["source_relation"] in {"mechanical", "original"}:
+                    sizes[term] += 1
+                    continue
+                group = doc["source_group"]
+                families[term].add(group)
+                scene = re.sub(r"[\W_]+", "", normalized(doc.get("title") or doc["text"]).replace(term, ""))
+                if len(scene) >= 3 and len(variation[term]) < 2:
+                    variation[term].add(scene[:100])
+                if len(chosen) < 3 and group not in chosen:
+                    initial.append(doc)
+                    chosen.add(group)
+                else:
+                    remainder[term].append(doc)
+        predictions = model.predict(initial)
+        record(initial, predictions)
+        # Inspect the remaining contexts when the first distinct works show
+        # adoption or uncertainty. Raw independent work support survives a
+        # confident negative and can qualify a burst for the full replay.
+        expanded = {doc["candidate"] for doc in initial
+                    if doc["active"] or abs(doc["score"] - model.threshold) <= .12}
+        supplemental = [doc for term in sorted(expanded) for doc in remainder.get(term, ())]
+        record(supplemental, model.predict(supplemental))
+    print(f"Context use {month}: {frame.height:,} supported term/channel samples", flush=True)
+    return sizes, families, variation, positive, strong, observed_use, evidence
+
+
+def context_score_path(run, month, revision):
+    return run.work / "context_use" / f"{month}-{revision}.json.gz"
+
+
+def score_month_to_file(run, month, supported, model, contextual_terms, revision):
+    path = context_score_path(run, month, revision)
+    if path.is_file():
+        return path
+    summary = review_month(run, month, supported, model, contextual_terms)
+    sizes, families, scenes, positive, strong, observed, excerpts = summary
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".tmp")
+    with gzip.open(partial, "wt", encoding="utf-8", compresslevel=2) as stream:
+        for term, n in sizes.items():
+            row = [term, n, *(sorted(items.get(term, ())) for items in (families, scenes, positive, strong, observed)),
+                   list(excerpts.get(term, {}).values())]
             stream.write(json.dumps(row, ensure_ascii=False, default=str, separators=(",", ":")) + "\n")
-    temporary.replace(output)
-    print(f"Context use {month}: {len(shortlisted):,} term/channel samples", flush=True)
-    return output
+    partial.replace(path)
+    return path
+
+
+def start_review_worker(preset, terms, predictor, community, contextual_terms, revision):
+    global _review_worker
+    run = Run(preset)
+    configure_text_cache(run)
+    if community:
+        from processing.trend_semantic import load_community
+        predictor.features.community = load_community(run)
+    _review_worker = run, terms, predictor, contextual_terms, revision
+
+
+def review_worker(month):
+    run, terms, predictor, contextual_terms, revision = _review_worker
+    return score_month_to_file(run, month, terms, predictor, contextual_terms, revision)
+
+
+def scored_months(run, supported, model, contextual_terms, revision):
+    missing = []
+    for month in run.months:
+        path = context_score_path(run, month, revision)
+        if path.is_file():
+            yield path
+        else:
+            missing.append(month)
+    if not missing:
+        return
+    if run.preset != "full":
+        for month in missing:
+            yield score_month_to_file(run, month, supported, model, contextual_terms, revision)
+        return
+
+    import multiprocessing
+    import os
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from copy import copy
+    from processing.trend_evidence import review_worker, start_review_worker
+
+    # Serialize the fitted sparse coefficients and vocabulary only. Dense
+    # encoding belongs to semantic retrieval and targeted adjudication, and
+    # each worker loads community vectors from the existing model artifact.
+    worker_model = copy(model)
+    worker_model.features = copy(model.features)
+    worker_model.features.dense = None
+    worker_model.features.dense_cache = {}
+    community = worker_model.features.community is not None
+    worker_model.features.community = None
+    os.environ["POLARS_MAX_THREADS"] = "2"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    os.environ["OMP_NUM_THREADS"] = "1"
+    workers = min(len(missing), run.runtime["local"].get("context_workers", 3))
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                             initializer=start_review_worker,
+                             initargs=(run.preset, supported, worker_model, community, contextual_terms, revision)) as pool:
+        for job in as_completed(pool.submit(review_worker, month) for month in missing):
+            yield job.result()
 
 
 def review_inputs(run):
-    """Aggregate context judgments across batches before screening support."""
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
-    from processing.trend_evidence import score_context_month
+    """Process supported raw contexts in batches; retain uncertainty for replay."""
+    from processing.trend_association import use_training_revision
 
+    retrieve(run)
     target = run.work / "review_inputs.json"
-    version = training_revision()
+    version = hashlib.blake2s(
+        (retrieval_revision(run) + use_training_revision(run) + CONTEXT_REVIEW_REVISION).encode(), digest_size=12
+    ).hexdigest()
     if target.exists():
         result = read_json(target)
-        if result.get("signature") == run.signature and result.get("training_revision") == version:
+        if result.get("input_signature") == version:
             return result
-    candidates = proposals(run)
-    min_bv = run.cfg["propagation"]["min_adoption_families"]
-    months = [month for month in run.months if (run.work / "retrieval" / f"{month}.parquet").exists()]
-    if run.preset == "full" and months != run.months:
-        raise ValueError("Discovery retrieval must cover the full period before training-data replay")
-    paths = [run.work / "retrieval" / f"{month}.parquet" for month in months]
-    support = (pl.scan_parquet(paths).select("term", "attention").group_by("term")
-               .agg(pl.col("attention").cast(pl.UInt64).sum()).collect(engine="streaming"))
-    attention = dict(support.iter_rows())
-    supported = support.filter(pl.col("attention") >= min_bv)
-    targets = None
-    manual = run.work / "context_decisions.json"
-    if run.preset == "pilot" and manual.exists():
-        targets = {key for entry in read_json(manual) for key in entry["candidate_keys"]}
-        names = [term for term in supported["term"] if term_key(term) in targets]
-        supported = supported.filter(pl.col("term").is_in(names))
-    write_parquet(run.work / "context_support.parquet", supported)
-    revision = hashlib.blake2s((run.signature + version + (manual.read_text(encoding="utf-8")
-                                 if targets is not None else "context-adoption-2026-12-07")).encode(), digest_size=8).hexdigest()
-    sample_positive, sample_sizes = defaultdict(set), Counter()
-    decode = json.JSONDecoder().raw_decode
 
-    def collect(path):
+    model = context_model(run)
+    candidates = proposals(run)
+    paths = [run.work / "retrieval" / f"{month}.parquet" for month in run.months]
+    minimum = run.cfg["propagation"]["min_adoption_families"]
+    support = (pl.scan_parquet(paths).select("term", "attention").group_by("term")
+               .agg(pl.col("attention").sum()).collect(engine="streaming"))
+    attention = dict(support.iter_rows())
+    contextual_terms = set()
+    for term, candidate in candidates.items():
+        nominations = candidate.pop("sources")
+        sources = {row["source"] for row in nominations}
+        candidate.update(sources=sorted(sources),
+                         exact_peak=max((row["n"] for row in nominations if row["source"] == "full_clauses"), default=0),
+                         sampled_peak=max((row.get("sample_bv", 0) for row in nominations), default=0),
+                         clusters=sorted({row["cluster"] for row in nominations if "cluster" in row}))
+        if sources & {"semantic", "community_association", "hot_search"}:
+            contextual_terms.add(term)
+    supported = support.filter((pl.col("attention") >= minimum) | (
+        (pl.col("attention") >= 2) & pl.col("term").is_in(list(contextual_terms))
+    ))["term"]
+    reviewed, positives, strong = Counter(), defaultdict(set), defaultdict(set)
+    evidence = defaultdict(dict)
+    observed_use, source_groups, variation = defaultdict(set), defaultdict(set), defaultdict(set)
+
+    def retain_families(stored, new, enough):
+        if new and len(stored) < enough:
+            # The discovery certificate only establishes a minimum number
+            # of distinct families. Full replay computes the exact counts.
+            stored.update((group for group in new if group not in stored and len(stored) < enough))
+
+    score_revision = hashlib.blake2s(
+        json.dumps([version, model.audit], sort_keys=True, default=str).encode(), digest_size=10
+    ).hexdigest()
+    score_paths = []
+    for path in scored_months(run, supported, model, contextual_terms, score_revision):
+        score_paths.append(path)
         with gzip.open(path, "rt", encoding="utf-8") as stream:
             for line in stream:
-                term, offset = decode(line, 1)
-                n, offset = decode(line, offset + 1)
-                groups, _ = decode(line, offset + 1)
-                sample_sizes[term] += n
-                if groups:
-                    sample_positive[term].update(groups)
+                term, n, families, scenes, active, reliable, use, excerpts = json.loads(line)
+                reviewed[term] += n
+                if families:
+                    retain_families(source_groups[term], families, minimum)
+                if scenes:
+                    retain_families(variation[term], scenes, 2)
+                if active:
+                    retain_families(positives[term], active, minimum)
+                if reliable:
+                    retain_families(strong[term], reliable, minimum)
+                if use:
+                    retain_families(observed_use[term], use, minimum)
+                for row in excerpts:
+                    keep_example(evidence[term], row)
 
-    cached = [run.work / "context_use" / f"{month}-{revision}.json.gz" for month in months]
-    if all(path.exists() for path in cached):
-        for path in cached:
-            collect(path)
-    elif run.preset == "full":
-        # Features use Python text logic, so separate processes can use the
-        # available cores while reading disjoint month partitions.
-        os.environ["POLARS_MAX_THREADS"] = "2"
-        os.environ["OPENBLAS_NUM_THREADS"] = "1"
-        os.environ["OMP_NUM_THREADS"] = "1"
-        with ProcessPoolExecutor(max_workers=5, mp_context=multiprocessing.get_context("spawn")) as pool:
-            for path in pool.map(score_context_month, [run.preset] * len(months), months, [revision] * len(months)):
-                collect(path)
-    else:
-        for month in months:
-            collect(score_context_month(run.preset, month, revision))
-    review, dispositions = [], []
+    cases, dispositions = [], []
     for term, candidate in candidates.items():
-        positives = len(sample_positive.get(term, ()))
         seen = attention.get(term, 0)
-        summary = {"key": candidate["key"], "name": term, "sources": sorted({s["source"] for s in candidate["sources"]}),
-                   "attention": seen, "sample_adoption_groups": positives, "reviewed_excerpts": sample_sizes[term]}
-        if seen < min_bv:
-            reason = "nomination_month_has_too_few_observed_bvs"
-        elif targets is not None and candidate["key"] not in targets:
-            reason = "not_part_of_representative_month_comparison"
-        elif positives < 2:
-            reason = "sample_lacks_two_contextual_adoptions"
+        sources = candidate["sources"]
+        independent = len(source_groups.get(term, ()))
+        scenes = len(variation.get(term, ()))
+        active = len(positives.get(term, ()))
+        verified = len(strong.get(term, ()))
+        observed = len(observed_use.get(term, ()))
+        semantic = candidate["clusters"]
+        robust_signal = (candidate["exact_peak"] >= 2 * minimum or candidate["sampled_peak"] >= minimum
+                         ) and candidate["score"] >= 2 * minimum
+        extra_evidence = term in contextual_terms
+        summary = {"key": candidate["key"], "name": term, "sources": sources,
+                   "attention": seen, "sample_adoption_groups": active, "observed_use_groups": observed,
+                   "reviewed_excerpts": reviewed[term]}
+        # Statistical bursts and contextual nominations can proceed even when
+        # the adoption classifier remains uncertain. Proof is required later.
+        if seen < minimum and not (extra_evidence and seen >= 2):
+            status, reason = "insufficient_evidence", "nomination_has_too_few_observed_bvs"
+        elif independent < 2 and reviewed[term] >= minimum:
+            status, reason = "excluded", "observed_contexts_repeat_one_source_or_are_mechanical"
+        elif independent < (2 if extra_evidence else 3) or scenes < 2:
+            status, reason = "insufficient_evidence", "sample_lacks_distinct_contexts"
+        elif (verified >= 2 or (observed >= 2 and (active >= 1 or robust_signal or extra_evidence))
+              or (extra_evidence and active >= 2)):
+            status, reason = "eligible", "observed_independent_contexts_for_full_replay"
+            cases.append({**summary, "strong_groups": verified, "independent_groups": independent,
+                          "contrast": candidate["score"], "clusters": semantic,
+                          "examples": [evidence[term][scene] for scene in sorted(evidence[term])]})
         else:
-            reason = "common_use_requires_grounded_description"
-        dispositions.append({**summary, "status": "pending", "reason": reason})
-        if positives >= 2:
-            review.append(summary)
-    report = {"signature": run.signature, "training_revision": version, "cases": sorted(review, key=lambda row: (
-        -row["sample_adoption_groups"], -row["attention"], row["name"])),
-        "candidate_disposition": dispositions, "classifier": context_model().audit}
+            status, reason = "insufficient_evidence", "sample_lacks_corroborated_cultural_use_or_burst"
+        dispositions.append({**summary, "status": status, "reason": reason})
+
+    report = {"signature": run.signature, "input_signature": version,
+              "training_revision": use_training_revision(run), "cases": sorted(cases, key=lambda row: (
+                  -row["strong_groups"], -row["sample_adoption_groups"], -row["contrast"], row["name"])),
+              "candidate_disposition": dispositions, "classifier": model.audit, "witness_count_floor": minimum}
     write_json(target, report, compact=True)
+    for path in score_paths:
+        path.unlink(missing_ok=True)
+    print(f"Context review: {len(cases):,} supported cues / {len(dispositions):,} nominations", flush=True)
     return report
 
 
@@ -348,7 +633,7 @@ def reviewed_contexts(run, names, decisions):
                     for key in keys:
                         evidence[key].append({**doc, "candidate": names[key]})
 
-    model = fit_use_model()
+    model = fit_use_model(run)
     docs = [row for group in evidence.values() for row in group]
     context = host_context(run, {doc["bvid"] for doc in docs if doc["channel"] != "video"})
     for doc in docs:
@@ -361,12 +646,145 @@ def reviewed_contexts(run, names, decisions):
     return evidence
 
 
+def automatic_rules(run, cases, reserved):
+    """Compress overlapping probes and test contextual links before grouping."""
+    options = [case for case in cases if case["key"] not in reserved]
+    by_name = {case["name"]: case for case in options}
+    semantic = semantic_candidates(run)
+    topics = {cluster["id"]: cluster for cluster in semantic.get("topics", ())}
+    links = semantic.get("term_links", {})
+    terms = sorted(by_name)
+    matcher = make_automaton(terms)
+    grouped = set()
+    rules = []
+    context_chars = run.cfg["discovery"]["evidence"]["context_chars"]
+
+    def groups(examples):
+        return {doc["source_group"] for doc in examples}
+
+    def attested(term, doc):
+        return bool(term in normalized(doc["text"]))
+
+    def context_proof(left, right):
+        docs = {doc["source_group"]: doc for doc in [*left["examples"], *right["examples"]]
+                if attested(left["name"], doc) and attested(right["name"], doc)}
+        return list(docs.values())
+
+    topic_neighbors = {cluster: [item["id"] for item in topic.get("neighbors", ())]
+                       for cluster, topic in topics.items()}
+    for case in options:
+        term = case["name"]
+        if term in grouped:
+            continue
+        docs = case["examples"]
+        possibilities = set()
+        cluster_ids = case["clusters"]
+        # Sparse matches in the actual excerpts supply substring candidates.
+        # Each compared term must already have a separate observed nomination.
+        for doc in docs:
+            possibilities.update(terms[index] for index, _, _ in exact_words(matcher, normalized(doc["text"])))
+        related_topics = set(cluster_ids)
+        related_topics.update(neighbor for cluster in cluster_ids for neighbor in topic_neighbors[cluster])
+        for cluster in related_topics:
+            if cluster in topics:
+                possibilities.update(map(normalized, topics[cluster]["terms"]))
+        community = {edge["term"]: edge for edge in links.get(term, ())}
+        possibilities.update(community)
+        grouped.add(term)
+        names = [term]
+        aliases = []
+        nearby_uses = []
+        branches = [[term]]
+        conditioned = []
+        for other in sorted(possibilities):
+            if other in grouped or other not in by_name:
+                continue
+            neighbor = by_name[other]
+            shared = context_proof(case, neighbor)
+            nested = term in other or other in term
+            topic_overlap = bool(related_topics.intersection(neighbor["clusters"]))
+            edge = community.get(other, {})
+            association = {name: edge[name] for name in ("term", "skipgram", "observed", "expected") if name in edge}
+            if len(shared) < 2:
+                if not nested and topic_overlap and edge.get("skipgram", 0) >= .65:
+                    uses = [[doc for doc in item["examples"] if doc["active"] and doc.get("use_evidence")]
+                            for item in (case, neighbor)]
+                    if all(len(groups(side)) >= 2 for side in uses):
+                        nearby_uses.append({"text": other, "role": "semantic_neighbor",
+                                            "skipgram": edge["skipgram"],
+                                            "shared_origin": sorted({doc["source_reference"] for doc in uses[0]
+                                                                     if doc.get("source_reference")} &
+                                                                    {doc["source_reference"] for doc in uses[1]
+                                                                     if doc.get("source_reference")}),
+                                            "examples": [side[:2] for side in uses]})
+                continue
+            corpus_link = edge.get("observed", 0) >= max(2, edge.get("expected", 0) * 2)
+            neighbor_groups = groups(neighbor["examples"])
+            anchor_groups = groups(docs)
+            smaller = max(1, min(len(anchor_groups), len(neighbor_groups)))
+            larger = max(1, max(len(anchor_groups), len(neighbor_groups)))
+            if nested:
+                if len(shared) / larger < .65:
+                    continue
+            elif not (corpus_link and ((topic_overlap and len(shared) / smaller >= .35)
+                                       or (edge.get("skipgram", 0) >= .7 and len(shared) / smaller >= .65))):
+                # Keep direct co-use available to inspect. Co-use alone does
+                # not identify interchangeable cultural behavior.
+                aliases.append({"text": other, "role": "related_context", "examples": shared[:3]})
+                continue
+            separate = [doc for doc in neighbor["examples"] if not attested(term, doc) and doc["active"]]
+            if not nested and len(groups(separate)) < 2:
+                active_groups = groups([doc for doc in case["examples"] if doc["active"]])
+                neighborhood = [doc for doc in shared if doc["candidate"] == term and any(
+                    term in line and other in line and abs(line.index(term) - line.index(other)) <= context_chars
+                    for line in normalized(doc["text"]).splitlines()
+                )]
+                positive_pairs = groups([doc for doc in neighborhood if doc["active"]])
+                negative_pairs = groups([doc for doc in neighborhood if not doc["active"]])
+                if len(positive_pairs) >= max(2, len(active_groups) * .75) and len(negative_pairs) <= 1:
+                    conditioned.append((len(positive_pairs), other))
+                aliases.append({"text": other, "role": "conditional_context", "examples": shared[:3],
+                                "community_association": association})
+                continue
+            grouped.add(other)
+            names.append(other)
+            role = "variant" if len(groups(separate)) >= 2 else "overlapping_probe"
+            aliases.append({"text": other, "role": role, "examples": shared[:3],
+                            "community_association": association or None})
+            if role == "variant":
+                branches.append([other])
+                docs = [*docs, *separate]
+
+        if conditioned and len(branches) == 1:
+            branches = [[term, max(conditioned)[1]]]
+
+        verified = {}
+        for doc in sorted(docs, key=lambda row: (not row.get("release_witness", False), -row["score"])):
+            if doc["active"]:
+                verified.setdefault(doc["source_group"], doc)
+        representatives = list(verified.values())[:8]
+        witnesses = [{"bvid": doc["bvid"], "date": str(doc["date"]), "channel": doc["channel"],
+                      "quote": next((line for line in doc["text"].splitlines()
+                                     if any(name in normalized(line) for name in names)), doc["text"][:300])}
+                     for doc in representatives]
+        rule = {"key": case["key"], "name": term, "branches": branches,
+                "candidate_keys": [by_name[name]["key"] for name in names],
+                "sources": sorted({source for name in names for source in by_name[name]["sources"]}),
+                "status": "candidate", "witnesses": witnesses, "discovery_examples": representatives,
+                "aliases": aliases + sorted(nearby_uses, key=lambda row: -row["skipgram"])[:4],
+                "cluster_ids": cluster_ids}
+        rules.append(rule)
+    return rules
+
+
 def freeze(run):
-    """Use only direct, quoted judgments on this run's discovery-side raw works."""
+    """Freeze discovery-side contextual rules before held-out replay."""
+    from processing.trend_association import use_training_revision
+
     path = run.work / "context_decisions.json"
     decisions = read_json(path) if path.exists() else []
     input_signature = hashlib.sha256(json.dumps(
-        [run.signature, training_revision(), REPLAY_REVISION, decisions], sort_keys=True
+        [retrieval_revision(run), use_training_revision(run), CONTEXT_REVIEW_REVISION, REPLAY_REVISION, decisions], sort_keys=True
     ).encode()).hexdigest()
     target = run.work / "frozen_rules.json"
     if target.exists():
@@ -374,7 +792,6 @@ def freeze(run):
         if saved.get("input_signature") == input_signature:
             return saved
     reviewed = review_inputs(run)
-    cases = {case["key"]: case for case in reviewed["cases"]}
     rules, excluded = [], []
     supplements = []
     if decisions:
@@ -426,44 +843,11 @@ def freeze(run):
         rules.append({**decision, "key": aliases[0]["key"], "branches": branch_terms,
                       "sources": sorted({src for candidate in aliases for src in candidate["sources"]})})
     processed = {key for decision in decisions for key in decision["candidate_keys"]}
-    if run.preset == "full":
-        from scipy.stats import binom, false_discovery_control
-
-        calibration = reviewed["classifier"]["calibration"]
-        negative_rate = 1 - calibration["negative_correct"] / calibration["negative"]
-        options = [case for key, case in cases.items() if key not in processed
-                   and case["sample_adoption_groups"] >= run.cfg["propagation"]["min_adoption_families"] - 2
-                   and "full_clauses" in case["sources"] and len(case["name"]) >= 6
-                   and not re.match(r"^20[0-9]{2}年", case["name"])]
-        # A bare fragment or a repeated posting template cannot form a frozen
-        # rule from probabilities alone. Look for the same complete cue in
-        # two channels during one period. Direct scene evidence above is the
-        # route for conditional, short and single-channel uses.
-        paths = sorted((run.work / "retrieval").glob("*.parquet"))
-        supported = (pl.scan_parquet(paths, include_file_paths="_month")
-                     .select("term", "channel", "attention", "_month")
-                     .filter(pl.col("term").is_in([case["name"] for case in options]))
-                     .group_by("term", "_month").agg(pl.col("channel").n_unique().alias("channels"),
-                                                    pl.col("attention").sum())
-                     .filter((pl.col("channels") >= 2) & (pl.col("attention") >= 10))
-                     .select("term").unique().collect(engine="streaming"))
-        present = set(supported["term"])
-        options = [case for case in options if case["name"] in present]
-        if options:
-            # Screen unlabeled probes against the observed development error
-            # rate. Corroboration and actual meaning are checked downstream.
-            pvalues = binom.sf([case["sample_adoption_groups"] - 1 for case in options],
-                              [case["reviewed_excerpts"] for case in options], negative_rate)
-            adjusted = false_discovery_control(pvalues, method="bh")
-            for case, q in zip(options, adjusted, strict=True):
-                if q <= run.cfg["propagation"]["false_discovery_rate"]:
-                    key = case["key"]
-                    rules.append({"key": key, "name": case["name"], "branches": [[case["name"]]], "witnesses": [],
-                                  "candidate_keys": [key], "sources": case["sources"], "status": "candidate",
-                                  "context_screen_q": float(q)})
+    rules.extend(automatic_rules(run, reviewed["cases"], processed))
     result = {"signature": run.signature, "input_signature": input_signature,
-              "training_revision": training_revision(), "rules": rules, "excluded": excluded, "supplements": supplements}
-    write_json(target, result)
+              "training_revision": use_training_revision(run), "rules": rules, "excluded": excluded, "supplements": supplements}
+    write_json(target, result, compact=True)
+    print(f"Context groups: {len(rules):,} replay rules / {len(reviewed['cases']):,} supported cues", flush=True)
     return result
 
 
@@ -591,105 +975,143 @@ def contextual_hits(data, span):
 
 
 def replay_verdict(row, rule, prediction):
-    if rule["status"] == "attention_only":
-        return {**prediction, "label": "watching", "active": False}
+    if rule["status"] not in {"adoption", "candidate"}:
+        return {**prediction, "label": "watching", "active": False, "release_witness": False}
     if row["channel"] == "video":
         headline = normalized(row.get("title") or "")
-        if row["candidate"] not in headline or any(
+        usage = normalized("\n".join((row.get("title") or "", row.get("description") or "")))
+        matched_use = row["candidate"] in usage or (
+            prediction.get("release_witness", False) and row["candidate"] in normalized(row["text"])
+        )
+        if not matched_use or any(
             normalized(term) in headline for term in rule.get("original_attention_title", ())
         ):
-            return {**prediction, "label": "watching", "active": False}
+            return {**prediction, "label": "watching", "active": False, "release_witness": False}
     return prediction
 
 
 def replay(run, month, matcher, model):
-    count_parts, adopted_parts, family_rows, proof = [], [], [], defaultdict(dict)
+    from pyarrow.parquet import ParquetWriter
+
+    proof = defaultdict(dict)
     interactions, _ = run.interaction_month(month)
+    hosts = host_context(run, interactions["bvid"].unique()) if not interactions.is_empty() else {}
+    batches = ((part, channel) for rows, channel in rows_for_run(run, month, interactions)
+               for part in rows.iter_slices(run.runtime["batch_rows"]))
     depth = interaction_depth(interactions.filter(~pl.col("reference"))).drop("messages")
     lookups = {channel: replay_index(matcher, channel) for channel in CHANNELS}
     rules = {row["key"]: row for row in matcher.records}
-    size = run.cfg["discovery"]["evidence"]["examples_per_query"]
+    size = min(run.cfg["discovery"]["evidence"]["examples_per_query"],
+               3 * run.cfg["propagation"]["min_holdout_families"])
     group_keys = ["key", "bvid", *DEPTH_STRATUM]
-    for raw, channel in rows_for_run(run, month, interactions):
-        lookup = lookups[channel]
-        if raw.is_empty() or lookup.is_empty():
-            continue
-        found = anchor_hits(raw.with_row_index("_document")
-                            .with_columns(normalize(pl.col("text")).alias("value")), lookup)
-        if found is None or found.is_empty():
-            continue
-        found = contextual_hits(found, matcher.context)
-        if found.is_empty():
-            continue
-        if channel == "video":
-            found = found.with_columns(pl.lit(0, dtype=pl.UInt8).alias("depth"))
-        else:
-            found = (found.join(depth, on=["bvid", "date", "region", "channel", "holdout"], how="left")
-                     .with_columns(pl.col("depth").fill_null(0)))
-        count_parts.append(found.filter(~pl.col("reference")).select(group_keys).unique())
-        found = found.unique(subset=["key", "_document", "branch"]).drop("value")
-        contexts = host_context(run, set(found["bvid"])) if channel != "video" else {}
-        docs = found.select("key", "bvid", "date", "region", "channel", "text", "depth",
-                            "reference", "holdout", "branch", *(
-                                ["title", "description", "tags", "topic"] if channel == "video" else []
-                            )).to_dicts()
-        for row in docs:
-            row.update(contexts.get(row["bvid"], {}))
-            row["candidate"] = rules[row["key"]]["branches"][row["branch"]][0]
-        grouped = group_sources(docs)
-        for row in docs:
-            row.update(grouped[row["bvid"]])
-            if channel != "video":
-                row["source_relation"] = this_candidate_source(row)["source_relation"]
-        for row, prediction in zip(docs, model.predict(docs), strict=True):
-            row["classifier_label"] = prediction["label"]
-            row.update(replay_verdict(row, rules[row["key"]], prediction))
-            review = next((item for item in rules[row["key"]]["witnesses"]
-                           if row["bvid"] == item["bvid"] and item["quote"] in row["text"]), None)
-            if review and not row["holdout"] and not row["reference"] and row["source_relation"] != "mechanical":
-                row.update(label="adoption", active=True)
-            cohort = "reference" if row["reference"] else ("holdout" if row["holdout"] else "discovery")
-            row["cohort"] = cohort
-            if not row["reference"] and rules[row["key"]]["status"] != "candidate":
-                family_rows.append({key: row[key] for key in
-                                    ("key", "bvid", "date", "region", "channel", "source_group", "source_relation")})
-            if row["active"] and not row["reference"] and rules[row["key"]]["status"] != "attention_only":
-                adopted_parts.append({key: row[key] for key in [*group_keys, "source_group", "branch"]})
-            week = (row["date"].day - 1) // 7
-            bucket = proof[row["key"], cohort, channel, row["branch"], bool(row["active"]), week]
-            rank = hashlib.blake2s(f'{row["bvid"]} {row["date"]} {row["text"]}'.encode(), digest_size=8).digest()
-            previous = bucket.get(row["bvid"])
-            if previous is None or rank < previous[0]:
-                bucket[row["bvid"]] = rank, row
-            if len(bucket) > size:
-                del bucket[max(bucket, key=lambda bvid: bucket[bvid][0])]
-    counts = (pl.concat(count_parts).unique().group_by("key", *DEPTH_STRATUM)
-              .agg(pl.len().cast(pl.UInt64).alias("c")).sort("key", "date")
-              if count_parts else pl.DataFrame(schema={k: v for k, v in COUNT_SCHEMA.items() if k != "independent_c"}))
-    adopted = (pl.DataFrame(adopted_parts).cast({"depth": pl.UInt8}).unique()
-               if adopted_parts else pl.DataFrame(schema={
-                   **{key: COUNT_SCHEMA[key] for key in ["key", *DEPTH_STRATUM]}, "bvid": pl.String,
-                   "source_group": pl.String, "branch": pl.Int64,
-               }))
     folder = run.work / "matched"
-    write_parquet(folder / f"{month}.parquet", counts)
-    write_parquet(folder / f"{month}.adopted.parquet", adopted)
+    folder.mkdir(parents=True, exist_ok=True)
+    family_path = folder / f"{month}.families.parquet"
+    adopted_path = folder / f"{month}.adopted.parquet"
+    temporary_family = family_path.with_suffix(".tmp")
+    temporary_adopted = adopted_path.with_suffix(".tmp")
     family_schema = {"key": pl.String, "bvid": pl.String, "date": pl.Date, "region": pl.String, "channel": pl.String,
-                     "source_group": pl.String, "source_relation": pl.String}
-    write_parquet(folder / f"{month}.families.parquet", pl.DataFrame(family_rows, schema=family_schema).unique())
-    write_json(folder / f"{month}.json", [item for rows in proof.values() for _, item in rows.values()])
+                     "source_group": pl.String, "source_relation": pl.String, "holdout": pl.Boolean, "depth": pl.UInt8,
+                     "branch": pl.Int64}
+    adoption_schema = {**{key: COUNT_SCHEMA[key] for key in ["key", *DEPTH_STRATUM]}, "bvid": pl.String,
+                       "source_group": pl.String, "branch": pl.Int64}
+    total_adopted = 0
+    with (ParquetWriter(temporary_family, pl.DataFrame(schema=family_schema).to_arrow().schema,
+                        compression="zstd") as families,
+          ParquetWriter(temporary_adopted, pl.DataFrame(schema=adoption_schema).to_arrow().schema,
+                        compression="zstd") as adoptions):
+        for raw, channel in batches:
+            lookup = lookups[channel]
+            if raw.is_empty() or lookup.is_empty():
+                continue
+            found = anchor_hits(raw.with_row_index("_document")
+                                .with_columns(normalize(pl.col("text")).alias("value")), lookup)
+            if found is None or found.is_empty():
+                continue
+            found = contextual_hits(found, matcher.context)
+            if found.is_empty():
+                continue
+            if channel == "video":
+                found = found.with_columns(pl.lit(0, dtype=pl.UInt8).alias("depth"))
+            else:
+                found = (found.join(depth, on=["bvid", "date", "region", "channel", "holdout"], how="left")
+                         .with_columns(pl.col("depth").fill_null(0)))
+            found = found.unique(subset=["key", "_document", "branch"]).drop("value")
+            contexts = hosts if channel != "video" else {}
+            docs = found.select("key", "bvid", "date", "region", "channel", "text", "depth",
+                                "reference", "holdout", "branch", *(
+                                    ["title", "description", "tags", "topic"] if channel == "video" else []
+                                )).to_dicts()
+            for row in docs:
+                row.update(contexts.get(row["bvid"], {}))
+                row["candidate"] = rules[row["key"]]["branches"][row["branch"]][0]
+            grouped = {row["bvid"]: source_info(row) for row in docs}
+            for row in docs:
+                row.update(grouped[row["bvid"]])
+                if channel != "video":
+                    row["source_relation"] = this_candidate_source(row)["source_relation"]
+            family_rows, adopted_parts = [], []
+            for row, prediction in zip(docs, model.predict(docs), strict=True):
+                row["classifier_label"] = prediction["label"]
+                row.update(replay_verdict(row, rules[row["key"]], prediction))
+                review = next((item for item in rules[row["key"]]["witnesses"]
+                               if row["bvid"] == item["bvid"] and item["quote"] in row["text"]), None)
+                if rules[row["key"]]["status"] == "adoption" and review and not row["holdout"] and not row["reference"] and row["source_relation"] != "mechanical":
+                    row.update(label="adoption", active=True)
+                cohort = "reference" if row["reference"] else ("holdout" if row["holdout"] else "discovery")
+                row["cohort"] = cohort
+                if not row["reference"]:
+                    family_rows.append({key: row[key] for key in
+                                        ("key", "bvid", *DEPTH_STRATUM, "source_group", "source_relation", "branch")})
+                if row["active"] and not row["reference"] and rules[row["key"]]["status"] in {"adoption", "candidate"}:
+                    adopted_parts.append({key: row[key] for key in [*group_keys, "source_group", "branch"]})
+                week = (row["date"].day - 1) // 7
+                bucket = proof[row["key"], cohort, channel, row["branch"], bool(row["active"]), week]
+                rank = (not row.get("release_witness", False), hashlib.blake2s(f'{row["bvid"]} {row["date"]} {row["text"]}'.encode(), digest_size=8).digest())
+                identity = row["source_group"]
+                previous = bucket.get(identity)
+                if previous is None or rank < previous[0]:
+                    bucket[identity] = rank, row
+                if len(bucket) > size:
+                    del bucket[max(bucket, key=lambda group: bucket[group][0])]
+            if family_rows:
+                families.write_table(pl.DataFrame(family_rows, schema=family_schema).unique().to_arrow())
+            if adopted_parts:
+                adopted = pl.DataFrame(adopted_parts, schema=adoption_schema).unique()
+                total_adopted += adopted.height
+                adoptions.write_table(adopted.to_arrow())
+    temporary_family.replace(family_path)
+    temporary_adopted.replace(adopted_path)
+    counts = (pl.scan_parquet(family_path).select(group_keys).unique().group_by("key", *DEPTH_STRATUM)
+              .agg(pl.len().cast(pl.UInt64).alias("c")).sort("key", "date").collect(engine="streaming"))
+    write_parquet(folder / f"{month}.parquet", counts)
+    target = folder / f"{month}.json.gz"
+    partial = target.with_suffix(".tmp")
+    with gzip.open(partial, "wt", encoding="utf-8", compresslevel=1) as stream:
+        for rows in proof.values():
+            for _, item in rows.values():
+                stream.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
+    partial.replace(target)
     print(f"Replay {month}: {int(counts['c'].sum()):,} observed BV-days; "
-          f"{adopted.height:,} adoption records", flush=True)
+          f"{total_adopted:,} adoption records", flush=True)
+
+
+def matched_examples(run, month):
+    with gzip.open(run.work / "matched" / f"{month}.json.gz", "rt", encoding="utf-8") as stream:
+        for line in stream:
+            yield json.loads(line)
+
+
+def replay_revision(frozen, classifier):
+    return hashlib.sha256(json.dumps([REPLAY_REVISION, frozen, classifier], sort_keys=True).encode()).hexdigest()
 
 
 def validate(run):
-    from processing.trend_association import fit_use_model
-
     frozen = freeze(run)
     print(f"Frozen {len(frozen['rules']):,} contextual rules", flush=True)
-    model = fit_use_model()
+    model = context_model(run)
     matcher = Rules(frozen["rules"], run.cfg["discovery"]["evidence"]["context_chars"])
-    stamp = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
+    stamp = replay_revision(frozen, model.audit)
     marker = run.work / "matched" / "signature.json"
     done = read_json(marker) if marker.exists() else {}
     done = done.get("months", []) if done.get("signature") == stamp else []
@@ -697,7 +1119,7 @@ def validate(run):
         if month not in done:
             replay(run, month, matcher, model)
             done.append(month)
-            write_json(marker, {"signature": stamp, "months": done})
+            write_json(marker, {"signature": stamp, "months": done, "classifier": model.audit})
 
 
 if __name__ == "__main__":
