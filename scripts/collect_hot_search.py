@@ -43,7 +43,10 @@ SEARCH_ENDPOINTS = (
 
 def response_json(url: str, timeout: int = 25) -> dict | list:
     with urlopen(Request(url, headers=REQUEST_HEADERS), timeout=timeout) as response:
-        content = response.read()
+        return decode_json_payload(response.read())
+
+
+def decode_json_payload(content: bytes) -> dict | list:
     if content.startswith(b"\x1f\x8b"):
         content = gzip.decompress(content)
     try:

@@ -1,0 +1,727 @@
+"""Collect dated video metadata from public archives into the existing video table."""
+
+import argparse
+import asyncio
+import ast
+import calendar
+import csv
+import io
+import json
+import os
+import re
+import time
+import zipfile
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from itertools import islice, zip_longest
+from pathlib import Path
+from threading import Event, Lock
+from urllib.parse import parse_qs, urlencode, urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+import polars as pl
+import yaml
+from bpi import AsyncBpiClient
+from bpi.errors import ApiError, BpiError
+from filelock import FileLock
+from huggingface_hub import HfApi, hf_hub_url
+
+from collect_video_details import text_or_null
+from collect_archive_region_stats import ROUTE as LEGACY_REGION_ROUTE, observations as archived_observations
+from collect_everyday import aid_to_bvid
+from collect_hot_search import REQUEST_HEADERS, WAYBACK, decode_json_payload
+from collect_interactions import AccessLimit, Bilibili, video_fields
+from collect_videos import BVID, merge_month
+from database import ParquetStore
+
+
+START = date(2020, 1, 1)
+END = date(2024, 12, 31)
+CHINA_TIME = ZoneInfo("Asia/Shanghai")
+HEADERS = {"User-Agent": "BiliEcoML/1.0 research collector"}
+RANK_ROUTE = "/x/web-interface/newlist_rank"
+RELATED_ROUTE = "/x/web-interface/archive/related"
+LINEAGE = {
+    "artifact": pl.String, "observed_at": pl.String,
+    "retrieved_at": pl.String, "reported_views": pl.Int64,
+}
+VIDEO_FIELDS = ("title", "description", "tags", "category", "topic")
+
+
+def timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def stage_rows(store, rows, destination):
+    frame = pl.DataFrame(rows, schema={**store.schema("videos"), **LINEAGE})
+    scratch = destination.with_suffix(".tmp")
+    try:
+        frame.write_parquet(scratch, compression=store.storage["compression"])
+        scratch.replace(destination)
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
+def load_comap(client, url):
+    for attempt in range(3):
+        try:
+            response = client.get(url)
+            if response.status_code == 429:
+                wait = response.headers.get("Retry-After", "30")
+                time.sleep(int(wait) if wait.isdecimal() else 30)
+                continue
+            response.raise_for_status()
+            return response.content
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code < 500 or attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    response.raise_for_status()
+
+
+def comap_rows(content, path):
+    retrieved = timestamp()
+    for row in csv.DictReader(io.StringIO(content.decode("utf-8-sig"), newline="")):
+        bvid = row["bilibili_bvid"]
+        if row["item_type"] != "video" or not BVID.fullmatch(bvid or ""):
+            continue
+        try:
+            published = datetime.fromisoformat(row["created_at"])
+        except ValueError:
+            continue
+        if published.tzinfo is None:
+            continue
+        day = published.astimezone(CHINA_TIME).date()
+        if not START <= day <= END:
+            continue
+        tags = list(dict.fromkeys(value.strip() for value in row["bilibili_tag"].split(",") if value.strip()))
+        views = row["views"]
+        yield {
+            "bvid": bvid, "title": text_or_null(row["title"]), "description": text_or_null(row["text"]),
+            "tags": tags or None, "category": text_or_null(row["bilibili_typename"]), "topic": None,
+            "publish_date": day, "artifact": path, "observed_at": text_or_null(row["collected_at"]),
+            "retrieved_at": retrieved, "reported_views": int(views) if views.isdecimal() else None,
+        }
+
+
+def collect_comap(store, work, raw=False):
+    csv.field_size_limit(2**20)
+    config = yaml.safe_load((store.root / "configs/config.yaml").read_text(encoding="utf-8"))
+    source = config["sources"]["comap_video_history"]
+    target = work / ("comap_raw" if raw else "comap")
+    target.mkdir(parents=True, exist_ok=True)
+    entries = HfApi().list_repo_tree(
+        source["repo_id"], "bilibili/raw" if raw else "bilibili/processed",
+        repo_type="dataset", revision=source["revision"], token=False,
+    )
+    names = sorted(entry.path for entry in entries if entry.path.endswith(".csv"))
+    # The publisher names each export for the first and last post dates in that file.
+    paths = names if raw else [
+        path for path in names if Path(path).stem.rsplit("_", 2)[-2].split("-")[0] <= END.strftime("%Y%m%d")
+    ]
+    print(f"COMAP: {len(paths):,}/{len(names):,} exports may contain historical videos", flush=True)
+    with httpx.Client(headers=HEADERS, follow_redirects=True, timeout=45) as client:
+        def download(path):
+            output = target / (Path(path).stem + ".parquet")
+            if not output.is_file():
+                url = hf_hub_url(source["repo_id"], path, repo_type="dataset", revision=source["revision"])
+                stage_rows(store, list(comap_rows(load_comap(client, url), path)), output)
+            return output
+
+        with ThreadPoolExecutor(max_workers=5) as threads:
+            for index, _ in enumerate(threads.map(download, paths), 1):
+                if index % 60 == 0:
+                    print(f"COMAP: {index:,}/{len(paths):,} exports read", flush=True)
+    return sorted(target.glob("*.parquet"))
+
+
+def categories(path):
+    zones = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = [value.strip() for value in line.split("|")]
+        if len(parts) < 5:
+            continue
+        name, _, tid = parts[1:4]
+        tid = tid.strip("~")
+        if tid.isdecimal() and "主分区" not in name:
+            zones[int(tid)] = name.split("<br>")[0].split("(")[0].strip("~")
+    return zones
+
+
+def rank_windows(zones, passes):
+    months = [(year, month) for year in range(START.year, END.year + 1) for month in range(1, 13)]
+    ids = list(zones)
+    # Spread successive request blocks across the entire historical period.
+    for wave in range(passes):
+        for slot in range(16):
+            for pos, (year, month) in enumerate(months):
+                days = calendar.monthrange(year, month)[1]
+                day = 1 + ((slot + pos * 3) % ((days + 1) // 2)) * 2
+                if slot >= (days + 1) // 2:
+                    continue
+                start = date(year, month, min(day, days - 1))
+                end = start + timedelta(days=1)
+                tid = ids[(pos + slot * 43 + wave * 37) % len(ids)]
+                order = "click" if (slot + pos + wave) % 11 == 0 else "pubdate"
+                yield tid, start, end, order, 1
+
+
+def deeper_pages(log):
+    with log.open(encoding="utf-8", newline="") as stream:
+        for kind, key, total, _, _ in csv.reader(stream):
+            if kind != "rank" or int(total) <= 100:
+                continue
+            first, tid, _ = key.split("_")
+            day = date.fromisoformat(first)
+            pages = (int(total) + 99) // 100
+            yield int(tid), day, day + timedelta(days=1), "click", max(2, pages - 1)
+
+
+def tags_from_csv(value):
+    return list(dict.fromkeys(part.strip() for part in (value or "").split(",") if part.strip())) or None
+
+
+def rank_rows(data, category, artifact, observed, first, last):
+    for row in data.get("result") or ():
+        bvid = row.get("bvid")
+        if not BVID.fullmatch(bvid or ""):
+            continue
+        try:
+            day = datetime.fromisoformat(row.get("pubdate") or "").date()
+        except ValueError:
+            continue
+        if not first <= day <= last:
+            continue
+        views = str(row.get("play") or "")
+        yield dict(
+            bvid=bvid, title=text_or_null(row.get("title")), description=text_or_null(row.get("description")),
+            tags=tags_from_csv(row.get("tag")), category=category, topic=None, publish_date=day,
+            artifact=artifact, observed_at=observed, retrieved_at=observed,
+            reported_views=int(views) if views.isdecimal() else None,
+        )
+
+
+async def site_json(api, route, query):
+    async def read():
+        response = await api.http.get(api.api_base + route, params=query)
+        response.raise_for_status()
+        payload = response.json()
+        if payload["code"] == -509:
+            raise AccessLimit
+        if payload["code"] != 0:
+            raise ApiError(payload["code"])
+        return payload["data"]
+    return await api.request(read)
+
+
+async def rank_page(api, zones, tid, first, last, order, page):
+    query = dict(search_type="video", view_type="hot_rank", cate_id=tid, pagesize=100, page=page,
+                 order=order, time_from=first.strftime("%Y%m%d"), time_to=last.strftime("%Y%m%d"))
+    data = await site_json(api, RANK_ROUTE, query)
+    artifact = api.api_base + RANK_ROUTE + "?" + urlencode(query)
+    rows = list(rank_rows(data, zones[tid], artifact, timestamp(), first, last))
+    return rows, str(data.get("numResults") or 0)
+
+
+def current_video(api, zones, view, tags, artifact):
+    stamp = view.get("pubdate")
+    if not isinstance(stamp, int) or stamp <= 0 or not BVID.fullmatch(view.get("bvid") or ""):
+        return None
+    day = api.posted_on(stamp)
+    if not START <= day <= END:
+        return None
+    row = video_fields(view, tags, day, [])
+    row["publish_date"] = day
+    row["category"] = (
+        text_or_null(row["category"]) or text_or_null(view.get("tname_v2")) or text_or_null(view.get("tnamev2"))
+        or zones.get(view.get("tid"))
+    )
+    observed = timestamp()
+    row.update(artifact=artifact,
+               observed_at=observed, retrieved_at=observed, reported_views=(view.get("stat") or {}).get("view"))
+    return row
+
+
+async def video_detail(api, zones, bvid):
+    try:
+        view, tags = await api.video(bvid)
+    except ApiError as error:
+        if error.code in {-403, -404, 62002, 62004, 62012}:
+            return [], str(error.code)
+        raise
+    if view.get("bvid") != bvid:
+        return [], "missing_identity"
+    row = current_video(api, zones, view, tags, f"{api.api_base}/x/web-interface/view/detail?bvid={bvid}")
+    return ([row], "ok") if row else ([], "outside_period")
+
+
+async def related_videos(api, zones, bvid):
+    views = await site_json(api, RELATED_ROUTE, {"bvid": bvid})
+    artifact = f"{api.api_base}{RELATED_ROUTE}?bvid={bvid}"
+    rows = [row for view in (views or []) if (row := current_video(api, zones, view, None, artifact))]
+    return rows, "ok"
+
+
+async def collect_site(store, work, args):
+    zone_file, seeds, seed_count = args.site, args.orphans, args.orphan_batch
+    passes, requests, delay = args.passes, args.requests, args.delay
+    zones = categories(zone_file)
+    config = yaml.safe_load((store.root / "configs/config.yaml").read_text(encoding="utf-8"))
+    source = config["sources"]["bpi_py"]
+    cookie = os.environ.get(source["cookie_env"])
+    headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"}
+    if cookie:
+        headers["Cookie"] = cookie
+    suffix = f"_{args.batch}" if args.batch else ""
+    targets = {kind: work / f"bili_{kind}{suffix}" for kind in ("rank", "orphan", "deep", "related")}
+    for path in targets.values():
+        path.mkdir(parents=True, exist_ok=True)
+    log = work / "bili-requests.csv"
+    # An independently committed detail batch can resume using the same fetched-BV list.
+    state_log = store.data_root / ".state" / "video_history" / "bili-requests.csv"
+    completed = set()
+    for path in (state_log, log):
+        if path.is_file():
+            with path.open(encoding="utf-8", newline="") as stream:
+                completed.update((kind, key) for kind, key, *_ in csv.reader(stream))
+    count = 0
+    async with AsyncBpiClient(cookie=cookie, timeout=15) as bpi:
+        async with httpx.AsyncClient(headers=headers, timeout=20) as http:
+            api = Bilibili(bpi, http, delay, cookie, CHINA_TIME, source["api_base"].rstrip("/"))
+            selected = []
+            if seeds and seed_count:
+                ids = pl.read_parquet(seeds, columns=["bvid"])["bvid"]
+                prioritized = (bvid for bvid in ids if BVID.fullmatch(bvid) and ("orphan", bvid) not in completed)
+                selected.extend(("orphan", bvid) for bvid in islice(prioritized, seed_count))
+            if args.related_seeds:
+                ids = pl.read_parquet(args.related_seeds, columns=["bvid"])["bvid"].unique(maintain_order=True)
+                selected.extend(("related", bvid) for bvid in ids if BVID.fullmatch(bvid))
+            if args.deeper:
+                selected.extend(("deep", query) for query in deeper_pages(log if log.is_file() else state_log))
+            if args.unqueried_days:
+                visited_days = set()
+                for kind, key in completed:
+                    if kind == "rank":
+                        first = date.fromisoformat(key.split("_", 1)[0])
+                        visited_days.update((first, first + timedelta(days=1)))
+                for query in rank_windows(zones, 1):
+                    _, first, last, _, _ = query
+                    if first not in visited_days or last not in visited_days:
+                        selected.append(("rank", query))
+                        visited_days.update((first, last))
+            else:
+                selected.extend(("rank", query) for query in rank_windows(zones, passes))
+            for kind, job in selected:
+                if requests is not None and count >= requests:
+                    break
+                if kind in {"orphan", "related"}:
+                    key = job
+                else:
+                    tid, first, _, order, page = job
+                    key = f"{first}_{tid}_{order}" if page == 1 else f"{first}_{tid}_{order}_{page}"
+                path = targets[kind] / f"{key}.parquet"
+                if (kind, key) in completed or path.exists():
+                    continue
+                count += 1
+                try:
+                    if kind == "orphan":
+                        rows, status = await video_detail(api, zones, job)
+                    elif kind == "related":
+                        rows, status = await related_videos(api, zones, job)
+                    else:
+                        rows, status = await rank_page(api, zones, *job)
+                except AccessLimit:
+                    print(f"B 站暂停于 {kind} {job}，保留已完成分页", flush=True)
+                    break
+                except (BpiError, httpx.HTTPError) as error:
+                    print(f"{kind} {job} {type(error).__name__} {getattr(error, 'code', '')}", flush=True)
+                    continue
+                stage_rows(store, rows, path)
+                with log.open("a", encoding="utf-8", newline="") as stream:
+                    csv.writer(stream).writerow((kind, path.stem, status, len(rows), timestamp()))
+                if count % 25 == 0:
+                    print(f"B 站本批已访问 {count:,} 个历史分区页或未关联 BV", flush=True)
+
+
+def epoch_day(value):
+    return datetime.fromtimestamp(int(value), CHINA_TIME).date() if str(value).isdecimal() and int(value) > 0 else None
+
+
+def local_rows(source, path):
+    if source == "kaggle_computer":
+        artifact = "jessysisca/bilibili-computer-operation-video-metadata/bilibili_computer_video_info.jsonl"
+        with path.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                item = json.loads(line)
+                info = item["parsed_info"]
+                bvid = item["vid"]
+                link = BVID.search(item["link"])
+                if not info.get("visitable") or not link or link.group() != bvid:
+                    continue
+                yield bvid, epoch_day(info["pubdate_timestamp"]), info["title"], info["description"], None, None, None, artifact, None
+    elif source == "kaggle_homepage":
+        from openpyxl import load_workbook
+
+        filename = "AISummary_URL_1_7000_with_video_info_and_emotion_info.xlsx"
+        artifact = "taylorhtl/biliblili-info-with-video-info-and-ai-summary@7/" + filename
+        with zipfile.ZipFile(path) as archive:
+            book = load_workbook(io.BytesIO(archive.read(filename)), read_only=True, data_only=True)
+            try:
+                rows = book.active.values
+                fields = next(rows)
+                for values in rows:
+                    row = dict(zip(fields, values))
+                    bvid = row["videoID"]
+                    yield bvid, epoch_day(row["pudDate"]), row["title"], row["desc"], None, row["category"], None, artifact, None
+            finally:
+                book.close()
+    elif source == "climate":
+        artifact = "doi:10.17632/bd32wp6vhy.2/bilibili_metadata_20250409.csv"
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                try:
+                    day = datetime.strptime(row["video_publish_time"], "%Y/%m/%d %H:%M").date()
+                except ValueError:
+                    continue
+                raw_tags = ast.literal_eval(row["video_tags"]) if row["video_tags"] else []
+                tags = list(dict.fromkeys(tag for tag in raw_tags or () if text_or_null(tag))) or None
+                yield row["video_id"], day, row["video_title"], row["video_description"], tags, None, None, artifact, "2025-04-09"
+    elif source == "kaggle_kun":
+        artifact = "hongbinmiao/kun-bilibili-b@2/datasets/kun_utils/kun_search.csv"
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                aid, bvid = row["aid"], row["bvid"]
+                if row["type"] == "video" and aid.isdecimal() and aid_to_bvid(int(aid)) == bvid:
+                    yield (
+                        bvid, epoch_day(row["pubdate"]), row["title"], row["description"],
+                        tags_from_csv(row["tag"]), row["typename"], None, artifact, None,
+                    )
+
+
+def stage_local(store, work, source, path):
+    target = work / source
+    target.mkdir(parents=True, exist_ok=True)
+    retrieved = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+    rows = [
+        dict(bvid=bvid, publish_date=day, title=text_or_null(title), description=text_or_null(description),
+             tags=tags, category=text_or_null(category), topic=topic, artifact=artifact, observed_at=observed,
+             retrieved_at=retrieved, reported_views=None)
+        for bvid, day, title, description, tags, category, topic, artifact, observed in local_rows(source, path)
+        if BVID.fullmatch(bvid or "") and day is not None and START <= day <= END
+    ]
+    stage_rows(store, rows, target / "metadata.parquet")
+    print(f"{source}: {len(rows):,} dated video observations", flush=True)
+
+
+def collect_curated_metadata(store, work):
+    artifact = "zhuosun03/bilibili-must-watch/B_231009_1696842727.csv"
+    url = "https://www.kaggle.com/api/v1/datasets/download/" + artifact
+    with httpx.Client(headers=HEADERS, follow_redirects=True, timeout=45) as client:
+        response = client.get(url)
+        response.raise_for_status()
+    retrieved = timestamp()
+    target = work / "kaggle_curated"
+    target.mkdir(parents=True, exist_ok=True)
+    rows = []
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        with archive.open(Path(artifact).name) as data:
+            csv.field_size_limit(2**20)
+            for raw in csv.DictReader(io.TextIOWrapper(data, encoding="utf-8-sig", newline="")):
+                bvid = BVID.search(raw["视频链接"] or "")
+                aid = raw["aid"]
+                if not bvid or not aid.isdecimal() or aid_to_bvid(int(aid)) != bvid.group():
+                    continue
+                try:
+                    day = datetime.fromisoformat(raw["发布时间"]).date()
+                except ValueError:
+                    continue
+                if START <= day <= END:
+                    views = raw["播放数"]
+                    rows.append(dict(
+                        bvid=bvid.group(), title=text_or_null(raw["标题"]), description=None,
+                        tags=None, category=text_or_null(raw["视频类型"]),
+                        topic=None, publish_date=day, artifact=artifact, observed_at=None, retrieved_at=retrieved,
+                        reported_views=int(views) if views.isdecimal() else None,
+                    ))
+    stage_rows(store, rows, target / "metadata.parquet")
+    print(f"Kaggle curated metadata: {len(rows):,} video observations", flush=True)
+
+
+def archive_candidates(index):
+    captures = defaultdict(dict)
+    for stamp, url, length in json.loads(index.read_text(encoding="utf-8"))[1:]:
+        parsed = urlsplit(url)
+        if parsed.hostname != "api.bilibili.com" or parsed.path != LEGACY_REGION_ROUTE:
+            continue
+        rid = parse_qs(parsed.query).get("rid", [""])[0]
+        if not rid.isdecimal() or not length.isdecimal() or int(length) < 1000:
+            continue
+        point = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        day = point.astimezone(CHINA_TIME).date()
+        if not START <= day <= END:
+            continue
+        key = (day, int(rid))
+        month = day.strftime("%Y-%m")
+        item = (int(length), stamp, url, point)
+        if key not in captures[month] or item > captures[month][key]:
+            captures[month][key] = item
+    groups = []
+    for month in sorted(captures):
+        days = defaultdict(list)
+        for (day, rid), entry in sorted(captures[month].items()):
+            days[day].append((rid, entry))
+        # Interleave capture dates and rotate the first region chosen on consecutive days.
+        by_day = []
+        for day, entries in sorted(days.items()):
+            offset = day.toordinal() % len(entries)
+            by_day.append(entries[offset:] + entries[:offset])
+        groups.append([item for wave in zip_longest(*by_day) for item in wave if item])
+    return [item for wave in zip_longest(*groups) for item in wave if item]
+
+
+def read_archive(client, stamp, url, point):
+    artifact = f"{WAYBACK}/web/{stamp}id_/{url}"
+    response = client.get(artifact)
+    response.raise_for_status()
+    actual = response.headers.get("Memento-Datetime")
+    if actual and parsedate_to_datetime(actual) != point:
+        return {}, artifact
+    if not actual and f"/web/{stamp}id_/" not in response.url.path:
+        return {}, artifact
+    return decode_json_payload(response.content), artifact
+
+
+def collect_wayback(store, work, index, zone_file, limit):
+    target = work / "wayback_region"
+    target.mkdir(parents=True, exist_ok=True)
+    zones = categories(zone_file)
+    jobs = archive_candidates(index)
+    pacing = Lock()
+    paused = Event()
+    next_request = 0.0
+
+    with httpx.Client(headers=REQUEST_HEADERS, follow_redirects=True, timeout=20) as client:
+        def fetch(job):
+            nonlocal next_request
+            rid, (_, stamp, url, point) = job
+            output = target / f"{stamp}_{rid}.parquet"
+            if output.is_file() or paused.is_set():
+                return
+            with pacing:
+                if paused.is_set():
+                    return
+                time.sleep(max(0.0, next_request - time.monotonic()))
+                next_request = time.monotonic() + 1.0
+            try:
+                data, artifact = read_archive(client, stamp, url, point)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code == 429:
+                    paused.set()
+                    print("Internet Archive 返回 429，保留已读取快照。", flush=True)
+                return
+            except (httpx.TransportError, ValueError):
+                return
+            observed = point.astimezone(CHINA_TIME)
+            rows = []
+            for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, observed.date(), START):
+                if published <= END:
+                    rows.append(dict(
+                        bvid=bvid, title=text_or_null(title), description=None, tags=tags, category=zones.get(rid),
+                        topic=topic, publish_date=published, artifact=artifact, observed_at=observed.isoformat(),
+                        retrieved_at=timestamp(), reported_views=stats[2],
+                    ))
+            stage_rows(store, rows, output)
+
+        pending = [job for job in jobs if not (target / f"{job[1][1]}_{job[0]}.parquet").is_file()]
+        print(f"Wayback: {len(jobs):,} 个日期和分区组合", flush=True)
+        with ThreadPoolExecutor(max_workers=3) as threads:
+            for index, _ in enumerate(threads.map(fetch, pending[:limit]), 1):
+                if index % 50 == 0 and not paused.is_set():
+                    print(f"Wayback 本批已处理 {index:,} 个快照请求", flush=True)
+
+
+def nonempty(name, field):
+    col = pl.col(name)
+    value = col.list.len() if field == "tags" else col.str.strip_chars().str.len_chars()
+    return (value > 0).fill_null(False)
+
+
+def plan_changes(store, files):
+    raw = pl.scan_parquet(files).collect(engine="streaming")
+    valid = raw.filter(
+        pl.col("bvid").str.contains(r"^BV[A-Za-z0-9]{10}$")
+        & pl.col("publish_date").is_between(START, END)
+        & pl.any_horizontal(nonempty(field, field) for field in ("title", "description", "tags", "topic"))
+    )
+    date_conflicts = valid.group_by("bvid").agg(pl.col("publish_date").n_unique().alias("dates")).filter(pl.col("dates") > 1)
+    best = (
+        valid.join(date_conflicts.select("bvid"), on="bvid", how="anti")
+        .with_columns(pl.sum_horizontal(nonempty(field, field).cast(pl.UInt8) for field in VIDEO_FIELDS).alias("fields"))
+        .sort(["fields", "observed_at", "artifact"], descending=[True, False, False], nulls_last=True, maintain_order=True)
+        .unique("bvid", keep="first")
+        .drop("fields")
+    )
+    known = (
+        store.scan("videos").select("bvid", pl.col("publish_date").alias("known_date"))
+        .join(best.lazy().select("bvid"), on="bvid", how="semi")
+        .collect(engine="streaming")
+    )
+    joined = best.join(known, on="bvid", how="left", validate="1:1")
+    conflicts = joined.filter(pl.col("known_date").is_not_null() & (pl.col("known_date") != pl.col("publish_date")))
+    joined = joined.filter(pl.col("known_date").is_null() | (pl.col("known_date") == pl.col("publish_date")))
+    before = joined.filter(pl.col("known_date").is_not_null())
+    new = joined.filter(pl.col("known_date").is_null()).drop("known_date").with_columns(pl.lit(True).alias("new_video"))
+    sections = [new]
+    for (month,), candidates in before.with_columns(pl.col("publish_date").dt.strftime("%Y-%m").alias("month")).partition_by(
+        "month", as_dict=True, include_key=False
+    ).items():
+        have = (
+            store.scan("videos", month=month).select("bvid", *VIDEO_FIELDS)
+            .join(candidates.lazy().select("bvid"), on="bvid", how="semi")
+            .collect(engine="streaming")
+        )
+        sections.append(
+            candidates.join(have, on="bvid", how="inner", suffix="_stored", validate="1:1")
+            .with_columns(
+                pl.when(~nonempty(field + "_stored", field)).then(pl.col(field)).alias(field)
+                for field in VIDEO_FIELDS
+            )
+            .filter(pl.any_horizontal(nonempty(field, field) for field in VIDEO_FIELDS))
+            .select(*new.columns[:-1], pl.lit(False).alias("new_video"))
+        )
+    changes = pl.concat(sections)
+    summary = {
+        "staged_rows": raw.height, "valid_rows": valid.height, "unique_bvids": valid["bvid"].n_unique(),
+        "source_date_conflicts": date_conflicts.height, "existing_date_conflicts": conflicts.height,
+        "matched_existing": known.height, "new_videos": new.height, "enriched_videos": changes.height - new.height,
+        "new_with_reported_views": new["reported_views"].drop_nulls().len(),
+        "new_under_1000_views": new.filter(pl.col("reported_views").is_between(0, 999)).height,
+        "new_1000_to_9999_views": new.filter(pl.col("reported_views").is_between(1000, 9999)).height,
+        "new_at_least_100000_views": new.filter(pl.col("reported_views") >= 100000).height,
+        "filled_fields": {
+            field: changes.filter(~pl.col("new_video") & nonempty(field, field)).height for field in VIDEO_FIELDS
+        },
+        "new_by_year": {str(year): count for year, count in new.group_by(pl.col("publish_date").dt.year()).len().iter_rows()},
+    }
+    return changes, summary
+
+
+def write_json(path, value):
+    scratch = path.with_suffix(".tmp")
+    scratch.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    scratch.replace(path)
+
+
+def save_site_checkpoints(state, work, source, staged):
+    log = work / "bili-requests.csv"
+    if not source.startswith("bili_") or not log.is_file():
+        return
+    kind, keys = source.split("_")[1], {path.stem for path in staged}
+    checkpoint = state / log.name
+    rows = {}
+    if checkpoint.is_file():
+        with checkpoint.open(encoding="utf-8", newline="") as stream:
+            rows.update((tuple(row[:2]), row) for row in csv.reader(stream))
+    with log.open(encoding="utf-8", newline="") as stream:
+        rows.update((tuple(row[:2]), row) for row in csv.reader(stream) if row[0] == kind and row[1] in keys)
+    scratch = checkpoint.with_suffix(".tmp")
+    with scratch.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows(rows.values())
+    scratch.replace(checkpoint)
+
+
+def apply_source(store, work, source):
+    state = store.data_root / ".state" / "video_history"
+    state.mkdir(parents=True, exist_ok=True)
+    final_summary = state / f"{source}.json"
+    plan = work / f"{source}-changes.parquet"
+    report = work / f"{source}-changes.json"
+    with FileLock(store.data_root / ".state" / "videos.lock"):
+        if final_summary.is_file():
+            print(final_summary.read_text(encoding="utf-8"), flush=True)
+            return
+        files = sorted((work / source).glob("*.parquet"))
+        if not files:
+            raise FileNotFoundError(work / source)
+        if report.is_file():
+            changes = pl.read_parquet(plan)
+            summary = json.loads(report.read_text(encoding="utf-8"))
+        else:
+            changes, summary = plan_changes(store, files)
+            changes.write_parquet(plan, compression=store.storage["compression"])
+            summary["staged_files"] = len(files)
+            write_json(report, summary)
+        partitioned = changes.with_columns(pl.col("publish_date").dt.strftime("%Y-%m").alias("month"))
+        for (month,), batch in sorted(partitioned.partition_by("month", as_dict=True).items()):
+            merge_month(store, month, batch.select(store.schema("videos").names()).lazy(),
+                        prefer_source=True, source_is_unique=True)
+        if changes.height:
+            lineage = changes.select(
+                "bvid", "publish_date", "new_video", "artifact", "observed_at", "retrieved_at",
+                pl.concat_list(pl.when(nonempty(field, field)).then(pl.lit(field)) for field in VIDEO_FIELDS)
+                .list.drop_nulls().alias("fields"),
+            )
+            scratch = state / f"{source}.tmp"
+            lineage.write_parquet(scratch, compression=store.storage["compression"])
+            scratch.replace(state / f"{source}.parquet")
+        save_site_checkpoints(state, work, source, files)
+        write_json(final_summary, summary)
+        plan.unlink(missing_ok=True)
+        report.unlink(missing_ok=True)
+    print(json.dumps(summary, ensure_ascii=False), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--comap", action="store_true")
+    parser.add_argument("--comap-raw", action="store_true")
+    parser.add_argument("--kaggle-curated", action="store_true")
+    parser.add_argument("--site", type=Path, metavar="ZONE_CATALOG")
+    parser.add_argument("--wayback", nargs=2, metavar=("INDEX", "ZONE_CATALOG"))
+    parser.add_argument("--archive-batch", type=int)
+    parser.add_argument("--orphans", type=Path)
+    parser.add_argument("--orphan-batch", type=int, default=0)
+    parser.add_argument("--batch", default="", help="为增量站点回合命名")
+    parser.add_argument("--related-seeds", type=Path)
+    parser.add_argument("--deeper", action="store_true", help="读取已知日窗的后段页面")
+    parser.add_argument("--unqueried-days", action="store_true", help="按已完成分页记录补齐其余日窗")
+    parser.add_argument("--passes", type=int, default=1)
+    parser.add_argument("--requests", type=int)
+    parser.add_argument("--delay", type=float, default=1.3)
+    parser.add_argument("--local", nargs=2, action="append", metavar=("SOURCE", "FILE"), default=[])
+    parser.add_argument("--apply", nargs="+", metavar="SOURCE", default=[])
+    args = parser.parse_args()
+    if any(value and not re.fullmatch(r"[a-z0-9_]+", value) for value in [*args.apply, args.batch]):
+        parser.error("来源和批次名须使用小写字母、数字或下划线")
+    store = ParquetStore()
+    for raw, enabled in ((False, args.comap), (True, args.comap_raw)):
+        if enabled:
+            paths = collect_comap(store, args.work, raw=raw)
+            frame = pl.scan_parquet(paths)
+            print(json.dumps(frame.select(pl.len().alias("rows"), pl.col("bvid").n_unique()).collect().to_dicts()[0]))
+    if args.site:
+        if args.delay < 1:
+            parser.error("B 站公开请求的间隔至少为 1 秒")
+        asyncio.run(collect_site(store, args.work, args))
+    if args.wayback:
+        collect_wayback(store, args.work, *(Path(value) for value in args.wayback), args.archive_batch)
+    if args.kaggle_curated:
+        collect_curated_metadata(store, args.work)
+    for source, path in args.local:
+        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun"}:
+            parser.error(f"未知本地来源 {source}")
+        stage_local(store, args.work, source, Path(path))
+    for source in args.apply:
+        apply_source(store, args.work, source)
+
+
+if __name__ == "__main__":
+    main()

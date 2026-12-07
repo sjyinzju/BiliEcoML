@@ -30,6 +30,8 @@ VIDEO_SEED_SCHEMA = {
 }
 CHINA_TIME = timezone(timedelta(hours=8))
 BASE58 = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+AV_ID_MARKER = 1 << 51
+AV_ID_XOR = 23442827791579
 SNAPSHOT_PATH = re.compile(r"[^/]+/News/CN/(\d{4})/(\d{2})(\d{2})/([^/]+\.(\d+)\.csv)")
 
 
@@ -37,7 +39,7 @@ SNAPSHOT_PATH = re.compile(r"[^/]+/News/CN/(\d{4})/(\d{2})(\d{2})/([^/]+\.(\d+)\
 def aid_to_bvid(aid: int) -> str:
     """Convert the archive's numeric video ID with the documented AV/BV mapping."""
     result = list("BV1000000000")
-    encoded = ((1 << 51) | aid) ^ 23442827791579
+    encoded = (AV_ID_MARKER | aid) ^ AV_ID_XOR
     index = len(result) - 1
     while encoded:
         encoded, remainder = divmod(encoded, len(BASE58))
@@ -46,6 +48,23 @@ def aid_to_bvid(aid: int) -> str:
     result[3], result[9] = result[9], result[3]
     result[4], result[7] = result[7], result[4]
     return "".join(result)
+
+
+def bvid_to_aid(bvid: str) -> int | None:
+    """Recover the numeric AV identifier and check the canonical BV spelling."""
+    if len(bvid) != 12 or not bvid.startswith("BV"):
+        return None
+    value = list(bvid)
+    value[3], value[9] = value[9], value[3]
+    value[4], value[7] = value[7], value[4]
+    encoded = 0
+    try:
+        for char in value[3:]:
+            encoded = encoded * len(BASE58) + BASE58.index(char)
+    except ValueError:
+        return None
+    aid = (encoded ^ AV_ID_XOR) & (AV_ID_MARKER - 1)
+    return aid if aid_to_bvid(aid) == bvid else None
 
 
 def number(value: str | None) -> int | None:

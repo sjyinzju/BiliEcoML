@@ -77,3 +77,32 @@ sources:
     entry_kind: bilibili_popular_video
     target: stats
     observed_at_column: 当前时间
+
+  comap_video_history:
+    repo_id: alexxhchen/comap-weibo-bilibili-data
+    revision: 34770049945d9bb146be03352b46c5a9d770ff58
+  common_crawl_video_history:
+    collections:
+      - CC-MAIN-2020-05
+      - CC-MAIN-2020-10
+      - CC-MAIN-2020-16
+      - CC-MAIN-2020-24
+      - CC-MAIN-2020-29
+      - CC-MAIN-2020-34
+      - CC-MAIN-2020-40
+      - CC-MAIN-2020-45
+      - CC-MAIN-2020-50
+      - CC-MAIN-2021-04
+      - CC-MAIN-2021-10
+      - CC-MAIN-2021-17
+      - CC-MAIN-2021-21
+      - CC-MAIN-2021-25
+      - CC-MAIN-2021-31
+      - CC-MAIN-2021-39
+      - CC-MAIN-2021-43
+      - CC-MAIN-2022-05
+      - CC-MAIN-2022-49
+      - CC-MAIN-2023-50
+      - CC-MAIN-2024-51
+    # 排定 WARC 读取的优先级。视频日期以页面中的 pubdate 为准。
+    aid_priority_floor: 75000000
