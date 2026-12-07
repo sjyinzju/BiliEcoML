@@ -173,15 +173,21 @@ def rank_windows(zones, passes):
                 yield tid, start, end, order, 1
 
 
-def deeper_pages(log):
-    with log.open(encoding="utf-8", newline="") as stream:
-        for kind, key, total, _, _ in csv.reader(stream):
-            if kind != "rank" or int(total) <= 100:
-                continue
-            first, tid, _ = key.split("_")
-            day = date.fromisoformat(first)
-            pages = (int(total) + 99) // 100
-            yield int(tid), day, day + timedelta(days=1), "click", max(2, pages - 1)
+def deeper_pages(rank_totals, start_year, *, remaining=False):
+    windows = []
+    for key, total in rank_totals.items():
+        first, tid, order = key.split("_")
+        day = date.fromisoformat(first)
+        if day.year < start_year or total <= 100:
+            continue
+        last = day + timedelta(days=1)
+        pages = (total + 99) // 100
+        if remaining:
+            windows.append([(int(tid), day, last, order, page) for page in range(2, pages + 1)])
+        else:
+            yield int(tid), day, last, "click", max(2, pages - 1)
+    for wave in zip_longest(*windows):
+        yield from (query for query in wave if query is not None)
 
 
 def tags_from_csv(value):
@@ -287,10 +293,15 @@ async def collect_site(store, work, args):
     # An independently committed detail batch can resume using the same fetched-BV list.
     state_log = store.data_root / ".state" / "video_history" / "bili-requests.csv"
     completed = set()
+    rank_totals = {}
     for path in (state_log, log):
         if path.is_file():
             with path.open(encoding="utf-8", newline="") as stream:
-                completed.update((kind, key) for kind, key, *_ in csv.reader(stream))
+                for kind, key, status, *_ in csv.reader(stream):
+                    completed.add((kind, key))
+                    if kind == "rank" and key.count("_") == 2 and status.isdecimal():
+                        rank_totals[key] = int(status)
+    read_pages = {key for kind, key in completed if kind in {"rank", "deep"}}
     count = 0
     async with AsyncBpiClient(cookie=cookie, timeout=15) as bpi:
         async with httpx.AsyncClient(headers=headers, timeout=20) as http:
@@ -303,8 +314,11 @@ async def collect_site(store, work, args):
             if args.related_seeds:
                 ids = pl.read_parquet(args.related_seeds, columns=["bvid"])["bvid"].unique(maintain_order=True)
                 selected.extend(("related", bvid) for bvid in ids if BVID.fullmatch(bvid))
-            if args.deeper:
-                selected.extend(("deep", query) for query in deeper_pages(log if log.is_file() else state_log))
+            if args.deeper or args.remaining_pages:
+                selected.extend(
+                    ("deep", query) for query in
+                    deeper_pages(rank_totals, args.start_year, remaining=args.remaining_pages)
+                )
             if args.unqueried_days:
                 visited_days = set()
                 for kind, key in completed:
@@ -326,6 +340,8 @@ async def collect_site(store, work, args):
                 else:
                     tid, first, _, order, page = job
                     key = f"{first}_{tid}_{order}" if page == 1 else f"{first}_{tid}_{order}_{page}"
+                    if first.year < args.start_year or key in read_pages:
+                        continue
                 path = targets[kind] / f"{key}.parquet"
                 if (kind, key) in completed or path.exists():
                     continue
@@ -344,6 +360,8 @@ async def collect_site(store, work, args):
                     print(f"{kind} {job} {type(error).__name__} {getattr(error, 'code', '')}", flush=True)
                     continue
                 stage_rows(store, rows, path)
+                if kind in {"rank", "deep"}:
+                    read_pages.add(key)
                 with log.open("a", encoding="utf-8", newline="") as stream:
                     csv.writer(stream).writerow((kind, path.stem, status, len(rows), timestamp()))
                 if count % 25 == 0:
@@ -355,8 +373,14 @@ def epoch_day(value):
 
 
 def local_rows(store, source, path):
-    if source == "kaggle_computer":
-        artifact = "jessysisca/bilibili-computer-operation-video-metadata/bilibili_computer_video_info.jsonl"
+    if source in {"kaggle_computer", "hf_computer_other"}:
+        artifact = {
+            "kaggle_computer": "jessysisca/bilibili-computer-operation-video-metadata/bilibili_computer_video_info.jsonl",
+            "hf_computer_other": (
+                "James4Ever0/bilibili_computer_operation_video_download_links"
+                "@f3a2805df2e0b2efb111c9d6bebb3823801c7f03/bilibili_other_video_info.jsonl"
+            ),
+        }[source]
         with path.open(encoding="utf-8-sig") as stream:
             for line in stream:
                 item = json.loads(line)
@@ -432,16 +456,17 @@ def local_rows(store, source, path):
             yield bvid, day, title, description, None, category, None, artifact, None
 
 
-def stage_local(store, work, source, path):
+def stage_local(store, work, source, path, start_year=START.year):
     target = work / source
     target.mkdir(parents=True, exist_ok=True)
     retrieved = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+    first = date(start_year, 1, 1)
     rows = [
         dict(bvid=bvid, publish_date=day, title=text_or_null(title), description=text_or_null(description),
              tags=tags, category=text_or_null(category), topic=topic, artifact=artifact, observed_at=observed,
              retrieved_at=retrieved, reported_views=None)
         for bvid, day, title, description, tags, category, topic, artifact, observed in local_rows(store, source, path)
-        if BVID.fullmatch(bvid or "") and day is not None and START <= day <= END
+        if BVID.fullmatch(bvid or "") and day is not None and first <= day <= END
     ]
     stage_rows(store, rows, target / "metadata.parquet")
     print(f"{source}: {len(rows):,} dated video observations", flush=True)
@@ -751,6 +776,9 @@ def main():
     parser.add_argument("--batch", default="", help="为增量站点回合命名")
     parser.add_argument("--related-seeds", type=Path)
     parser.add_argument("--deeper", action="store_true", help="读取已知日窗的后段页面")
+    parser.add_argument("--remaining-pages", action="store_true", help="读取首轮日窗尚未访问的全部分页")
+    parser.add_argument("--start-year", type=int, choices=range(START.year, END.year + 1), default=START.year,
+                        help="分区采集和本地元数据导入的最早年份")
     parser.add_argument("--unqueried-days", action="store_true", help="按已完成分页记录补齐其余日窗")
     parser.add_argument("--passes", type=int, default=1)
     parser.add_argument("--requests", type=int)
@@ -775,9 +803,9 @@ def main():
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
-        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces"}:
+        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces", "hf_computer_other"}:
             parser.error(f"未知本地来源 {source}")
-        stage_local(store, args.work, source, Path(path))
+        stage_local(store, args.work, source, Path(path), args.start_year)
     for source in args.apply:
         apply_source(store, args.work, source)
 
