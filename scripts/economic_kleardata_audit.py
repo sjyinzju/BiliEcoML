@@ -142,14 +142,8 @@ def run_kleardata_audit(store):
         {"dataset": dataset, "http": status, "request_id": request_id, "contract": json.loads(raw)}
         for dataset, status, request_id, raw in state.execute("SELECT * FROM kleardata_contracts ORDER BY dataset")
     ]
-    candidates = [
-        {"dataset": dataset, "trend_id": trend, "products": count}
-        for dataset, trend, count in state.execute(
-            "SELECT dataset, trend_id, count(*) FROM kleardata_candidates GROUP BY dataset, trend_id ORDER BY dataset, trend_id"
-        )
-    ]
     return {
         "study_months": study_months, **data,
         "contracts": contracts, "confirmed_credits": sum(receipt["credits"] or 0 for receipt in receipts),
-        "association_candidates": candidates, "requests": receipts,
+        "requests": receipts,
     }

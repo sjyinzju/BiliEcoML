@@ -76,7 +76,6 @@ METADATA_SCHEMA = pl.Schema({
     "attributes": pl.String,
 })
 COLLABORATION = re.compile(r"(?<!非)(?<!无)(?:官方联名|联名款|联名限定|联动款|联动限定)")
-IP_NAMES = {"哪吒之魔童闹海": ("哪吒之魔童闹海", "哪吒2魔童闹海")}
 
 
 def encode(value):
@@ -174,7 +173,7 @@ def rows_for_store(record, contract, start, end):
             issues["asp_mismatch"] += 1
         price = computed_price if computed_price is not None else reported_price
         entity_id = f"products:kleardata-{platform}-{layer}-{part_key(identity)}"
-        ip = next((ip for ip, aliases in IP_NAMES.items() if name and any(alias in name for alias in aliases)), None) if raw_id else None
+        ip = label(raw.get("ip_name")) if raw_id else None
         collaboration = COLLABORATION.search(name) if raw_id and name else None
         observation = {
             "entity_id": entity_id, "name": name, "category": selected_category,
@@ -243,11 +242,6 @@ def setup_journal(connection):
             inputs TEXT NOT NULL, selection TEXT NOT NULL, http INTEGER, request_id TEXT,
             query_id TEXT, credits INTEGER, balance INTEGER, rows INTEGER,
             truncated INTEGER, evidence TEXT NOT NULL
-        ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS kleardata_candidates (
-            dataset TEXT NOT NULL, trend_id TEXT NOT NULL, product_id TEXT NOT NULL,
-            title TEXT, evidence TEXT NOT NULL,
-            PRIMARY KEY(dataset, trend_id, product_id)
         ) WITHOUT ROWID;
     """)
 
@@ -335,14 +329,6 @@ class KlearCollector:
                     attributes.append(metadata)
                 loaded = self.store.write(CATEGORY, source, FREQUENCY, observations)
                 write_metadata(self.store, source, attributes)
-            if operation == "search_products" and selection.get("trend_id"):
-                with self.state:
-                    self.state.executemany(
-                        "INSERT OR REPLACE INTO kleardata_candidates VALUES (?, ?, ?, ?, ?)",
-                        ((dataset, selection["trend_id"], str(row["product_id"]), row.get("title"),
-                          encode({"query": arguments.get("query"), "candidate": row}))
-                         for row in rows if row.get("product_id")),
-                    )
         evidence = {
             "error": error, "quality": issues, "returned": len(rows) if isinstance(rows, list) else None,
             "definitions": meta.get("definitions"), "data_through": meta.get("data_through"),
@@ -352,6 +338,8 @@ class KlearCollector:
             "task_ref": result.get("task_ref") or meta.get("task_ref"), "retry_after": record.get("retry_after"),
             "truncated": meta.get("truncated"),
         }
+        if operation == "search_products" and isinstance(rows, list):
+            evidence["product_search"] = rows
         if operation == "search_values" and isinstance(rows, list):
             evidence["values"] = rows
         with self.state:
@@ -458,11 +446,6 @@ FOCUS = (
             "家居", "生活日用", "居家", "宠物", "杯具")),
     ("P2", ("清洁", "耗材", "纸品", "收纳", "厨房", "家用")),
 )
-TREND_SEARCHES = {
-    "TR000001": ("小丑竟是我自己",),
-    "TR000004": ("哪吒之魔童闹海", "我命由我不由天"),
-    "TR000007": ("大狗大狗叫叫叫",),
-}
 
 
 def eq_filter(field, value):
@@ -646,82 +629,6 @@ def brand_series(collector, dataset, months):
             )
 
 
-def discover_trend_products(collector, dataset, months):
-    if not months:
-        return
-    path = collector.store.trend_root / "trends.parquet"
-    if not path.is_file():
-        return
-    known = set(pl.read_parquet(path, columns=["trend_id"])["trend_id"])
-    for trend_id, terms in TREND_SEARCHES.items():
-        if trend_id not in known:
-            continue
-        for term in terms:
-            collector.submit("search_products", {"dataset": dataset, "query": term, "limit": 50,
-                             "time": {"start": months[-1], "end": months[-1]}},
-                             {"role": "A_candidate", "trend_id": trend_id, "selection": "已确认潮流原文或作品名称"})
-
-
-def related_histories(collector, dataset, months):
-    if not months:
-        return
-    candidates = defaultdict(list)
-    for trend_id, product_id, title in collector.state.execute(
-        "SELECT trend_id, product_id, title FROM kleardata_candidates WHERE dataset=? ORDER BY trend_id, product_id",
-        (dataset,),
-    ):
-        terms = TREND_SEARCHES.get(trend_id, ())
-        if title and any(term in title for term in terms):
-            candidates[trend_id].append(product_id)
-    for trend_id, products in candidates.items():
-        for block in windows(months, 8):
-            size = min(50, 1000 // len(block))
-            for index in range(0, len(products), size):
-                ids = products[index:index + size]
-                collector.submit("query_metrics", {
-                    "dataset": dataset, "time": {"start": block[0], "end": block[-1]},
-                    "group_by": ["month", "product_id", "title", "brand", *LEVELS],
-                    "metrics": ["gmv", "units"], "limit": len(ids) * len(block),
-                    "filters": [{"field": "product_id", "op": "in", "values": ids}],
-                }, {"role": "A_candidate", "trend_id": trend_id, "selection": "精确名称候选历史序列"})
-
-
-def publish_verified_links(store):
-    trend_path = store.trend_root / "trends.parquet"
-    link_path = store.trend_root / "trend_links.parquet"
-    if not trend_path.is_file() or not link_path.is_file():
-        return 0
-    checked = pl.read_parquet(trend_path).filter(pl.col("trend_name") == "我命由我不由天")
-    if checked.height != 1:
-        return 0
-    trend_id = checked["trend_id"][0]
-    with store.connect() as connection:
-        matches = connection.execute("""
-            SELECT entity_id, min(date) FROM products
-            WHERE starts_with(source, 'kleardata_') AND ip_name = '哪吒之魔童闹海'
-            GROUP BY entity_id ORDER BY entity_id
-        """).fetchall()
-    if not matches:
-        return 0
-    links = pl.read_parquet(link_path)
-    records = pl.from_dicts([
-        {"trend_id": trend_id, "entity_type": "economic_object", "entity_id": entity_id,
-         "relation_type": "direct_ip_product", "link_date": first_observed}
-        for entity_id, first_observed in matches
-    ], schema=links.schema)
-    keys = ["trend_id", "entity_type", "entity_id", "relation_type"]
-    merged = pl.concat([links, records]).group_by(keys).agg(pl.col("link_date").min()).select(links.columns).sort(keys)
-    if merged.equals(links):
-        return 0
-    pending = link_path.with_suffix(".tmp")
-    try:
-        merged.write_parquet(pending, compression=store.storage["compression"])
-        pending.replace(link_path)
-    finally:
-        pending.unlink(missing_ok=True)
-    return merged.height - links.height
-
-
 def collect(store, sources):
     store.state_dir.mkdir(parents=True, exist_ok=True)
     datasets = [dataset for dataset in PLATFORMS if f"kleardata_{dataset}" in sources]
@@ -774,8 +681,6 @@ def collect(store, sources):
             for dataset in active:
                 months = observed[dataset]
                 run_stage(dataset, "已入库商品续采", lambda: product_histories(collector, dataset, months))
-                run_stage(dataset, "潮流候选", lambda: discover_trend_products(collector, dataset, months))
-                run_stage(dataset, "候选时间序列", lambda: related_histories(collector, dataset, months))
                 run_stage(dataset, "基础商品", lambda: base_sample(collector, dataset, months, depths={1}))
             for dataset in active:
                 months = observed[dataset]
@@ -786,7 +691,6 @@ def collect(store, sources):
                 run_stage(dataset, "历史品牌", lambda: brand_series(collector, dataset, months))
                 run_stage(dataset, "细类基础商品", lambda: base_sample(collector, dataset, months, depths={2, 3}))
                 run_stage(dataset, "新增商品续采", lambda: product_histories(collector, dataset, months))
-        print(f"本次新增具有商品标题证据的 TrendData 关联 {publish_verified_links(store):,} 项", flush=True)
         if deferred:
             print(encode({"deferred_credit_scopes": deferred}), flush=True)
             raise SystemExit(12)

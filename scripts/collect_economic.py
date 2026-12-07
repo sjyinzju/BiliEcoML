@@ -35,7 +35,6 @@ class EconomicStore:
         economic = research["economic_data"]
         config = yaml.safe_load((root / economic["schema"]).read_text(encoding="utf-8"))
         self.data_root = root / config["storage"]["root"]
-        self.trend_root = root / research["trend_data"]["directory"]
         self.state_dir = root / ".state" / "economic"
         self.tables = config["tables"]
         self.storage = config["storage"]

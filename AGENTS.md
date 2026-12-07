@@ -20,3 +20,5 @@
 沿用 configs/schema.yaml 的六张表和 43 个字段，以及 configs/config.yaml 的采集策略。三个数据目录及公共潮流表见 configs/research.yaml。路径相对于项目根目录，代码、配置和适合提交的研究成果由 Git 管理。
 
 **KlearData 续采**　商品批量筛选使用 product_id 的 in 条件和 values 字段。平台汇总、品类和商品明细各自核对可观测月份。大范围商品查询遇到 data_executor_unavailable 时，按不重叠的自然月继续可执行批次，从回执恢复已结算结果。来源的销量及销售额按市场监测口径使用，原始标识和版本通过 products_kleardata_metadata 关联。
+
+**商品与潮流匹配**　先按平台、类目及历史月份构建商品面板。商品与潮流的关系由后续独立匹配写入 TrendData。
