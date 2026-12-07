@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -467,8 +468,14 @@ def build(run):
     stamp = replay_revision(frozen, match_manifest["classifier"])
     if match_manifest["signature"] != stamp or sorted(match_manifest["months"]) != sorted(run.months):
         raise ValueError("Complete rule replay is required before estimating adoption windows")
-    observed, _, _ = replay_counts(run)
-    counts = observed.collect(engine="streaming")
+    observed, _, first = replay_counts(run)
+    support = (first.group_by("key").agg(pl.len().alias("families"), pl.col("holdout").sum().alias("holdout"))
+               .collect(engine="streaming"))
+    totals = {key: (n, v) for key, n, v in support.iter_rows()}
+    settings = run.cfg["propagation"]
+    viable = support.filter((pl.col("families") >= settings["min_adoption_families"])
+                            & (pl.col("holdout") >= settings["min_holdout_families"]))["key"]
+    counts = observed.filter(pl.col("key").is_in(viable.implode())).collect(engine="streaming")
     starts = np.datetime64(run.bounds[0])
     days = np.arange(starts, np.datetime64(run.bounds[1]) + np.timedelta64(1, "D"))
     denoms = grid(run).partition_by("channel", "region", as_dict=True)
@@ -476,8 +483,13 @@ def build(run):
     result = {}
     for candidate in frozen["rules"]:
         key = candidate["key"]
-        frame = groups.get((key,), counts.drop("key").head(0))
-        result[key] = estimate_windows(run, key, frame, denoms, days, int(starts.astype(int)))
+        frame = groups.get((key,))
+        if frame is None:
+            n, v = totals.get(key, (0, 0))
+            result[key] = {"key": key, "active_windows": [], "reason": "too_few_new_adoption_families",
+                           "independent_adoptions": n, "holdout_adoptions": v}
+        else:
+            result[key] = estimate_windows(run, key, frame, denoms, days, int(starts.astype(int)))
     item = {"replay_signature": stamp, "months": run.months, "candidates": result,
             "break_diagnostics": break_diagnostics(run, counts=observed)}
     write_json(run.work / "propagation.json", item)
@@ -508,10 +520,51 @@ def independent_witnesses(rows):
     return list({row["source_group"]: row for row in reversed(rows)}.values())
 
 
+ADMINISTRATION_CUE = re.compile(
+    r"(?:线上|线下|官方|活动|赛事|比赛|海选|预选|复赛|半决赛|决赛|联动)?"
+    r"(?:报名|征集|投稿|招募|公告|通知|赛程|抽奖)(?:须知|入口|规则|名单|页面|开始|结束|通道)?"
+)
+ROUTINE_PLATFORM_CUE = re.compile(
+    r"(?:(?:请|求|记得|麻烦)(?:给|帮)?(?:我|我们|这个视频|这条视频)?(?:点赞|投币|收藏|关注|三连)"
+    r"|(?:看见|看到)(?:就|肯定|一定)?(?:给|帮)(?:你|您)(?:的)?(?:视频)?(?:点赞|投币|收藏)"
+    r"|(?:请)?(?:不|别|不要)(?:骂人|刷屏|吵架|引战|人身攻击))"
+)
+FIRST_PERSON_USE = re.compile(r"(?:我|我们|本人)(?:这次|亲手|亲自|自己)?.{0,8}(?:试喝|试吃|买了|做了|尝了|玩了|体验了|去了)")
+
+
+def grounded_witness(row):
+    from processing.trend_association import (
+        CHANGE_TARGET, OWN_PRODUCTION, PRODUCTION_CREDIT, ROLE_SLOT, candidate_pattern, normal,
+    )
+
+    cue = normalized_title(row["candidate"])
+    if ADMINISTRATION_CUE.fullmatch(cue) or ROUTINE_PLATFORM_CUE.fullmatch(cue):
+        return False
+    if row["channel"] != "video" or row.get("use_evidence") != "原文把表达用于具体角色或新场景":
+        return True
+    title = normal(row.get("title"))
+    pattern = candidate_pattern(row["candidate"])
+    match = pattern.search(title) if pattern else None
+    if not match or not ROLE_SLOT.search(title[:match.start()]):
+        return True
+    # A colon also introduces product features, video subtitles and chapter
+    # headings. A bare heading alone is not an observed role or new use.
+    for text in (title, *normal(row.get("description")).splitlines()):
+        use = pattern.search(text)
+        if use:
+            before = text[max(0, use.start() - 48):use.start()]
+            after = text[use.end():use.end() + 48]
+            if (FIRST_PERSON_USE.search(before) or CHANGE_TARGET.search(before + " " + after)
+                    or OWN_PRODUCTION.search(before + " " + after)):
+                return True
+    notes = normal(row.get("description"))
+    return bool(pattern.search(notes) and PRODUCTION_CREDIT.search(notes))
+
+
 def automatic_reuse(rows, minimum):
     qualified = independent_witnesses([
         row for row in rows if row.get("release_witness") and row.get("use_evidence")
-        and row.get("source_relation") not in ("mechanical", "original")
+        and row.get("source_relation") not in ("mechanical", "original") and grounded_witness(row)
     ])
     # New work contexts must be observable in addition to a repeated
     # expression. A uniform slogan across near-identical titles is attention.
@@ -669,7 +722,9 @@ def corroborate_windows(run, rule, time, rows, active_branches, events, families
     attention = [row for row in rows if not row["active"]]
     return {"rule": rule, "time": time, "branches": records, "origin": rule.get("origin") or "unknown",
                       "adoption_examples": eligible[:24], "attention_only_examples": attention[:20],
-                      "attested_aliases": variants, "relation_proposals": rule.get("aliases", []),
+                      "attested_aliases": variants,
+                      "relation_proposals": [alias for alias in rule.get("aliases", [])
+                                             if normalized(alias["text"]) != rule["branches"][0][0]],
                       "heldout_description": semantic}
 
 
@@ -778,7 +833,8 @@ def adjudicate(run):
         time = spread["candidates"][key]
         audit.update(status="validated", reason=time.get("reason", "matching_has_no_verified_episode"))
         for variant in rule["candidate_keys"][1:]:
-            audit_by_key[variant].update(status="validated", target=key, reason="replayed_with_phenomenon")
+            if variant != key:
+                audit_by_key[variant].update(status="validated", target=key, reason="replayed_with_phenomenon")
         if key not in windows_by_key or (key,) not in events:
             continue
         rows = proof[key]
@@ -806,6 +862,8 @@ def adjudicate(run):
         verified = {term_key(item["terms"][0]) for item in record["branches"]}
         overlap = {term_key(alias["text"]) for alias in rule.get("aliases", []) if alias["role"] == "overlapping_probe"}
         for alias_key in rule["candidate_keys"][1:]:
+            if alias_key == rule["key"]:
+                continue
             if alias_key in verified | overlap:
                 audit_by_key[alias_key].update(status="merged", target=rule["key"], reason="direct_comparison_of_use")
             else:

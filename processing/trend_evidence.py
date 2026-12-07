@@ -27,7 +27,8 @@ CHANNELS = ("video", "comment", "danmaku")
 CANDIDATE_REVISION = "multi-context-candidates-v2"
 CONTEXT_REVIEW_REVISION = "bounded-context-proof-v1"
 RULE_SCREEN_REVISION = "recurrent-lexical-background-v1"
-REPLAY_REVISION = "phenomenon-adoption-v7"
+FROZEN_RULES_REVISION = "phenomenon-adoption-v7"
+REPLAY_REVISION = "phenomenon-adoption-v8"
 REPLAY_URL = r"https?://[^\s\u3400-\u9fff，。；！？、）】]+"
 
 
@@ -769,21 +770,43 @@ def automatic_rules(run, cases, reserved, unresolved=None, sampling_summary=None
         return bool(term in normalized_context(doc["text"]))
 
     def context_proof(left, right):
-        docs = {doc["source_group"]: doc for doc in [*left["examples"], *right["examples"]]
+        docs = {doc["source_group"]: doc for side in (left, right) for doc in side["examples"]
                 if attested(left["name"], doc) and attested(right["name"], doc)}
         return list(docs.values())
 
     topic_neighbors = {cluster: [item["id"] for item in topic.get("neighbors", ())]
                        for cluster, topic in topics.items()}
+    topic_terms = {cluster: tuple(map(normalized, topic["terms"])) for cluster, topic in topics.items()}
+
+    @lru_cache(maxsize=8192)
+    def original_source_count(name):
+        return len(groups(by_name[name]["examples"]))
+
+    @lru_cache(maxsize=8192)
+    def witnessed_cues(name):
+        hits = set()
+        for doc in by_name[name]["examples"]:
+            text = normalized_context(doc["text"])
+            if name in text:
+                # context_proof compares literal substrings, including those
+                # embedded in a larger token. Match that contract here.
+                hits.update(cue for _, (_, cue) in matcher.iter(text))
+        return frozenset(hits)
+
     def link_examples(docs):
         fields = ("bvid", "date", "channel", "source_group", "source_reference", "text", "use_evidence")
         return [{field: doc[field] for field in fields if field in doc} for doc in docs[:2]]
 
-    for case in options:
+    for index, case in enumerate(options, 1):
+        if index % 5000 == 0:
+            print(f"Context grouping: {index:,}/{len(options):,} cues; {len(rules):,} rules, "
+                  f"{len(unresolved):,} context abstentions", flush=True)
         term = case["name"]
         if term in grouped:
             continue
-        docs = case["examples"]
+        docs = list(case["examples"])
+        anchor_groups = groups(docs)
+        active_group_count = len(groups(doc for doc in docs if doc["active"]))
         possibilities = set()
         cluster_ids = case["clusters"]
         # Sparse matches in the actual excerpts supply substring candidates.
@@ -793,24 +816,24 @@ def automatic_rules(run, cases, reserved, unresolved=None, sampling_summary=None
         related_topics = set(cluster_ids)
         related_topics.update(neighbor for cluster in cluster_ids for neighbor in topic_neighbors[cluster])
         for cluster in related_topics:
-            if cluster in topics:
-                possibilities.update(map(normalized, topics[cluster]["terms"]))
+            possibilities.update(topic_terms.get(cluster, ()))
         community = {edge["term"]: edge for edge in links.get(term, ())}
         possibilities.update(community)
+        co_use = witnessed_cues(term) if len(possibilities) > 2 * len(case["examples"]) else None
         names = [term]
         aliases = []
         nearby_uses = []
         branches = [[term]]
         conditioned = []
         for other in sorted(possibilities):
-            if other in grouped or other not in by_name:
+            if other == term or other in grouped or other not in by_name:
                 continue
             neighbor = by_name[other]
-            shared = context_proof(case, neighbor)
+            can_share = co_use is None or other in co_use or term in witnessed_cues(other)
+            shared = context_proof(case, neighbor) if can_share else []
             nested = term in other or other in term
-            topic_overlap = bool(related_topics.intersection(neighbor["clusters"]))
+            topic_overlap = not nested and not related_topics.isdisjoint(neighbor["clusters"])
             edge = community.get(other, {})
-            association = {name: edge[name] for name in ("term", "skipgram", "observed", "expected") if name in edge}
             if len(shared) < 2:
                 if not nested and topic_overlap and edge.get("skipgram", 0) >= .65:
                     uses = [[doc for doc in item["examples"] if doc["active"] and doc.get("use_evidence")]
@@ -825,10 +848,9 @@ def automatic_rules(run, cases, reserved, unresolved=None, sampling_summary=None
                                             "examples": [link_examples(side) for side in uses]})
                 continue
             corpus_link = edge.get("observed", 0) >= max(2, edge.get("expected", 0) * 2)
-            neighbor_groups = groups(neighbor["examples"])
-            anchor_groups = groups(docs)
-            smaller = max(1, min(len(anchor_groups), len(neighbor_groups)))
-            larger = max(1, max(len(anchor_groups), len(neighbor_groups)))
+            neighbor_sources = original_source_count(other)
+            smaller = max(1, min(len(anchor_groups), neighbor_sources))
+            larger = max(1, max(len(anchor_groups), neighbor_sources))
             if nested:
                 if len(shared) / larger < .65:
                     continue
@@ -839,16 +861,16 @@ def automatic_rules(run, cases, reserved, unresolved=None, sampling_summary=None
                 aliases.append({"text": other, "role": "related_context",
                                 "source_groups": len(shared), "examples": link_examples(shared)})
                 continue
+            association = {name: edge[name] for name in ("term", "skipgram", "observed", "expected") if name in edge}
             separate = [doc for doc in neighbor["examples"] if not attested(term, doc) and doc["active"]]
             if not nested and len(groups(separate)) < 2:
-                active_groups = groups([doc for doc in case["examples"] if doc["active"]])
                 neighborhood = [doc for doc in shared if doc["candidate"] == term and any(
                     term in line and other in line and abs(line.index(term) - line.index(other)) <= context_chars
                     for line in normalized_context(doc["text"]).splitlines()
                 )]
                 positive_pairs = groups([doc for doc in neighborhood if doc["active"]])
                 negative_pairs = groups([doc for doc in neighborhood if not doc["active"]])
-                if len(positive_pairs) >= max(2, len(active_groups) * .75) and len(negative_pairs) <= 1:
+                if len(positive_pairs) >= max(2, active_group_count * .75) and len(negative_pairs) <= 1:
                     conditioned.append((len(positive_pairs), other))
                 aliases.append({"text": other, "role": "conditional_context",
                                 "source_groups": len(shared), "examples": link_examples(shared),
@@ -863,7 +885,9 @@ def automatic_rules(run, cases, reserved, unresolved=None, sampling_summary=None
                             "community_association": association or None})
             if role == "variant" or narrower_use:
                 branches.append([other])
-                docs = [*docs, *(neighbor["examples"] if narrower_use else separate)]
+                added = neighbor["examples"] if narrower_use else separate
+                docs.extend(added)
+                anchor_groups.update(groups(added))
 
         if conditioned and len(branches) == 1:
             specific = [(n, clue) for n, clue in conditioned if clue not in broad_background]
@@ -888,7 +912,7 @@ def automatic_rules(run, cases, reserved, unresolved=None, sampling_summary=None
         representatives = list(verified.values())[:8]
         witnesses = [{"bvid": doc["bvid"], "date": str(doc["date"]), "channel": doc["channel"],
                       "quote": next((line for line in doc["text"].splitlines()
-                                     if any(name in normalized(line) for name in names)), doc["text"][:300])}
+                                     if any(name in normalized_context(line) for name in names)), doc["text"][:300])}
                      for doc in representatives]
         fractions, matches = classification_fractions(branches, scopes, estimated_matches, classification_target)
         sampling_summary["estimated_archive_match_bvs"] += round(sum(matches.values()))
@@ -918,7 +942,7 @@ def freeze(run):
     decisions = read_json(path) if path.exists() else []
     input_signature = hashlib.sha256(json.dumps(
         [retrieval_revision(run), use_training_revision(run), CONTEXT_REVIEW_REVISION, RULE_SCREEN_REVISION,
-         REPLAY_REVISION, decisions], sort_keys=True
+         FROZEN_RULES_REVISION, decisions], sort_keys=True
     ).encode()).hexdigest()
     target = run.work / "frozen_rules.json"
     if target.exists():
@@ -1000,6 +1024,298 @@ def freeze(run):
     write_json(target, result, compact=True)
     print(f"Context groups: {len(rules):,} replay rules / {len(reviewed['cases']):,} supported cues", flush=True)
     return result
+
+
+TRIAGE_REVISION = "bound-documentary-use-v1"
+PERSONAL_USE = re.compile(
+    r"(?:我|我们|本人)(?:亲自|特地|专门|第一次|终于|今天|昨天|这次|已经)?"
+    r"(?:去了|去过|买了|做了|跳了|唱了|试了|体验了|参加了|复刻了)|(?:参赛记录|体验日记|打卡实录|制作实录)"
+)
+
+
+def json_array_records(path, field, metadata=None, *, include_tail=True):
+    """Read one compact JSON array incrementally, retaining surrounding metadata on request."""
+    marker = re.compile(rf'"{re.escape(field)}"\s*:\s*\[')
+    chunk_size = 1 << 20
+    decoder = json.JSONDecoder()
+    with path.open(encoding="utf-8") as stream:
+        buffer = stream.read(chunk_size)
+        while (match := marker.search(buffer)) is None:
+            part = stream.read(chunk_size)
+            if not part:
+                raise ValueError(f"{path.name} has no {field} array")
+            if metadata is not None:
+                raise ValueError(f"{path.name} has an unexpected {field} header")
+            buffer = buffer[-128:] + part
+        if metadata is not None:
+            metadata.update(json.loads(buffer[:match.start()].rstrip().rstrip(",") + "}"))
+        position = match.end()
+        while True:
+            if position >= len(buffer):
+                buffer = stream.read(chunk_size)
+                position = 0
+                if not buffer:
+                    raise ValueError(f"Incomplete {field} array in {path.name}")
+            token = buffer[position]
+            if token == "]":
+                if metadata is not None and include_tail:
+                    tail = (buffer[position+1:] + stream.read((32 << 20) + 1)).lstrip()
+                    if len(tail) > 32 << 20:
+                        raise ValueError(f"Metadata after {field} exceeds 32 MiB in {path.name}")
+                    metadata.update(json.loads("{" + tail.lstrip(",")))
+                return
+            if token in " ,\r\n\t":
+                position += 1
+                continue
+            while True:
+                try:
+                    record, position = decoder.raw_decode(buffer, position)
+                    break
+                except json.JSONDecodeError:
+                    part = stream.read(chunk_size)
+                    if not part:
+                        raise
+                    buffer = buffer[position:] + part
+                    position = 0
+                    if len(buffer) > 32 << 20:
+                        raise ValueError(f"One {field} record exceeds 32 MiB in {path.name}")
+            yield record
+
+
+@lru_cache(maxsize=32768)
+def documentary_pattern(term):
+    return re.compile(literal_pattern(term))
+
+
+def documentary_receipt(doc, branch, channels, branch_index, origin):
+    """Find a cue-bound original passage with observable use or new production."""
+    from processing.trend_association import (
+        ATTENTION_ONLY, CHANGE_TARGET, CLIP, COPY_RELATIONS, EXPRESSION, GENERIC_RESPONSE, MENTION,
+        OWN_PRODUCTION, PRODUCTION_CREDIT, ROLE_SLOT, SOURCE_CREDIT, evidence_basis,
+    )
+
+    channel = doc["channel"]
+    if channel not in channels or doc.get("source_relation") in COPY_RELATIONS:
+        return None
+    primary = branch[0]
+    if origin != "supplement" and doc.get("candidate") != primary:
+        return None
+    row = doc
+    if origin == "supplement":
+        if channel != "video" and not (doc.get("title") or doc.get("source_group")):
+            return None
+        row = {**doc, "candidate": primary}
+        if channel == "video":
+            video_context(row)
+        source = this_candidate_source(row)
+        if doc.get("source_group"):
+            source["source_group"] = doc["source_group"]
+        row.update(source)
+        row["use_evidence"] = evidence_basis(row)
+        row["release_witness"] = False
+    if row.get("source_relation") in COPY_RELATIONS or not row.get("source_group"):
+        return None
+    title = row.get("title") or ""
+    notes = row.get("description") or ""
+    body = title if channel == "video" else MENTION.sub("", row["text"])
+    if CLIP.search(normalized(title)) or ATTENTION_ONLY.search(normalized(body)) or GENERIC_RESPONSE.fullmatch(normalized(body)):
+        return None
+    clean_notes = normalized(notes)
+    production = (channel == "video" and SOURCE_CREDIT.search(clean_notes)
+                  and (OWN_PRODUCTION.search(clean_notes) or PRODUCTION_CREDIT.search(clean_notes)))
+    cited = [line for line in notes.splitlines() if SOURCE_CREDIT.search(normalized(line))] if production else []
+    for original in [*body.splitlines(), *cited]:
+        line = re.sub(REPLAY_URL, " ", normalized(original))
+        match = documentary_pattern(primary).search(line)
+        if not match:
+            continue
+        start, stop = max(0, match.start() - 100), match.end() + 100
+        left, right = line[start:match.start()], line[match.end():stop]
+        nearby = line[start:stop]
+        if not all(documentary_pattern(term).search(nearby) for term in branch[1:]):
+            continue
+        if production:
+            reason = "锚词见于标题或出处说明，并有独立创作署名"
+        elif PERSONAL_USE.search(nearby):
+            reason = "锚词语境中有第一人称实际参与或制作记录"
+        elif CHANGE_TARGET.search(left + " " + right):
+            reason = "锚词附近写明迁移或改写对象"
+        elif row.get("use_evidence") and (EXPRESSION.search(left + " " + right) or ROLE_SLOT.search(left)):
+            reason = "锚词附近有可辨认的具体角色或使用场景"
+        else:
+            continue
+        return {"bvid": row["bvid"], "date": str(row["date"]), "channel": channel,
+                "source_group": row["source_group"], "branch": branch_index, "candidate": primary,
+                "quote": original, "documentary_basis": reason, "evidence_origin": origin,
+                "score_backed": bool(row.get("release_witness", False))}
+    return None
+
+
+def distinct_documentary_pair(by_branch, related=()):
+    for evidence in by_branch.values():
+        records = list(evidence.values())
+        if len(records) >= 2:
+            return records[:2]
+    pooled = {}
+    for branch, evidence in by_branch.items():
+        if branch in related:
+            for key, item in evidence.items():
+                if key not in pooled and all(doc["bvid"] != item["bvid"] for doc in pooled.values()):
+                    pooled[key] = item
+                    if len(pooled) == 2:
+                        return list(pooled.values())
+    return []
+
+
+def register_documentary_route(by_branch, receipt):
+    if receipt is None:
+        return
+    target = by_branch[receipt["branch"]]
+    group = receipt["source_group"]
+    if group in target:
+        if receipt["score_backed"] and not target[group]["score_backed"]:
+            target[group] = receipt
+    elif len(target) < 2 and all(item["bvid"] != receipt["bvid"] for item in target.values()):
+        target[group] = receipt
+
+
+def triage(run):
+    """In-place evidence admission for a completed frozen candidate ledger."""
+    from processing.trend_association import use_training_revision
+
+    target = run.work / "frozen_rules.json"
+    review = run.work / "review_inputs.json"
+    meta, review_meta = {}, {}
+    entries, plans, related_branches = [], defaultdict(list), {}
+    proofs = defaultdict(lambda: defaultdict(dict))
+    score_sources = defaultdict(set)
+    legal_alias_roles = {"variant", "specific_use"}
+
+    def observe(index, receipt):
+        register_documentary_route(proofs[index], receipt)
+        if receipt is not None and receipt["score_backed"]:
+            score_sources[index].add(receipt["source_group"])
+
+    for index, rule in enumerate(json_array_records(target, "rules", meta)):
+        scopes = rule.get("branch_channels") or [rule.get("channels") or CHANNELS for _ in rule["branches"]]
+        branches = [(tuple(terms), frozenset(scope)) for terms, scope in zip(rule["branches"], scopes, strict=True)]
+        entries.append((rule["key"], rule["name"], rule["status"], tuple(rule.get("cluster_ids", ())), branches))
+        directly_related = {rule["name"], *(item["text"] for item in rule.get("aliases", ())
+                           if item["role"] in legal_alias_roles and item.get("source_groups", 0) >= 2)}
+        related_branches[index] = {branch for branch, (terms, _) in enumerate(branches)
+                                   if terms[0] in directly_related}
+        for branch, (terms, scope) in enumerate(branches):
+            plans[term_key(terms[0])].append((index, branch, terms, scope))
+            for doc in rule.get("discovery_examples", ()):
+                observe(index, documentary_receipt(doc, terms, scope, branch, "frozen_discovery"))
+    if meta["signature"] != run.signature or meta["training_revision"] != use_training_revision(run):
+        raise ValueError("The frozen rules do not correspond to the current corpus and adoption model")
+    triage_signature = hashlib.blake2s(json.dumps([
+        TRIAGE_REVISION, meta["input_signature"], meta["training_revision"],
+    ]).encode(), digest_size=16).hexdigest()
+    previous = meta.get("documentary_triage")
+    if previous:
+        if previous["signature"] == triage_signature:
+            print(f"Evidence triage already applied: {previous}", flush=True)
+            return previous
+        raise ValueError("Evidence triage already used a different revision; regenerate the frozen draft first")
+    for case in json_array_records(review, "cases", review_meta, include_tail=False):
+        for index, branch, terms, scope in plans.get(case["key"], ()):
+            for doc in case["examples"]:
+                observe(index, documentary_receipt(doc, terms, scope, branch, "reviewed_discovery"))
+    if (review_meta.get("signature") != meta["signature"]
+        or review_meta.get("training_revision") != meta["training_revision"]):
+        raise ValueError("The review ledger and frozen rules use different inputs")
+    del plans
+    manual_or_control = {index for index, entry in enumerate(entries) if entry[2] != "candidate"}
+    initial = {index for index in proofs if distinct_documentary_pair(proofs[index], related_branches[index])}
+    supplement = {
+        index for index, entry in enumerate(entries) if entry[3] and index not in initial
+        and index not in manual_or_control and len({
+            group for items in proofs[index].values() for group in items
+        }) == 1
+    }
+    needed_topics = {cluster for index in supplement for cluster in entries[index][3]}
+    semantic = run.work / "semantic_candidates.json"
+    topic_examples = {}
+    if needed_topics and semantic.is_file():
+        for topic in json_array_records(semantic, "topics"):
+            if topic["id"] in needed_topics:
+                topic_examples[topic["id"]] = topic["examples"]
+    del needed_topics
+
+    def extra_docs(rule, clusters):
+        for cluster in clusters:
+            yield from topic_examples.get(cluster, ())
+        for relation in rule.get("aliases", ()):
+            if (relation.get("source_groups", 0) >= 2
+                or (relation.get("community_association") or {}).get("observed", 0) >= 2):
+                yield from relation["examples"]
+
+    unresolved = meta.pop("unresolved_context", [])
+    summary = {"signature": triage_signature, "revision": TRIAGE_REVISION, "rules_reviewed": len(entries),
+               "initial_documentary_rules": len(initial), "supplement_candidates": len(supplement),
+               "supplemented_rules": 0, "kept_rules": 0, "rules_with_two_score_backed_sources": 0,
+               "documentary_abstentions": 0, "expected_classifier_budget_ceiling": 0,
+               "sampled_rule_carriers": 0, "manual_or_control_rules": len(manual_or_control)}
+    target_per_carrier = run.cfg["discovery"]["evidence"].get(
+        "classification_match_target", 100 * run.cfg["propagation"]["min_adoption_families"]
+    )
+    partial = target.with_suffix(".triage.tmp")
+    append = json.JSONEncoder(ensure_ascii=False, default=str, separators=(",", ":")).encode
+    first = True
+    with partial.open("w", encoding="utf-8") as output:
+        output.write('{"rules":[')
+        for index, rule in enumerate(json_array_records(target, "rules")):
+            key, name, status, clusters, branches = entries[index]
+            if index in supplement:
+                seen = set()
+                for row in extra_docs(rule, clusters):
+                    identity = row["bvid"], row["channel"], str(row["date"]), row["text"]
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    for branch, (terms, scope) in enumerate(branches):
+                        observe(index, documentary_receipt(row, terms, scope, branch, "supplement"))
+                    if len(seen) >= 20 or distinct_documentary_pair(proofs[index], related_branches[index]):
+                        break
+            accepted = distinct_documentary_pair(proofs[index], related_branches[index])
+            score_count = len(score_sources.get(index, ()))
+            documentary_count = len({group for items in proofs[index].values() for group in items})
+            if not accepted and index not in manual_or_control:
+                summary["documentary_abstentions"] += 1
+                unresolved.append({"key": key, "name": name, "status": "insufficient_evidence",
+                                   "reason": "too_few_cue_bound_documentary_discovery_sources",
+                                   "documentary_source_groups": documentary_count,
+                                   "score_backed_source_groups": score_count})
+                continue
+            if index in supplement and accepted:
+                summary["supplemented_rules"] += 1
+            summary["kept_rules"] += 1
+            summary["rules_with_two_score_backed_sources"] += score_count >= 2
+            summary["expected_classifier_budget_ceiling"] += (
+                target_per_carrier * len({channel for _, scope in branches for channel in scope})
+            )
+            summary["sampled_rule_carriers"] += len(rule.get("classification_fraction", {}))
+            rule["candidate_keys"] = list(dict.fromkeys(rule["candidate_keys"]))
+            rule["aliases"] = [item for item in rule.get("aliases", ())
+                               if term_key(item["text"]) != key]
+            if accepted:
+                rule["documentary_witnesses"] = accepted
+                rule["documentary_source_groups"] = documentary_count
+                rule["score_backed_source_groups"] = score_count
+            if not first:
+                output.write(",")
+            output.write(append(rule))
+            first = False
+        meta["unresolved_context"] = unresolved
+        meta["documentary_triage"] = summary
+        if "classification_sampling" in meta:
+            meta["classification_sampling"]["before_documentary_triage"] = True
+        output.write("]," + append(meta)[1:])
+    partial.replace(target)
+    print(f"Evidence triage: {summary}", flush=True)
+    return summary
 
 
 class Rules:
@@ -1242,14 +1558,13 @@ def replay(run, month, matcher, model):
                 source = source_cache[bv]
                 row.update(this_candidate_source(row, source) if channel != "video" else source)
                 direct_attention = rule["status"] not in {"adoption", "candidate"}
-                if channel == "video" and not direct_attention:
+                basis = evidence_basis(row) if not direct_attention else ""
+                if basis and channel == "video":
                     title = normalized(row.get("title") or "")
-                    use = title + "\n" + normalized(row.get("description") or "")
                     direct_attention = any(normalized(term) in title for term in rule.get("original_attention_title", ()))
-                    direct_attention |= row["candidate"] not in use and not evidence_basis(row)
-                if direct_attention:
-                    predictions[i] = {"label": "watching", "active": False, "score": 0.0,
-                                      "release_witness": False, "use_evidence": ""}
+                if direct_attention or not basis:
+                    predictions[i] = {"label": "watching" if direct_attention else "insufficient",
+                                      "active": False, "score": 0.0, "release_witness": False, "use_evidence": ""}
                 else:
                     pending.append(row)
                     positions.append(i)
@@ -1277,7 +1592,8 @@ def replay(run, month, matcher, model):
                 previous = bucket.get(identity)
                 if previous is None or rank < previous[0]:
                     bucket[identity] = rank, row
-                if len(bucket) > size:
+                keep = size if row["active"] else min(size, 2)
+                if len(bucket) > keep:
                     del bucket[max(bucket, key=lambda group: bucket[group][0])]
             if family_rows:
                 families.write_table(pl.DataFrame(family_rows, schema=family_schema).unique().to_arrow())
@@ -1313,27 +1629,77 @@ def replay_revision(frozen, classifier):
     return hashlib.sha256(json.dumps([REPLAY_REVISION, frozen, classifier], sort_keys=True).encode()).hexdigest()
 
 
+def start_replay_worker(model, records, community):
+    from processing.trend_semantic import load_community
+
+    global REPLAY_WORKER
+    run = Run("full")
+    if community:
+        model.features.community = load_community(run)
+    REPLAY_WORKER = run, Rules(records, run.cfg["discovery"]["evidence"]["context_chars"]), model
+
+
+def replay_worker(month):
+    run, matcher, model = REPLAY_WORKER
+    replay(run, month, matcher, model)
+    return month
+
+
+def replay_months(run, months, matcher, model):
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from copy import copy
+    import multiprocessing
+    import os
+    from processing.trend_evidence import replay_worker, start_replay_worker
+
+    if run.preset == "full" and len(months) > 1:
+        # Each worker writes just its own monthly replay files.
+        # The resident working set remains bounded by document batches.
+        worker = copy(model)
+        worker.features = copy(model.features)
+        worker.features.dense = None
+        worker.features.dense_cache = {}
+        community = worker.features.community is not None
+        worker.features.community = None
+        os.environ["POLARS_MAX_THREADS"] = "3"
+        os.environ["OPENBLAS_NUM_THREADS"] = "1"
+        os.environ["OMP_NUM_THREADS"] = "1"
+        with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"),
+                                 initializer=start_replay_worker,
+                                 initargs=(worker, matcher.records, community)) as pool:
+            for future in as_completed([pool.submit(replay_worker, month) for month in months]):
+                yield future.result()
+        return
+    for month in months:
+        replay(run, month, matcher, model)
+        yield month
+
+
 def validate(run):
     frozen = freeze(run)
     print(f"Frozen {len(frozen['rules']):,} contextual rules", flush=True)
     model = context_model(run)
-    matcher = Rules(frozen["rules"], run.cfg["discovery"]["evidence"]["context_chars"])
     stamp = replay_revision(frozen, model.audit)
+    fields = {"key", "branches", "status", "witnesses", "channels", "branch_channels", "broad_anchors",
+              "classification_fraction", "cross_field", "original_attention_title"}
+    records = [{key: value for key, value in rule.items() if key in fields} for rule in frozen["rules"]]
+    del frozen
+    read_semantic.cache_clear()
+    matcher = Rules(records, run.cfg["discovery"]["evidence"]["context_chars"])
     marker = run.work / "matched" / "signature.json"
     done = read_json(marker) if marker.exists() else {}
     done = done.get("months", []) if done.get("signature") == stamp else []
-    for month in run.months:
-        if month not in done:
-            replay(run, month, matcher, model)
-            done.append(month)
-            write_json(marker, {"signature": stamp, "months": done, "classifier": model.audit})
+    pending = [month for month in run.months if month not in done]
+    for month in replay_months(run, pending, matcher, model):
+        done.append(month)
+        write_json(marker, {"signature": stamp, "months": done, "classifier": model.audit})
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("retrieve", "review-inputs", "draft", "validate"))
+    parser.add_argument("stage", choices=("retrieve", "review-inputs", "draft", "triage", "validate"))
     parser.add_argument("--preset", choices=("pilot", "full"), default="full")
     args = parser.parse_args()
-    {"retrieve": retrieve, "review-inputs": review_inputs, "draft": freeze, "validate": validate}[args.stage](
+    {"retrieve": retrieve, "review-inputs": review_inputs, "draft": freeze, "triage": triage, "validate": validate}[args.stage](
         Run(args.preset)
     )
