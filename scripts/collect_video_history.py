@@ -580,22 +580,23 @@ def nonempty(name, field):
     return (value > 0).fill_null(False)
 
 
-def valid_metadata(frame):
+def valid_metadata(frame, *, include_category=False):
+    fields = VIDEO_FIELDS if include_category else ("title", "description", "tags", "topic")
     return frame.filter(
         pl.col("bvid").str.contains(r"^BV[A-Za-z0-9]{10}$")
         & pl.col("publish_date").is_between(START, END)
-        & pl.any_horizontal(nonempty(field, field) for field in ("title", "description", "tags", "topic"))
+        & pl.any_horizontal(nonempty(field, field) for field in fields)
     )
 
 
-def plan_changes(store, files, *, month=None, identities=None):
+def plan_changes(store, files, *, month=None, identities=None, enrich_only=False):
     staged = pl.scan_parquet(files)
     if month is not None:
         first = date.fromisoformat(f"{month}-01")
         last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
         staged = staged.filter(pl.col("publish_date").is_between(first, last))
     raw = staged.collect(engine="streaming")
-    valid = valid_metadata(raw)
+    valid = valid_metadata(raw, include_category=enrich_only)
     if identities is None:
         date_conflicts = valid.group_by("bvid").agg(pl.col("publish_date").n_unique().alias("dates")).filter(pl.col("dates") > 1)
     else:
@@ -622,7 +623,11 @@ def plan_changes(store, files, *, month=None, identities=None):
     conflicts = joined.filter(pl.col("known_date").is_not_null() & (pl.col("known_date") != pl.col("publish_date")))
     joined = joined.filter(pl.col("known_date").is_null() | (pl.col("known_date") == pl.col("publish_date")))
     before = joined.filter(pl.col("known_date").is_not_null())
-    new = joined.filter(pl.col("known_date").is_null()).drop("known_date").with_columns(pl.lit(True).alias("new_video"))
+    new = (
+        joined.filter(pl.col("known_date").is_null() & pl.lit(not enrich_only))
+        .drop("known_date")
+        .with_columns(pl.lit(True).alias("new_video"))
+    )
     sections = [new]
     for (month,), candidates in before.with_columns(pl.col("publish_date").dt.strftime("%Y-%m").alias("month")).partition_by(
         "month", as_dict=True, include_key=False
@@ -682,7 +687,7 @@ def save_site_checkpoints(state, work, source, staged):
     scratch.replace(checkpoint)
 
 
-def apply_source(store, work, source, *, files=None, month=None, identities=None, lock=None):
+def apply_source(store, work, source, *, files=None, month=None, identities=None, lock=None, enrich_only=False):
     state = store.data_root / ".state" / "video_history"
     state.mkdir(parents=True, exist_ok=True)
     final_summary = state / f"{source}.json"
@@ -699,7 +704,9 @@ def apply_source(store, work, source, *, files=None, month=None, identities=None
             changes = pl.read_parquet(plan)
             summary = json.loads(report.read_text(encoding="utf-8"))
         else:
-            changes, summary = plan_changes(store, files, month=month, identities=identities)
+            changes, summary = plan_changes(
+                store, files, month=month, identities=identities, enrich_only=enrich_only,
+            )
             changes.write_parquet(plan, compression=store.storage["compression"])
             summary["staged_files"] = len(files)
             write_json(report, summary)

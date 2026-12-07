@@ -14,7 +14,7 @@ from filelock import FileLock
 from huggingface_hub import HfApi, get_token
 
 from collect_video_history import (
-    CHINA_TIME, END, START, apply_source, timestamp, valid_metadata, write_json,
+    CHINA_TIME, END, START, apply_source, categories, timestamp, valid_metadata, write_json,
 )
 from collect_videos import download_hf_file, text_or_none
 from database import ParquetStore
@@ -29,13 +29,22 @@ def fetch(source, path, cache, token):
     return output
 
 
-def stage_shard(store, raw, target, artifact, dictionary):
+def category_name(zones):
+    name = text_or_none("tname")
+    if zones:
+        name = pl.coalesce(
+            name, pl.col("tid").replace_strict(zones, default=None, return_dtype=pl.String),
+        )
+    return name.alias("category")
+
+
+def stage_shard(store, raw, target, artifact, dictionary, zones):
     # tag_list is ordered. Use the row index because the export can repeat a BV.
     rows = (
         pl.scan_parquet(raw)
         .select(
             "bvid", text_or_none("title"), text_or_none("desc").alias("description"),
-            text_or_none("tname").alias("category"), pl.lit(None, pl.String).alias("topic"),
+            category_name(zones), pl.lit(None, pl.String).alias("topic"),
             pl.col("pubdate").dt.convert_time_zone(str(CHINA_TIME)).dt.date().alias("publish_date"),
             "tag_list", pl.col("updated_at").dt.to_string("%+").alias("observed_at"),
         )
@@ -73,7 +82,7 @@ def stage_shard(store, raw, target, artifact, dictionary):
     return rows.height
 
 
-def collect_shards(store, work, source, workers, local_only):
+def collect_shards(store, work, source, workers, local_only, zones):
     cache = work / "zeroroku-download"
     staging = work / "zeroroku"
     cache.mkdir(parents=True, exist_ok=True)
@@ -111,7 +120,7 @@ def collect_shards(store, work, source, workers, local_only):
             started = time.monotonic()
             local = fetch(source, path, cache, token)
             target = staging / local.name
-            rows = stage_shard(store, local, target, path, dictionary)
+            rows = stage_shard(store, local, target, path, dictionary, zones)
             local.unlink()
             print(f"{target.stem}: {rows:,} dated rows staged in {time.monotonic() - started:.0f}s", flush=True)
 
@@ -209,6 +218,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--zones", type=Path, metavar="ZONE_CATALOG", help="用分区对照表还原缺失的分区名")
     parser.add_argument("--local-only", action="store_true", help="只转换已下载的完整分片")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
@@ -220,8 +230,10 @@ def main():
         print(settled.read_text(encoding="utf-8"), flush=True)
         return
     config = yaml.safe_load((store.root / "configs/config.yaml").read_text(encoding="utf-8"))
-    expected, files = collect_shards(store, args.work, config["sources"]["zeroroku_video_history"],
-                                     args.workers, args.local_only)
+    zones = categories(args.zones) if args.zones else {}
+    expected, files = collect_shards(
+        store, args.work, config["sources"]["zeroroku_video_history"], args.workers, args.local_only, zones,
+    )
     print(f"Zeroroku stage: {len(files):,}/{len(expected):,} video shards", flush=True)
     if args.apply:
         if files != expected:
