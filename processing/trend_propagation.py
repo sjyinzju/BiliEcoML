@@ -407,6 +407,20 @@ def replay_counts(run, branches=None, source_families=None):
         allowed = pl.DataFrame(branches, schema={"key": pl.String, "branch": pl.Int64}, orient="row").lazy()
         families = families.join(allowed, on=["key", "branch"], how="semi")
         events = events.join(allowed, on=["key", "branch"], how="semi")
+    raw = pl.scan_parquet(paths)
+    if branches is not None:
+        keys = ["key", *DEPTH_STRATUM]
+        separate = pl.scan_parquet([path.with_suffix(".branches.parquet") for path in paths])
+        multi_keys = separate.select("key").unique()
+        eligible = separate.with_columns(pl.col("branch").cast(pl.Int64)).join(allowed, on=["key", "branch"], how="semi")
+        raw = pl.concat([
+            raw.join(allowed.select("key").unique(), on="key", how="semi").join(multi_keys, on="key", how="anti"),
+            eligible.select(*keys, "bvid").unique().group_by(keys).agg(pl.len().cast(pl.UInt64).alias("c")),
+        ])
+    return replay_count_frames(raw, families, events)
+
+
+def replay_count_frames(raw, families, events):
     discovery_groups = families.filter(~pl.col("holdout")).select("key", "source_group").unique()
     events = pl.concat([
         events.filter(~pl.col("holdout")),
@@ -424,15 +438,6 @@ def replay_counts(run, branches=None, source_families=None):
     first_cell = first.group_by(keys).agg(pl.len().cast(pl.UInt64).alias("independent_c"))
     daily = events.sort("bvid").unique(subset=["key", "date", "channel", "source_group"], keep="first")
     activity = daily.group_by(keys).agg(pl.len().cast(pl.UInt64).alias("active_c"))
-    raw = pl.scan_parquet(paths)
-    if branches is not None:
-        separate = pl.scan_parquet([path.with_suffix(".branches.parquet") for path in paths])
-        multi_keys = separate.select("key").unique()
-        eligible = separate.with_columns(pl.col("branch").cast(pl.Int64)).join(allowed, on=["key", "branch"], how="semi")
-        raw = pl.concat([
-            raw.join(allowed.select("key").unique(), on="key", how="semi").join(multi_keys, on="key", how="anti"),
-            eligible.select(*keys, "bvid").unique().group_by(keys).agg(pl.len().cast(pl.UInt64).alias("c")),
-        ])
     data = (raw.join(first_cell, on=keys, how="left").join(activity, on=keys, how="left")
             .with_columns(pl.col("independent_c", "active_c").fill_null(0)))
     return data, events, first
@@ -532,24 +537,84 @@ ROUTINE_PLATFORM_CUE = re.compile(
 FIRST_PERSON_USE = re.compile(r"(?:我|我们|本人)(?:这次|亲手|亲自|自己)?.{0,8}(?:试喝|试吃|买了|做了|尝了|玩了|体验了|去了)")
 
 
+TITLE_WRITING_REPLY = re.compile(
+    r"^(?:好的[,，!！。 ]*)?(?:已根据您的要求|根据(?:您|你)提供的(?:原始)?标题|(?:作为|身为)(?:一名)?专业标题优化师)"
+)
+TITLE_WRITING_RULES = re.compile(
+    r"(三段式|(?:数字|字母)结尾|保留(?:核心)?(?:主旨|关键词)|规避数字|不出现数字|重构句式|适配搜索|严格遵循)"
+)
+PRODUCTION_TAXONOMY = re.compile(
+    r"场景代入|痛点共鸣|经典副本|热点形式套用|内录|商业化|团本机制|经典形式套用|测新"
+    r"|(?:通用|横版|竖版|c竖)(?=[_\W]|$)|(?:^|[_-])\d+(?:套用|导|常规|[a-z]类玩法)"
+)
+PRODUCTION_SEPARATOR = re.compile(r"[_—-]")
+PROMOTION_ACTION = re.compile(
+    r"下单|买[一1](?:套|件)?送[一1]|加购|蹲链接|(?:赶紧|趁.{0,8})囤|囤货|到手价|点击领取|"
+    r"进(?:店|直播间)|限时(?:特惠|优惠)"
+)
+PROMOTION_PRICE = re.compile(r"\d+(?:\.\d+)?\s*(?:元|块钱|[盒包件支瓶片抽])|优惠券|满减|买[一1](?:套|件)?送[一1]|到手价")
+REVIEW_HEADING = re.compile(r"开箱评测|开箱实测|手机推荐|深度评测|(?:母婴家庭)?值得(?:入手|买)吗")
+PRODUCT_DETAILS = re.compile(r"\d+gb|\d+g双卡|(?:双卡|嵌入|净味|一级能效|以旧换新|变温|系统样样顶)|[a-z]{2,}[-]?\d{3,}")
+EPISODE_PROMOTION = re.compile(r"全\d+集|vol[.\s]*\d+|(?:纯?短剧|漫剧)[_-]|(?:重生后|未婚夫逃婚那天)[,，]")
+DOSAGE_SCRIPT = re.compile(r"(?:来|吃)一粒(?:就|也).{0,30}(?:不用|不要).{0,20}(?:吃|多)")
+CREATOR_LINK = re.compile(r"(?:主页|直播间)\s*[:：]?\s*https?://(?:space\.|live\.)bilibili\.com/(\d+)")
+PROGRAM_HEADING = re.compile(r"(?:第[零一二三四五六七八九十百\d]+[届期]|\d{4}(?:拜年纪?|高考应援))")
+CREDIT_HEADING = re.compile(r"^[【\[「]([^】\]」]+)[】\]」]\s*")
+PERFORMER = re.compile(r"(?m)^\s*(?:翻唱|演唱|唱见)\s*:\s*@?([^/\n\r：:（(]{2,36})")
+PERFORMER_SUFFIX = re.compile(r"(?:直播)?(?:翻唱|演唱|歌切|cover)|(?:cover|翻唱|演唱)by")
+CREDIT_FORM = re.compile(r"作品类型.{0,24}(?:歌名|歌曲名)\s*[:：]")
+
+
 def grounded_witness(row):
     from processing.trend_association import (
-        CHANGE_TARGET, OWN_PRODUCTION, PRODUCTION_CREDIT, ROLE_SLOT, candidate_pattern, normal,
+        CHANGE_TARGET, MENTION, OWN_PRODUCTION, PRODUCTION_CREDIT, ROLE_SLOT, SOURCE_CREDIT, WORK_TITLE,
+        candidate_pattern, normal,
     )
 
     cue = normalized_title(row["candidate"])
     if ADMINISTRATION_CUE.fullmatch(cue) or ROUTINE_PLATFORM_CUE.fullmatch(cue):
         return False
+    title = normal(row.get("title"))
+    body = title if row["channel"] == "video" else MENTION.sub("", normal(row["text"]))
+    if (TITLE_WRITING_REPLY.search(title) and len(set(TITLE_WRITING_RULES.findall(title))) >= 2
+            or len(PRODUCTION_SEPARATOR.findall(title)) >= 4 and len(set(PRODUCTION_TAXONOMY.findall(title))) >= 2
+            or "优秀广告片分享" in title and "场景演绎" in title):
+        return False
+    headline = normalized_title(title)
+    if ("本来只是随手点开" in headline and "结果一口气看完" in headline
+            or PROMOTION_ACTION.search(title) and PROMOTION_PRICE.search(title)
+            or DOSAGE_SCRIPT.search(title) or EPISODE_PROMOTION.search(title)):
+        return False
+    pattern = candidate_pattern(row["candidate"])
+    match = pattern.search(body) if pattern else None
+    notes = normal(row.get("description"))
+    if row["channel"] == "video":
+        if (CREDIT_FORM.search(title) or REVIEW_HEADING.search(title) and PRODUCT_DETAILS.search(title)
+                and not FIRST_PERSON_USE.search(title + " " + notes)):
+            return False
+        for credit in PERFORMER.findall(notes):
+            performer = normalized_title(credit)
+            suffix = cue.replace(performer, "", 1)
+            if performer and performer in cue and (not suffix or PERFORMER_SUFFIX.fullmatch(suffix)):
+                return False
+        heading = CREDIT_HEADING.match(title)
+        if heading and normalized_title(heading[1]) == cue and WORK_TITLE.search(title[heading.end():]):
+            if not pattern.search(title[heading.end():]) and not any(
+                pattern.search(credit) for credit in SOURCE_CREDIT.findall(notes)
+            ):
+                return False
+        if match and PROGRAM_HEADING.match(cue):
+            if not CHANGE_TARGET.search(title[match.end():] + " " + notes):
+                return False
+    if not match:
+        return bool(row["channel"] == "video" and pattern and PRODUCTION_CREDIT.search(notes)
+                    and any(pattern.search(credit) for credit in SOURCE_CREDIT.findall(notes)))
     if row["channel"] != "video" or row.get("use_evidence") != "原文把表达用于具体角色或新场景":
         return True
-    title = normal(row.get("title"))
-    pattern = candidate_pattern(row["candidate"])
-    match = pattern.search(title) if pattern else None
-    if not match or not ROLE_SLOT.search(title[:match.start()]):
+    if not ROLE_SLOT.search(title[:match.start()]):
         return True
-    # A colon also introduces product features, video subtitles and chapter
-    # headings. A bare heading alone is not an observed role or new use.
-    for text in (title, *normal(row.get("description")).splitlines()):
+    # A colon also introduces product features and chapter headings.
+    for text in (title, *notes.splitlines()):
         use = pattern.search(text)
         if use:
             before = text[max(0, use.start() - 48):use.start()]
@@ -557,28 +622,57 @@ def grounded_witness(row):
             if (FIRST_PERSON_USE.search(before) or CHANGE_TARGET.search(before + " " + after)
                     or OWN_PRODUCTION.search(before + " " + after)):
                 return True
-    notes = normal(row.get("description"))
     return bool(pattern.search(notes) and PRODUCTION_CREDIT.search(notes))
 
 
 def automatic_reuse(rows, minimum):
-    qualified = independent_witnesses([
-        row for row in rows if row.get("release_witness") and row.get("use_evidence")
-        and row.get("source_relation") not in ("mechanical", "original") and grounded_witness(row)
-    ])
-    # New work contexts must be observable in addition to a repeated
-    # expression. A uniform slogan across near-identical titles is attention.
-    scenes = []
+    from processing.trend_association import COMPACT, EXPRESSION, MENTION, ROLE_SLOT, WORK_TITLE, candidate_pattern, normal
+
+    qualified = [
+        row for row in rows if row.get("use_evidence")
+        and row.get("source_relation") not in ("mechanical", "original")
+        and (row.get("release_witness") or (
+            row["channel"] == "video"
+            and row["use_evidence"] == "注明原作并提供新创作署名或制作过程"
+            and normalized_title(row["candidate"]) in {
+                normalized_title(work) for work in WORK_TITLE.findall(normal(row.get("title")))
+            }
+        ))
+        and grounded_witness(row)
+    ]
+    copied_quotes = defaultdict(set)
     for row in qualified:
-        words = normalized_title(row.get("title") or "").replace(normalized_title(row["candidate"]), "")
-        if len(words) < 3:
-            words = normalized_title(row.get("description") or "")[:180]
-        tokens = title_shingles(words)
-        if tokens and not any(len(tokens & other) >= .85 * len(tokens | other) for other in scenes):
-            scenes.append(tokens)
-    if len(scenes) < minimum or len(qualified) < minimum:
-        return []
-    return qualified
+        if row["channel"] != "video":
+            quote = COMPACT.sub("", MENTION.sub("", normal(row["text"])))
+            if len(quote) >= 10:
+                copied_quotes[row["branch"], quote].add(row["source_group"])
+    # Each branch needs observable new work contexts. Repeated words remain
+    # eligible when the works supplying those words are different.
+    witnesses = []
+    scenes = defaultdict(dict)
+    authors = defaultdict(set)
+    for row in qualified:
+        if row["channel"] != "video" and row["use_evidence"] == "原文把表达用于具体角色或新场景":
+            body = MENTION.sub("", normal(row["text"]))
+            pattern = candidate_pattern(row["candidate"])
+            match = pattern.search(body)
+            if (not ROLE_SLOT.search(body[:match.start()]) and not EXPRESSION.search(pattern.sub(" ", body))
+                    and len(copied_quotes[row["branch"], COMPACT.sub("", body)]) < minimum):
+                continue
+        context = normalized_title(row.get("title") or "").replace(normalized_title(row["candidate"]), "")
+        if len(context) < 3:
+            context = normalized_title(row.get("description") or "")[:180]
+        tokens = title_shingles(re.sub(r"\d+", "", context))
+        branch = scenes[row["branch"]]
+        family = row["source_group"]
+        creator = CREATOR_LINK.search(normal(row.get("description"))) if row["channel"] == "video" else None
+        if (family not in branch and tokens and (creator is None or creator[1] not in authors[row["branch"]])
+                and not any(len(tokens & other) >= .85 * len(tokens | other) for other in branch.values())):
+            branch[family] = tokens
+            if creator:
+                authors[row["branch"]].add(creator[1])
+            witnesses.append(row)
+    return [row for row in witnesses if len(scenes[row["branch"]]) >= minimum]
 
 
 def witness_refs(rows):
@@ -685,8 +779,10 @@ def corroborate_windows(run, rule, time, rows, active_branches, events, families
         rule = {**rule, **{field: semantic[field] for field in ("name", "category", "definition", "origin")
                            if semantic.get(field)}}
     if not rule.get("definition"):
-        representative = next(iter(branches))
-        phrase = rule["branches"][representative][0]
+        if 0 not in branches:
+            # A narrow name cannot borrow its evidence from a broader alias.
+            return None
+        phrase = rule["branches"][0][0]
         participation = sum(row["label"] == "participation" for row in eligible) > len(eligible) / 2
         behavior = "参与" if participation else "跨场景引用"
         rule = {**rule, "name": rule.get("name") or phrase,
@@ -784,6 +880,118 @@ def refit_verified_branches(run, confirmed, source_families, decisions):
     return refitted
 
 
+def merge_repeated_quotes(confirmed, audit):
+    """Consolidate separately named pieces of the same corroborated quotation."""
+    from processing.trend_association import COMPACT, MENTION, normal
+
+    def quote_usage(record):
+        return {(row["source_group"], COMPACT.sub("", MENTION.sub("", normal(row["text"]))))
+                for row in record["adoption_examples"] if row["channel"] != "video"}
+
+    uses = {record["rule"]["key"]: quote_usage(record) for record in confirmed}
+    selected, inverted = {}, defaultdict(set)
+    ranked = sorted(confirmed, key=lambda record: (
+        len(uses[record["rule"]["key"]]), len(record["rule"]["name"])
+    ), reverse=True)
+    for record in ranked:
+        rule = record["rule"]
+        key, quotes = rule["key"], uses[rule["key"]]
+        overlap = Counter(other for hit in quotes for other in inverted[hit])
+        representative = max(overlap, key=lambda other: (overlap[other], other), default=None)
+        if representative and (overlap[representative] < 2 or overlap[representative] * 5 < len(quotes) * 4):
+            representative = None
+        if representative is None:
+            selected[key] = record
+            for hit in quotes:
+                inverted[hit].add(key)
+            continue
+        audit[key].update(status="merged", target=representative, reason="same_quotation_in_independent_scenes")
+        retained = selected[representative]
+        retained["relation_proposals"].append({"text": rule["name"], "role": "same_quotation",
+                                               "examples": witness_refs(record["adoption_examples"])})
+    return list(selected.values())
+
+
+def retain_reviewed(run, confirmed, audit):
+    """Carry forward the existing human-verified catalog for the same observation period."""
+    evidence = ROOT / run.runtime["permanent_evidence"]
+    if not evidence.exists():
+        return []
+    previous = read_json(evidence)
+    if previous["months"] != run.months:
+        return []
+    names = {normalized(row["rule"]["name"]) for row in confirmed}
+    keywords = {normalized(term) for row in confirmed for term in formal_keywords(row)}
+    retained = []
+    for row in previous["confirmed"]:
+        rule = row["rule"]
+        prior = row["heldout_description"]
+        if not (prior.get("validated") and rule.get("witnesses") and prior.get("witnesses")):
+            continue
+        if normalized(rule["name"]) in names or keywords.intersection(map(normalized, formal_keywords(row))):
+            continue
+        retained.append({**row, "carried_forward_reviewed": True})
+        audit.setdefault(rule["key"], {"key": rule["key"], "name": rule["name"], "sources": rule.get("sources", [])})
+        audit[rule["key"]].update(status="confirmed", reason="retained_previously_reviewed_same_period")
+    return retained
+
+
+def refine_release_expressions(run, confirmed, decisions, roots):
+    """Recheck a completed phrase against the original texts on the existing BV sample."""
+    from processing.trend_evidence import (
+        complete_discovery_branches, context_model, iter_narrow_recheck, replay_verdict,
+    )
+
+    focused, adjusted = {}, {}
+    for record in confirmed:
+        key = record["rule"]["key"]
+        requested = decisions.get(key, {}).get("narrow_to")
+        if requested:
+            adjusted[key] = None
+            proposal = next((item for item in complete_discovery_branches(record)
+                             if item["branch_index"] == 0 and item["terms"][0] == normalized(requested)), None)
+            if proposal is not None:
+                focused[key] = (record, proposal["terms"])
+    if not focused:
+        return adjusted, {}
+    model = context_model(run)
+    originals = defaultdict(list)
+    for _, rows in iter_narrow_recheck(run, {(key, 0): terms for key, (_, terms) in focused.items()}):
+        for row, prediction in zip(rows, model.predict(rows), strict=True):
+            row["source_group"] = roots.get(row["source_group"], row["source_group"])
+            row.update(replay_verdict(row, {"status": "candidate"}, prediction))
+            row["active"] = row["active"] and grounded_witness(row)
+            originals[row["key"]].append(row)
+    days = np.arange(np.datetime64(run.bounds[0]), np.datetime64(run.bounds[1]) + np.timedelta64(1, "D"))
+    denoms = grid(run).partition_by("channel", "region", as_dict=True)
+    sampled_counts = {}
+    for key, (prior, terms) in focused.items():
+        rows = originals[key]
+        if not rows or not any(row["active"] for row in rows):
+            continue
+        dims = ["key", *DEPTH_STRATUM]
+        fields = [*dims, "bvid", "source_group", "branch"]
+        frame = (pl.DataFrame([{field: row[field] for field in [*fields, "active"]} for row in rows])
+                 .select(*fields, "active"))
+        events = frame.filter(pl.col("active")).select(fields).unique().lazy()
+        frame = frame.select(fields).unique()
+        raw = frame.select(*dims, "bvid").unique().group_by(dims).agg(pl.len().cast(pl.UInt64).alias("c")).lazy()
+        counts, active, first = pl.collect_all(replay_count_frames(raw, frame.lazy(), events), engine="streaming")
+        time = estimate_windows(run, key, counts, denoms, days, int(days[0].astype(int)))
+        if not time["active_windows"]:
+            continue
+        rule = {**prior["rule"], "name": decisions[key]["narrow_to"], "branches": [terms],
+                "definition": "", "witnesses": []}
+        for row in rows:
+            row["date"] = row["date"].isoformat()
+        record = corroborate_windows(run, rule, time, rows, active.drop("key"), first.drop("key"), frame.drop("key"), {})
+        if record is not None:
+            record["attention_uses_classification_sample"] = True
+            adjusted[key] = record
+            sampled_counts[key] = counts.with_columns(pl.col("date").cast(pl.String)).to_dicts()
+    return adjusted, sampled_counts
+
+
 def adjudicate(run):
     from processing.trend_evidence import (
         freeze, matched_examples, replay_revision, review_inputs, semantic_candidates, term_key,
@@ -839,6 +1047,9 @@ def adjudicate(run):
             continue
         rows = proof[key]
         semantic = decisions.get(key, {})
+        if semantic.get("exclude"):
+            audit.update(status="excluded", reason=semantic["exclude"])
+            continue
         record = corroborate_windows(run, rule, time, rows, active_branches[(key,)], events[(key,)],
                                      by_family[(key,)], semantic)
         if record is None:
@@ -874,6 +1085,15 @@ def adjudicate(run):
             alias = term_key(normalized(variant["text"]))
             if alias in audit_by_key and alias != key and alias not in kept_keys:
                 audit_by_key[alias].update(status="merged", target=key, reason="same_use_attested_in_both_cohorts")
+    refined, sample_counts = refine_release_expressions(run, confirmed, decisions, roots)
+    confirmed = [refined.get(record["rule"]["key"], record) for record in confirmed]
+    confirmed = [record for record in confirmed if record is not None]
+    for key, record in refined.items():
+        if record is None:
+            audit_by_key[key].update(status="insufficient_evidence", reason="complete_expression_did_not_replicate")
+    confirmed = merge_repeated_quotes(confirmed, audit_by_key)
+    carried = retain_reviewed(run, confirmed, audit_by_key) if run.preset == "full" else []
+    confirmed.extend(carried)
     confirmed.sort(key=lambda record: (record["time"]["start_date"], record["rule"]["name"]))
     semantic = semantic_candidates(run)
     cited_topics = {topic for record in confirmed for topic in record["rule"].get("cluster_ids", [])}
@@ -885,9 +1105,11 @@ def adjudicate(run):
     replicated = sum(bool(candidate["active_windows"]) for candidate in spread["candidates"].values())
     book = {"months": run.months, "signature": run.signature, "replay_signature": spread["replay_signature"],
             "confirmed": confirmed, "candidate_disposition": list(audit_by_key.values()),
+            "release_reviews": decisions, "sampled_refit_counts": sample_counts,
             "classifier": manifest["classifier"], "semantic_models": learned, "semantic_topics": retained_topics,
             "validation_summary": {"groups_replayed": validated, "groups_with_replicated_windows": replicated,
-                                   "manual_release_judgments": len(decisions)},
+                                   "manual_release_judgments": len(decisions),
+                                   "previously_reviewed_carried_forward": len(carried)},
             "break_diagnostics": spread["break_diagnostics"],
             "coverage": read_json(run.work / "coverage.json"),
             "relations": [{"key": record["rule"]["key"], "aliases": record["relation_proposals"]}
@@ -913,13 +1135,14 @@ def formal_keywords(record):
 def publish(run):
     if run.preset != "full":
         raise ValueError("The pilot cannot replace the official table")
-    study = read_json(run.work / "decisions.json")
+    decisions_path = run.work / "decisions.json"
+    study = read_json(decisions_path)
     expected = (run.bounds[1].year - run.bounds[0].year) * 12 + run.bounds[1].month - run.bounds[0].month + 1
     if len(study["months"]) != expected or study["months"] != run.months or study["signature"] != run.signature:
         raise ValueError("Complete current-period decisions are required")
     audit = run.work / "reference_results.json"
-    if not audit.exists():
-        raise ValueError("Run the independent group audit before publication")
+    if not audit.exists() or audit.stat().st_mtime_ns < decisions_path.stat().st_mtime_ns:
+        raise ValueError("Run the independent group audit after the current adjudication")
     reference = read_json(audit)
     if reference.get("signature") != run.signature or reference.get("replay_signature") != study["replay_signature"]:
         raise ValueError("The independent audit does not correspond to the current rule replay")
@@ -927,7 +1150,7 @@ def publish(run):
     study["generation_method"] = "contextual_adoption_with_source_family_holdout"
     study["published_at"] = datetime.now(ZoneInfo(run.study["timezone"])).isoformat(timespec="seconds")
     study["storage"] = {"propagation_denominators": "rows_with_null_trend_id",
-                        "c": "raw_matching_observable_bvid_days",
+                        "c": "matching_observable_bvid_days_sampled_only_when_attention_sampled_is_true",
                         "active_c": "daily_active_source_family_count_in_classified_sample",
                         "independent_c": "first_independent_adoption_by_source_family_in_classified_sample",
                         "classification": "fixed_independent_bvid_probability_per_rule_and_channel",
@@ -957,8 +1180,9 @@ def publish(run):
                 trend_id = f"TR{last_id:06d}"
         claimed.add(trend_id)
         record["trend_id"] = trend_id
-        record["rule_first_available_at"] = study["published_at"]
-        mapping[rule["key"]] = trend_id
+        record.setdefault("rule_first_available_at", study["published_at"])
+        if not record.get("carried_forward_reviewed"):
+            mapping[rule["key"]] = trend_id
         rows.append({"trend_id": trend_id, "trend_name": rule["name"], "keywords": keywords,
                      "category": rule["category"], "start_date": date.fromisoformat(time["start_date"]),
                      "end_date": date.fromisoformat(time["end_date"]) if time["end_date"] else None})
@@ -967,12 +1191,30 @@ def publish(run):
         (pl.col("keywords").list.len() == 0) | (pl.col("start_date") > pl.col("end_date")).fill_null(False)
     ).height:
         raise ValueError("Invalid published name, date, or keyword list")
+    sampled = study.pop("sampled_refit_counts", {})
     approved_branches = [(record["rule"]["key"], branch["branch_index"])
-                         for record in study["confirmed"] for branch in record["branches"]]
+                         for record in study["confirmed"]
+                         if record["rule"]["key"] in mapping and record["rule"]["key"] not in sampled
+                         for branch in record["branches"]]
     counts, _, _ = replay_counts(run, approved_branches)
+    counts = counts.with_columns(pl.lit(False).alias("attention_sampled"))
+    selected_sampled = [row for key, rows in sampled.items() if key in mapping for row in rows]
+    if selected_sampled:
+        aligned = pl.DataFrame(selected_sampled).with_columns(
+            pl.col("date").str.to_date(), pl.lit(True).alias("attention_sampled")
+        ).lazy()
+        schema = counts.collect_schema()
+        counts = pl.concat([counts, aligned.select(pl.col(name).cast(dtype) for name, dtype in schema.items())])
     active = (counts.filter(pl.col("key").is_in(list(mapping)))
-              .with_columns(pl.col("key").replace_strict(mapping, return_dtype=pl.String).alias("trend_id"))
-              .join(exposures(run), on=DEPTH_STRATUM, how="left", validate="m:1")
+              .with_columns(pl.col("key").replace_strict(mapping, return_dtype=pl.String).alias("trend_id")))
+    carried_ids = [record["trend_id"] for record in study["confirmed"] if record.get("carried_forward_reviewed")]
+    if carried_ids:
+        prior_counts = pl.scan_parquet(ROOT / run.runtime["permanent_propagation"])
+        if "attention_sampled" not in prior_counts.collect_schema():
+            prior_counts = prior_counts.with_columns(pl.lit(False).alias("attention_sampled"))
+        prior_counts = prior_counts.filter(pl.col("trend_id").is_in(carried_ids)).select(active.collect_schema().names())
+        active = pl.concat([active, prior_counts], how="vertical_relaxed")
+    active = (active.join(exposures(run), on=DEPTH_STRATUM, how="left", validate="m:1")
               .with_columns(regime_column(run)).collect(engine="streaming"))
     if active.filter(pl.col("n").is_null() | (pl.col("independent_c") > pl.col("c")) | (pl.col("c") > pl.col("n"))).height:
         raise ValueError("Adoption or attention exceeds its observed BV population")

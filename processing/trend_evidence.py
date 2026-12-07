@@ -1625,6 +1625,113 @@ def matched_examples(run, month):
             yield json.loads(line)
 
 
+def complete_discovery_branches(record, *, minimum=2, radius=32):
+    """Propose literal completions using only the retained discovery quotations."""
+    from itertools import combinations
+    from os.path import commonprefix
+
+    rule = record["rule"]
+    docs = [*rule.get("discovery_examples", ()),
+            *record.get("heldout_description", {}).get("discovery_witnesses", ())]
+    known_groups = {doc["bvid"]: doc["source_group"] for doc in docs if doc.get("source_group")}
+    punctuation = " \t\r\n，,。！？!?；;：:、…-—《》「」『』【】[]()（）“”\""
+    proposals = []
+    for approved in record["branches"]:
+        index, terms = approved["branch_index"], approved["terms"]
+        cue = terms[0]
+        contexts = {}
+        for doc in docs:
+            if doc.get("source_relation") in {"mechanical", "original"}:
+                continue
+            body = doc.get("title") if doc.get("channel") == "video" else doc.get("text")
+            value = re.sub(REPLAY_URL, " ", normalized(body or doc.get("quote") or ""))
+            source = known_groups.get(doc["bvid"], doc["bvid"])
+            for line in value.splitlines():
+                for match in re.finditer(re.escape(cue), line):
+                    contexts[(source, doc["bvid"], line, match.start(), match.end())] = None
+        phrases = set()
+        for left, right in combinations(contexts, 2):
+            if left[0] == right[0]:
+                continue
+            prefix = commonprefix([item[2][max(0, item[3]-radius):item[3]][::-1] for item in (left, right)])[::-1]
+            suffix = commonprefix([item[2][item[4]:item[4]+radius] for item in (left, right)])
+            phrase = (prefix + cue + suffix).strip(punctuation)
+            if cue in phrase and phrase != cue and phrase.count("[") == phrase.count("]"):
+                phrases.add(phrase)
+        for phrase in phrases:
+            witnessed = {}
+            left_chars, right_chars = set(), set()
+            closed = set()
+            for group, bvid, line, start, end in contexts:
+                offset = line.rfind(phrase, max(0, start-radius), min(len(line), end+radius))
+                if offset < 0 or offset > start or end > offset + len(phrase):
+                    continue
+                before, after = line[offset-1:offset] if offset else "", line[offset+len(phrase):offset+len(phrase)+1]
+                left_chars.add(before)
+                right_chars.add(after)
+                if (not before or not before.isalnum()) and (not after or not after.isalnum()):
+                    closed.add(group)
+                witnessed.setdefault(group, bvid)
+            if len(witnessed) >= minimum and (len(closed) >= minimum or len(left_chars) > 1 and len(right_chars) > 1):
+                proposals.append({"key": rule["key"], "branch_index": index, "terms": [phrase, *terms[1:]],
+                                  "discovery_families": len(witnessed), "bounded_families": len(closed),
+                                  "discovery_bvids": list(witnessed.values())})
+    return sorted(proposals, key=lambda item: (
+        item["branch_index"], -item["bounded_families"], -item["discovery_families"],
+        -len(item["terms"][0]), item["terms"][0],
+    ))
+
+
+def iter_narrow_recheck(run, replacements, *, months=None):
+    """Yield exact original matches for narrower branches on their existing sampled BV frame.
+
+    replacements maps (rule key, old branch index) to the stricter branch terms.
+    The caller can classify the yielded original documents and refit sampled
+    propagation. No matched partitions or rolling estimates are rewritten here.
+    """
+    checks = {(key, branch): f"{key}/{branch}" for key, branch in replacements}
+    matcher = Rules([{"key": checks[pair], "branches": [terms]} for pair, terms in replacements.items()],
+                    run.cfg["discovery"]["evidence"]["context_chars"])
+    wanted = pl.DataFrame(list(replacements), schema={"key": pl.String, "branch": pl.Int64}, orient="row")
+    row_keys = ["bvid", "date", "channel"]
+    for month in run.months if months is None else months:
+        sampled = (
+            pl.scan_parquet(run.work / "matched" / f"{month}.families.parquet")
+            .filter(pl.col("key").is_in(wanted["key"].unique().implode()))
+            .join(wanted.lazy(), on=["key", "branch"], how="semi").unique().collect(engine="streaming")
+        )
+        if sampled.is_empty():
+            continue
+        matched = []
+        for channel in CHANNELS:
+            candidates = sampled.filter(pl.col("channel") == channel)
+            if candidates.is_empty():
+                continue
+            eligible = pl.col("bvid").is_in(candidates["bvid"].unique().implode())
+            if channel == "video":
+                original = run.videos(month, context=True).filter(eligible).select(
+                    *row_keys, "text", "title", "description", "tags", "topic"
+                )
+                hosts = {}
+            else:
+                original = usable(run.interactions(month).filter(
+                    eligible & (pl.col("date") >= pl.col("published")) & pl.col("channel").eq(channel)
+                )).select(*row_keys, "text")
+                hosts = host_context(run, candidates["bvid"].unique())
+            joined = original.join(candidates.lazy(), on=row_keys, how="inner").collect(engine="streaming")
+            for row in joined.iter_rows(named=True):
+                pair = row["key"], row["branch"]
+                found, _ = matcher.check(normalized(row["text"]), channel)
+                if checks[pair] not in found:
+                    continue
+                row.update(hosts.get(row["bvid"], {}))
+                row["candidate"] = replacements[pair][0]
+                row["reference"] = False
+                row["cohort"] = "holdout" if row["holdout"] else "discovery"
+                matched.append(row)
+        yield month, matched
+
+
 def replay_revision(frozen, classifier):
     return hashlib.sha256(json.dumps([REPLAY_REVISION, frozen, classifier], sort_keys=True).encode()).hexdigest()
 
