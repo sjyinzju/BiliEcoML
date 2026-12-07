@@ -185,9 +185,50 @@ def clean(store):
     return summary
 
 
+def compact_videos(store, years):
+    from shutil import disk_usage
+
+    import polars as pl
+    import pyarrow.parquet as pq
+    from filelock import FileLock
+
+    results = []
+    with FileLock(store.data_root / ".state" / "videos.lock"):
+        for path in store._partition_paths("videos"):
+            if int(path.stem[:4]) not in years:
+                continue
+            original = pq.read_metadata(path)
+            if not original.num_rows:
+                continue
+            old_size = path.stat().st_size
+            if disk_usage(path.parent).free < old_size:
+                raise RuntimeError(f"{path.stem} 的逐月压缩需要至少 {old_size:,} 字节可用空间")
+            frame = pl.scan_parquet(path)
+            scratch = path.with_suffix(".parquet.tmp")
+            try:
+                frame.sink_parquet(
+                    scratch, compression=store.storage["compression"], compression_level=9,
+                    row_group_size=original.row_group(0).num_rows, maintain_order=True, engine="streaming",
+                )
+                if (pq.read_metadata(scratch).num_rows != original.num_rows or
+                        pl.scan_parquet(scratch).collect_schema() != frame.collect_schema()):
+                    raise ValueError(f"{path.stem} 重写后的行数或字段发生变化")
+                if scratch.stat().st_size < old_size:
+                    scratch.replace(path)
+            finally:
+                scratch.unlink(missing_ok=True)
+            result = {"month": path.stem, "rows": original.num_rows,
+                      "old_bytes": old_size, "new_bytes": path.stat().st_size}
+            results.append(result)
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+    return {"video_compaction": results}
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--compact-video-years", type=int, nargs="+", metavar="YEAR",
+                        help="只无损重压指定年份的视频月分区")
     args = parser.parse_args()
-    result = clean(ParquetStore())
+    store = ParquetStore()
+    result = compact_videos(store, set(args.compact_video_years)) if args.compact_video_years else clean(store)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
