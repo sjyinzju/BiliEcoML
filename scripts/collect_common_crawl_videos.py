@@ -21,7 +21,7 @@ import yaml
 from collect_archive_video_pages import INITIAL_STATE
 from collect_everyday import aid_to_bvid, bvid_to_aid
 from collect_interactions import video_fields
-from collect_video_history import CHINA_TIME, START, END, stage_rows, timestamp
+from collect_video_history import CHINA_TIME, START, END, nonempty, stage_rows, timestamp
 from database import ParquetStore
 
 
@@ -145,16 +145,33 @@ def metadata(record, origin, bvid):
     return row
 
 
-def fetch_archive(store, work, aid_floor, limit, priority):
+def fetch_archive(store, work, aid_floor, limit, priority, start_year, collections):
     target = work / "common_crawl"
     target.mkdir(parents=True, exist_ok=True)
     records = {}
-    for catalog in sorted(work.glob("CC-MAIN-*.json"), reverse=True):
+    for collection in sorted(collections, reverse=True):
+        catalog = work / f"{collection}.json"
+        if not catalog.is_file():
+            continue
         for rec in json.loads(catalog.read_text(encoding="utf-8")):
             if bvid := video_id(rec["url"]):
                 records.setdefault(bvid, rec)
     pending = [(bvid, rec) for bvid, rec in records.items()
                if (bvid_to_aid(bvid) or 0) >= aid_floor and not (target / f"{bvid}.parquet").is_file()]
+    start = START.replace(year=start_year)
+    if pending:
+        candidates = pl.LazyFrame({"bvid": [bvid for bvid, _ in pending]})
+        fields = ("title", "description", "tags", "category")
+        skipped = set(
+            store.scan("videos").select("bvid", "publish_date", *fields)
+            .join(candidates, on="bvid", how="semi")
+            .filter(
+                ~pl.col("publish_date").is_between(start, END)
+                | pl.all_horizontal(nonempty(field, field) for field in fields)
+            )
+            .select("bvid").collect(engine="streaming")["bvid"]
+        )
+        pending = [(bvid, rec) for bvid, rec in pending if bvid not in skipped]
     months = defaultdict(list)
     for pair in sorted(pending):
         months[pair[1]["timestamp"][:6]].append(pair)
@@ -170,6 +187,8 @@ def fetch_archive(store, work, aid_floor, limit, priority):
             try:
                 data, _ = ranged(client, f"{BASE}/{rec['filename']}", int(rec["offset"]), int(rec["length"]))
                 row = metadata(data, rec, bvid)
+                if row and row["publish_date"] < start:
+                    row = None
             except httpx.HTTPStatusError as error:
                 if error.response.status_code == 429:
                     paused.set()
@@ -196,14 +215,17 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--index-only", action="store_true")
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--start-year", type=int, default=START.year, choices=range(START.year, END.year + 1))
+    parser.add_argument("--collections", nargs="+", metavar="CC-MAIN-YYYY-WW")
     parser.add_argument("--prioritize", type=Path, help="优先读取其中 BV 的 Parquet 文件")
     args = parser.parse_args()
     store = ParquetStore()
     config = yaml.safe_load((store.root / "configs/config.yaml").read_text(encoding="utf-8"))
     source = config["sources"]["common_crawl_video_history"]
+    collections = args.collections or source["collections"]
     args.work.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        tasks = {pool.submit(lookup, crawl, args.work): crawl for crawl in source["collections"]}
+        tasks = {pool.submit(lookup, crawl, args.work): crawl for crawl in collections}
         for task, crawl in tasks.items():
             try:
                 task.result()
@@ -211,7 +233,7 @@ def main():
                 print(crawl, type(error).__name__, str(error)[:150], flush=True)
     if not args.index_only:
         priority = set(pl.read_parquet(args.prioritize, columns=["bvid"])["bvid"]) if args.prioritize else set()
-        fetch_archive(store, args.work, source["aid_priority_floor"], args.limit, priority)
+        fetch_archive(store, args.work, source["aid_priority_floor"], args.limit, priority, args.start_year, collections)
 
 
 if __name__ == "__main__":
