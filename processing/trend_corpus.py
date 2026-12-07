@@ -68,10 +68,19 @@ class Run:
         self.bounds = [self.store.start, self.store.end]
         lexical = self.cfg["discovery"]["lexical"]
         semantic = self.cfg["discovery"]["semantic"]
+        tables = {self.cfg["inputs"][kind]["table"] for kind in ("videos", "interactions")}
+        partitions = {}
+        for table in sorted(tables):
+            partitions[table] = []
+            for path in self.store._partition_paths(table):
+                info = path.stat()
+                partitions[table].append((path.name, info.st_size, info.st_mtime_ns))
+        self.input_signature = hashlib.sha256(json.dumps(partitions, sort_keys=True).encode()).hexdigest()
         sampling_fields = ("sample_seed", "sample_per_week_stratum")
         corpus_settings = {
             "format": 2,
             "bounds": [day.isoformat() for day in self.bounds],
+            "partition_signature": self.input_signature,
             "inputs": {key: self.cfg["inputs"][key] for key in ("videos", "interactions")},
             "unknown_region": self.cfg["observation"]["unknown_region"],
             "split": {key: value for key, value in self.cfg["split"].items() if key != "method"},
@@ -126,7 +135,10 @@ class Run:
 
     def lookup(self):
         path = self.base / "interaction_video_lookup.parquet"
-        if not path.exists() or "title" not in pl.scan_parquet(path).collect_schema():
+        marker = path.with_suffix(".json")
+        if (not path.is_file() or not marker.is_file() or
+                read_json(marker).get("input_signature") != self.input_signature or
+                "title" not in pl.scan_parquet(path).collect_schema()):
             spec = self.cfg["inputs"]
             interaction_bv = self.store.scan(spec["interactions"]["table"]).select("bvid").unique()
             video_index = self.store.scan(spec["videos"]["table"]).select(
@@ -139,6 +151,7 @@ class Run:
                 partial, compression="zstd", maintain_order=False, engine="streaming",
             )
             partial.replace(path)
+            write_json(marker, {"input_signature": self.input_signature})
         return pl.scan_parquet(path)
 
     def interactions(self, month):
@@ -588,14 +601,21 @@ def exposures(run):
     return pl.scan_parquet([run.corpus / f"{month}.exposure.parquet" for month in run.months])
 
 
-def prepare(run):
+def prepare(run, months=None):
     run.lookup()
-    stat = [prepare_month(run, month) for month in run.months]
-    write_json(run.work / "coverage.json", stat)
+    selected = run.months if months is None else months
+    stat = [prepare_month(run, month) for month in selected]
+    if months is None:
+        write_json(run.work / "coverage.json", stat)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--preset", choices=("pilot", "full"), default="full")
+    parser.add_argument("--months", nargs="+", metavar="YYYY-MM", help="仅处理指定月分区")
     args = parser.parse_args()
-    prepare(Run(args.preset))
+    run = Run(args.preset)
+    months = sorted(set(args.months)) if args.months else None
+    if months is not None and not set(months).issubset(run.months):
+        parser.error("指定月份必须为当前配置下已有的月分区")
+    prepare(run, months=months)
