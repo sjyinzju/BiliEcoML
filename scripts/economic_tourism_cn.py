@@ -1,8 +1,10 @@
 """Published China mainland regional tourism and mobility archives."""
 
+from calendar import monthrange
 from datetime import date, datetime
 from io import BytesIO
 import re
+from urllib.parse import urljoin
 from zipfile import ZipFile
 
 import fsspec
@@ -408,3 +410,280 @@ def hainan_monthly(store, client):
             written += count
             print(f"{source} {year}：{len(keys)}/{len(items)} 个月，写入 {count} 条", flush=True)
     print(f"{source} 合计 {written} 条", flush=True)
+
+
+BAIDU_YANGTZE = "https://data.mendeley.com/public-files/datasets/5zp632d7wm/files/80036c80-9c33-48f4-b084-d5363647d004/file_downloaded"
+YANGTZE_CITIES = {
+    "Jiangsu Province": {
+        "Nanjing": ("320100", "南京"), "Wuxi": ("320200", "无锡"), "Xuzhou": ("320300", "徐州"),
+        "Changzhou": ("320400", "常州"), "Suzhou": ("320500", "苏州"), "Nantong": ("320600", "南通"),
+        "Lianyungang": ("320700", "连云港"), "Huai'an": ("320800", "淮安"), "Yancheng": ("320900", "盐城"),
+        "Yangzhou": ("321000", "扬州"), "Taizhou(JS)": ("321200", "泰州"),
+    },
+    "Zhejiang Province": {
+        "Hangzhou": ("330100", "杭州"), "Ningbo": ("330200", "宁波"), "Wenzhou": ("330300", "温州"),
+        "Jiaxin": ("330400", "嘉兴"), "Huzhou": ("330500", "湖州"), "Shaoxing": ("330600", "绍兴"),
+        "Jinhua": ("330700", "金华"), "Quzhou": ("330800", "衢州"), "Zhoushan": ("330900", "舟山"),
+        "Taizhou(ZJ)": ("331000", "台州"), "Lishui": ("331100", "丽水"),
+    },
+    "Shanghai": {"Shanghai": ("310000", "上海")},
+}
+
+
+def baidu_yangtze(store, client):
+    from scripts.economic_tourism import economic_region
+
+    source = "baiduqianxi_mendeley_yangtze"
+    year = 2023
+    if not store.start.year <= year <= store.end.year or (store.years and year not in store.years):
+        return
+    if store.is_done("tourism", source, "mendeley-v1"):
+        return
+    with store.connect() as con:
+        existing = set(con.sql("""
+            SELECT DISTINCT entity_id, date FROM tourism
+            WHERE migration_in IS NOT NULL AND year(date) = 2023
+        """).fetchall())
+    response = client.get(BAIDU_YANGTZE)
+    response.raise_for_status()
+    with ZipFile(BytesIO(response.content)) as archive:
+        asset, = [item for item in archive.namelist() if item.lower().endswith(".xlsx")]
+        book = load_workbook(BytesIO(archive.read(asset)), read_only=True, data_only=True)
+        try:
+            values = iter(book["migration index"].values)
+            if tuple(str(cell).strip().lower() for cell in next(values)) != (
+                "province/municipality", "city", "type", "date", "index",
+            ):
+                raise ValueError("迁徙档案字段无法核对")
+            pending, conflicts = {}, set()
+            for province, city, indicator, day, value in values:
+                region = YANGTZE_CITIES.get(province, {}).get(city)
+                if not region or indicator != "Move in" or not isinstance(value, (float, int)) or value <= 0:
+                    continue
+                stamp = str(day)
+                observed = date.fromisoformat(f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}")
+                row = economic_region("city", *region)
+                key = row["entity_id"], observed
+                if observed.year != year or key in existing:
+                    continue
+                if key in pending and pending[key]["migration_in"] != value:
+                    conflicts.add(key)
+                pending[key] = {**row, "date": observed, "migration_in": value}
+        finally:
+            book.close()
+    count = store.write("tourism", source, "daily", (row for key, row in pending.items() if key not in conflicts))
+    store.mark_done("tourism", source, ["mendeley-v1"])
+    print(f"{source} 写入 {count:,} 条，排除 {len(conflicts)} 个存在不同数值的城市日", flush=True)
+
+
+BEIJING_TOURISM = "https://whlyj.beijing.gov.cn/zwgk/zxgs/tjxx/"
+BEIJING_DISTRICTS = {
+    "北京市": "110000", "东城区": "110101", "西城区": "110102", "朝阳区": "110105",
+    "丰台区": "110106", "石景山区": "110107", "海淀区": "110108", "门头沟区": "110109",
+    "房山区": "110111", "通州区": "110112", "顺义区": "110113", "昌平区": "110114",
+    "大兴区": "110115", "怀柔区": "110116", "平谷区": "110117", "密云区": "110118", "延庆区": "110119",
+}
+
+
+def city_stat_pages(store, client, section):
+    """Use the publisher's archive year and the period printed in each table."""
+    from scripts.economic_services import links
+
+    backlog = {}
+    for year in range(store.start.year, store.end.year + 1):
+        if store.years and year not in store.years:
+            continue
+        url = urljoin(BEIJING_TOURISM, f"history/{year}/{section}/")
+        try:
+            response = client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+            if response.status_code in {403, 404}:
+                continue
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            print(f"北京统计目录 {year}/{section}：{exc}", flush=True)
+            continue
+        for _, address in links(response):
+            if re.search(r"/t20\d{6}_\d+\.html$", address) and f"/{section}/" in address:
+                backlog[address] = year
+    return backlog
+
+
+def table_cells(table):
+    return [[re.sub(r"\s+", "", td.get_text("", strip=True)) for td in tr.find_all(["td", "th"], recursive=False)]
+            for tr in table.select("tr") if tr.find_parent("table") is table]
+
+
+def beijing_tourism(store, client, districts):
+    from bs4 import BeautifulSoup
+
+    source = "beijing_tourism_districts" if districts else "beijing_scenic_activity"
+    reports = city_stat_pages(store, client, "fqly" if districts else "lyqhd")
+    if districts and store.start.year <= 2025 <= store.end.year:
+        reports[urljoin(BEIJING_TOURISM, "202602/t20260224_4536369.html")] = 2025
+    for url, year in sorted(reports.items(), key=lambda item: item[1]):
+        if store.is_done("tourism", source, url):
+            continue
+        try:
+            response = client.get(url)
+            response.raise_for_status()
+            page = BeautifulSoup(response.content, "html.parser")
+            tables = [table_cells(table) for table in page.select("table")]
+            if districts:
+                batches = beijing_district_rows(tables, page, year)
+            else:
+                batches = beijing_scenic_rows(tables, year)
+            written = 0
+            for (series, frequency), rows in batches.items():
+                months = {"yearly": 12, "quarterly": 3}.get(frequency, {"_h1": 6, "_q1_q3": 9}.get(series))
+                if months and date(year, months, monthrange(year, months)[1]) > store.end:
+                    continue
+                written += store.write("tourism", source + series, frequency, rows)
+            if written:
+                store.mark_done("tourism", source, [url])
+                print(f"{source} {year} 写入 {written} 条", flush=True)
+        except (httpx.HTTPError, ValueError, IndexError) as exc:
+            print(f"{source} {year} {url}：{exc}", flush=True)
+
+
+def beijing_district_rows(tables, page, year):
+    from scripts.economic_services import number
+
+    heading = page.title.get_text("", strip=True) if page.title else ""
+    heading = re.sub(r"\s+", "", heading)
+    if f"{year}年" not in heading:
+        return {}
+    if "上半年" in heading:
+        series, frequency = "_h1", "irregular"
+    elif re.search(r"1[-—–－~至]3季度|前三季度", heading):
+        series, frequency = "_q1_q3", "irregular"
+    elif re.search(r"[1一第]季度|第一季度", heading):
+        series, frequency = "", "quarterly"
+    elif re.search(r"季度|半年|累计", heading):
+        return {}
+    else:
+        series, frequency = "", "yearly"
+    records = {}
+    for grid in tables:
+        header = next((r for r in grid[:6] if "净游客量" in r or "分区" in r and "合计" in r), [])
+        if not header:
+            continue
+        if "净游客量" in header and any("万人次" in c for row in grid[:5] for c in row):
+            field, column, multiplier = "visitor_count", header.index("净游客量"), 10000
+        elif "合计" in header and any("亿元" in c for row in grid[:5] for c in row):
+            field, column, multiplier = "revenue", header.index("合计"), 100000000
+        else:
+            continue
+        for row in grid:
+            if len(row) <= column or row[0] not in BEIJING_DISTRICTS:
+                continue
+            name = row[0]
+            value = number(row[column])
+            if value is None or value < 0:
+                continue
+            code = BEIJING_DISTRICTS[name]
+            entity_id = f"tourism:{'city' if code == '110000' else 'district'}-{code}"
+            record = records.setdefault(name, {
+                "entity_id": entity_id, "name": name, "city": "北京", "date": date(year, 1, 1),
+                "category": "北京全市旅游" if code == "110000" else "北京市分区旅游",
+            })
+            record[field] = int(value * multiplier) if field == "visitor_count" else float(value * multiplier)
+    return {(series, frequency): list(records.values())} if records else {}
+
+
+def beijing_scenic_rows(tables, year):
+    from scripts.economic_services import number
+
+    batches = {}
+    for grid in tables:
+        header = next((r for r in grid[:4] if "指标名称" in r and "计量单位" in r), [])
+        if not header:
+            continue
+        slots = []
+        for i, label in enumerate(header):
+            if i < 2:
+                continue
+            if m := re.fullmatch(r"(\d{1,2})月", label):
+                slots.append((i, "", "monthly", date(year, int(m[1]), 1)))
+            elif re.fullmatch(r"1[-—－–]2月(?:累计)?", label):
+                slots.append((i, "_jan_feb", "irregular", date(year, 1, 1)))
+            elif re.fullmatch(r"1[-—－–]12月(?:累计)?|全年", label):
+                slots.append((i, "", "yearly", date(year, 1, 1)))
+        for i, series, frequency, observed in slots:
+            row = {
+                "entity_id": "tourism:beijing-scenic-sites", "name": "北京市旅游区（点）",
+                "category": "景区收入与入园人次", "city": "北京", "date": observed,
+            }
+            for raw in grid:
+                if len(raw) <= i:
+                    continue
+                value = number(raw[i])
+                if value is None or value < 0:
+                    continue
+                if raw[:2] == ["营业收入", "万元"]:
+                    row["revenue"] = float(value * 10000)
+                if raw[:2] in (["接待人数", "万人次"], ["接待人数", "万人"]):
+                    row["visitor_count"] = int(value * 10000)
+            if "visitor_count" in row or "revenue" in row:
+                batches.setdefault((series, frequency), []).append(row)
+    return batches
+
+
+SCENIC_FILINGS = {
+    "huangshan-year": "https://static.cninfo.com.cn/finalpage/2025-04-19/1223151684.PDF",
+    "huangshan-h1": "https://static.cninfo.com.cn/finalpage/2025-08-27/1224581878.PDF",
+    "changbaishan-history": "https://static.cninfo.com.cn/finalpage/2024-04-24/1219771696.PDF",
+    "changbaishan-2024": "https://static.cninfo.com.cn/finalpage/2025-05-01/1223444964.PDF",
+    "changbaishan-2025": "https://static.cninfo.com.cn/finalpage/2026-03-27/1225034756.PDF",
+}
+
+
+def scenic_operator_counts(store, client):
+    import subprocess
+    from decimal import Decimal
+
+    source = "scenic_operator_disclosures"
+    for report, url in SCENIC_FILINGS.items():
+        if store.is_done("tourism", source, url):
+            continue
+        try:
+            response = client.get(url)
+            response.raise_for_status()
+            body = subprocess.run(
+                ["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"], input=response.content,
+                capture_output=True, check=True, timeout=25,
+            ).stdout.decode("utf-8")
+            text = re.sub(r"\s+", "", body)
+            amount = r"([\d,.]+)万"
+            if report.startswith("huangshan"):
+                places = ("huangshan-scenic", "黄山景区", "黄山")
+                values = re.search(r"黄山景区累计接待进山游客" + amount + r"人，较去年同期" + amount + "人", text)
+                years = (2025, 2024) if report.endswith("h1") else (2024, 2023)
+            else:
+                places = ("changbaishan-scenic", "长白山景区", "长白山")
+                if report == "changbaishan-history":
+                    values = re.search(r"2023\s*年\s+2022\s*年\s+2021\s*年\s+2020\s*年\s+2019\s*年\s*\n"
+                                       r"\s*游客接待人次[（(]万人次[）)]\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+[\d.]+", body)
+                    years = (2023, 2022, 2021, 2020)
+                elif report.endswith("2024"):
+                    values = re.search(r"待游客" + amount + r"人?[，,]同比增长24\.06%", text)
+                    years = (2024,)
+                else:
+                    values = re.search(r"长白山景区全年接待游客" + amount + "人次", text)
+                    years = (2025,)
+            if values is None:
+                print(f"{source} 原文未匹配 {report}", flush=True)
+                continue
+            frequency = "irregular" if report.endswith("h1") else "yearly"
+            key, name, city = places
+            rows = [
+                {"entity_id": f"tourism:{key}", "name": name, "city": city, "date": date(year, 1, 1),
+                 "category": "景区接待游客（上半年）" if frequency == "irregular" else "景区接待游客",
+                 "visitor_count": int(Decimal(value.replace(",", "")) * 10000)}
+                for year, value in zip(years, values.groups())
+            ]
+            written = store.write("tourism", source, frequency, rows)
+            if written:
+                store.mark_done("tourism", source, [url])
+                print(f"{source} {report} 写入 {written} 条", flush=True)
+        except (httpx.HTTPError, subprocess.SubprocessError, OSError) as exc:
+            print(f"{source} {report}：{exc}", flush=True)

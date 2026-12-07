@@ -216,7 +216,8 @@ def xd_reports(store, client):
 
 def collect(store, client, sources):
     handlers = {"cgigc_cn_sales": industry_reports, "cgigc_cn_monthly": cgigc_monthly,
-                "tencent_cn_game_revenue": tencent_reports, "xd_hkex_cn": xd_reports}
+                "tencent_cn_game_revenue": tencent_reports, "xd_hkex_cn": xd_reports,
+                "gbit_cn_game_filings": gbit_product_reports}
     for source, handler in handlers.items():
         if not sources or source in sources:
             try:
@@ -278,3 +279,100 @@ def cgigc_monthly(store, client):
                     break
         except (httpx.HTTPError, KeyError, ValueError, PdfReadError) as exc:
             print(f"{source} {item['Title']}：{exc}", flush=True)
+
+
+GBIT_TITLES = {
+    "《问道》端游": ("gbit-wendao-pc-cn", "问道（大陆端游）", None),
+    "《问道手游》": ("gbit-wendao-mobile-cn", "问道手游（大陆版）", None),
+    "《一念逍遥（大陆版）》": ("gbit-yinianxiaoyao-cn", "一念逍遥（大陆版）", None),
+    "《奥比岛：梦想国度》": ("gbit-aobidao-cn", "奥比岛：梦想国度（大陆版）", None),
+    "《杖剑传说（大陆版）》": ("gbit-zhangjian-cn", "杖剑传说（大陆版）", date(2025, 5, 29)),
+    "《问剑长生（大陆版）》": ("gbit-wenjian-cn", "问剑长生（大陆版）", date(2025, 1, 2)),
+    "《道友来挖宝》": ("gbit-daoyou-cn", "道友来挖宝（大陆版）", date(2025, 5, 9)),
+}
+MONEY = r"([\d,]+(?:\.\d+)?)"
+GBIT_FILINGS = {
+    2023: "https://static.cninfo.com.cn/finalpage/2024-07-09/1220560057.PDF",
+    2024: "https://static.cninfo.com.cn/finalpage/2025-03-28/1222922127.PDF",
+    2025: "https://static.cninfo.com.cn/finalpage/2026-03-27/1225034641.PDF",
+    2026: "https://static.cninfo.com.cn/finalpage/2026-08-14/1225471835.PDF",
+}
+
+
+def gbit_product_reports(store, client):
+    source = "gbit_cn_game_filings"
+    for filed, url in GBIT_FILINGS.items():
+        if store.is_done("games", source, url):
+            continue
+        first_year = 2021 if filed == 2023 else filed
+        if first_year > store.end.year or filed < store.start.year:
+            continue
+        response = client.get(url)
+        response.raise_for_status()
+        report = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"],
+                                input=response.content, capture_output=True, check=True, timeout=25).stdout.decode("utf-8")
+        groups = {}
+
+        def include(title, year, series, amount=None, users=None, partial=False):
+            key, name, released = GBIT_TITLES[title]
+            scale = Decimal("100000000") if filed >= 2024 else Decimal("10000")
+            observed = date(year, 2 if partial and year == 2021 else 1, 1)
+            row = {
+                "entity_id": f"games:{key}", "name": name, "release_date": released, "date": observed,
+                "category": "大陆版本玩家充值流水" if series == "gbit_cn_game_receipts" else "大陆版本游戏运营",
+                "revenue": float(Decimal(amount.replace(",", "")) * scale) if amount else None,
+                "active_players": float(Decimal(users.replace(",", "")) * 10000) if users else None,
+            }
+            groups.setdefault((series, "irregular" if partial else "yearly"), []).append(row)
+
+        if filed == 2023:
+            metrics = {}
+            title_pattern = re.compile(r"^\s*[1234][）)]\s*(《[^》]+》(?:端游)?)", re.M)
+            for title in title_pattern.finditer(report):
+                name = title[1]
+                if name not in GBIT_TITLES:
+                    continue
+                detail = report[title.end():title.end() + 3100]
+                detail = re.split(r"\n\s*[234][）)]《", detail, maxsplit=1)[0]
+                if name == "《奥比岛：梦想国度》":
+                    values = re.search(r"收入分别为\s*" + MONEY + r"\s*万元[、,，]\s*" + MONEY + r"\s*万元", detail)
+                    if values:
+                        for year, amount in zip((2022, 2023), values.groups()):
+                            include(name, year, "gbit_cn_game_financials", amount)
+                    continue
+                for field, pattern in (
+                    ("operating", r"营业收入（万元）"), ("gross", r"流水总额（万元）"), ("active", r"月均活跃用户数（万户）"),
+                ):
+                    if match := re.search(r"^\s*" + pattern + r"\s+([^\r\n]+)", detail, re.M):
+                        values = [v for v in match[1].split() if re.fullmatch(MONEY, v)]
+                        if len(values) != 3:
+                            raise ValueError(f"{name} 在年报函中缺少三列 {field}")
+                        metrics[field, name] = values
+            for name in GBIT_TITLES.keys() - {"《奥比岛：梦想国度》"}:
+                amounts = metrics.get(("operating", name))
+                gross = metrics.get(("gross", name))
+                active = metrics.get(("active", name))
+                if not (amounts and gross and active):
+                    continue
+                for year, revenue, player_payments, users in zip((2023, 2022, 2021), amounts, gross, active):
+                    partial = year == 2021 and name == "《一念逍遥（大陆版）》"
+                    include(name, year, "gbit_cn_game_financials", revenue, users, partial)
+                    include(name, year, "gbit_cn_game_receipts", player_payments, partial=partial)
+        else:
+            heading = re.search(r"(?:总流水|流水)[1¹]?\s*金额如下[：:]", report)
+            if not heading:
+                continue
+            table = report[heading.end():heading.end() + 2100]
+            if "单位：亿元" not in table:
+                raise ValueError("主要产品流水表未标注亿元")
+            for title in GBIT_TITLES:
+                if match := re.search(r"^\s*" + re.escape(title) + r"\s+" + MONEY, table, re.M):
+                    include(title, filed, "gbit_cn_game_receipts", match[1], partial=filed == 2026)
+
+        if groups:
+            count = 0
+            for (series, frequency), rows in groups.items():
+                count += store.write("games", series, frequency, rows)
+            if count:
+                store.mark_done("games", source, [url])
+            print(f"{source} {filed} 写入 {count} 条", flush=True)

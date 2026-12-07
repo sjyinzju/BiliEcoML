@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+import os
 import re
 import shutil
 import subprocess
@@ -64,7 +65,7 @@ def public_bytes(client, url):
         curl = shutil.which("curl.exe") or shutil.which("curl")
         if curl is None:
             raise
-        result = subprocess.run([curl, "-4", "-fLsS", "--connect-timeout", "8", "--max-time", "15", url],
+        result = subprocess.run([curl, "-4", "-fLsS", "--connect-timeout", "8", "--max-time", "15", "-A", "Mozilla/5.0", url],
                                 capture_output=True, timeout=20)
         if result.returncode:
             raise
@@ -252,6 +253,17 @@ def collect_centers(store, client, reports):
 
 
 def collect(store, client, sources):
+    additions = {
+        "metro_mot_city_monthly": collect_mot_city_charts,
+        "shanghai_catering_monthly": shanghai_catering,
+        "beijing_key_hotels": beijing_hotels,
+    }
+    for source, handler in additions.items():
+        if sources is None or source in sources:
+            try:
+                handler(store, client)
+            except (httpx.HTTPError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                print(f"{source}：{exc}", flush=True)
     if not sources or "shenzhen_catering_annual" in sources:
         shenzhen_catering(store, client)
     if not sources or "camet_city_rail" in sources:
@@ -396,3 +408,305 @@ def shenzhen_catering(store, client):
             written = store.write(CATEGORY, source, "yearly", [row])
             store.mark_done(CATEGORY, source, [str(year)])
             print(f"{source} {year} 写入 {written} 条", flush=True)
+
+
+SHANGHAI_RETAIL = "https://tjj.sh.gov.cn/ydsj51/index.html"
+
+
+def shanghai_catering(store, client):
+    from scripts.economic_services import archive_links, number
+    from scripts.economic_tourism_cn import table_cells
+
+    source = "shanghai_catering_monthly"
+    dates = {}
+    for title, url in archive_links(client, SHANGHAI_RETAIL, 5):
+        if match := re.fullmatch(r"(20\d{2})年(\d{1,2})月社会消费品零售总额", title):
+            day = date(int(match[1]), int(match[2]), 1)
+            if store.start <= day <= store.end and not store.is_done(CATEGORY, source, str(day)):
+                dates[day] = url
+
+    def fetch(item):
+        day, url = item
+        response = client.get(url)
+        response.raise_for_status()
+        parsed = {}
+        for table in BeautifulSoup(response.content, "html.parser").select("table"):
+            grid = table_cells(table)
+            if not any(row and "社会消费品零售总额" in row[0] for row in grid):
+                continue
+            header = next((row for row in grid[:6] if row and row[0] == "指标"), [])
+            slots = []
+            for i, label in enumerate(header[1:], 1):
+                label = re.sub(r"[（(]亿元[）)]", "", label).replace("—", "-")
+                if day.month == 2 and label in {"1-2月", "1-本月"}:
+                    slots.append((i, "irregular", date(day.year, 1, 1)))
+                elif label in {f"{day.month}月", "本月"} and day.month != 2:
+                    slots.append((i, "monthly", day))
+                elif day.month == 12 and label in {"1-12月", "1-本月", "全年"} and date(day.year, 12, 31) <= store.end:
+                    slots.append((i, "yearly", date(day.year, 1, 1)))
+            for row in grid:
+                if not row:
+                    continue
+                label = row[0].lstrip("#＃")
+                if label in {"住宿餐饮业", "住宿和餐饮业"}:
+                    key, caption = "retail-hospitality", "上海住宿餐饮业零售额"
+                elif label == "餐费收入":
+                    key, caption = "meal-receipts", "上海餐费收入"
+                else:
+                    continue
+                for i, freq, observed in slots:
+                    value = number(row[i]) if i < len(row) else None
+                    if value is not None and value >= 0:
+                        record = {
+                            "entity_id": f"services:{key}-310000", "name": caption, "city": "上海", "date": observed,
+                            "category": caption + ("（产业活动单位）" if day.year >= 2026 else ""),
+                            "revenue": float(value * 100_000_000),
+                        }
+                        parsed[freq, key] = record
+        return day, parsed
+
+    count = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(fetch, item) for item in sorted(dates.items())]
+        for item, future in zip(sorted(dates.items()), futures):
+            try:
+                day, records = future.result()
+            except httpx.HTTPError as exc:
+                print(f"{source} {item[0]}：{exc}", flush=True)
+                continue
+            if not records:
+                continue
+            for frequency in {freq for freq, _ in records}:
+                count += store.write(CATEGORY, source, frequency, (row for (freq, _), row in records.items() if freq == frequency))
+            store.mark_done(CATEGORY, source, [str(day)])
+    print(f"{source} 写入 {count} 条", flush=True)
+
+
+def beijing_hotels(store, client):
+    from scripts.economic_services import number
+    from scripts.economic_tourism_cn import city_stat_pages, table_cells
+
+    source = "beijing_key_hotels"
+    records = city_stat_pages(store, client, "zdzsyfj")
+    for url, year in sorted(records.items(), key=lambda item: item[1]):
+        if store.is_done(CATEGORY, source, url):
+            continue
+        try:
+            response = client.get(url)
+            response.raise_for_status()
+            soup = BeautifulSoup(response.content, "html.parser")
+            rows = {}
+            grades = {
+                "五星级": ("5star", "五星级"), "四星级": ("4star", "四星级"),
+                "三星级": ("3star", "三星级"), "二星及一星级": ("1-2star", "一至二星级"),
+                "非星级": ("unrated", "非星级"),
+            }
+            for table in soup.select("table"):
+                grid = table_cells(table)
+                if not any(row and f"{year}年" in row[0] and "住宿业" in row[0] for row in grid[:3]):
+                    continue
+                slots, field = [], None
+                for raw in grid:
+                    if not raw:
+                        continue
+                    if not raw[0] and len(raw) >= 3:
+                        slots = []
+                        for i, label in enumerate(raw[1:], 1):
+                            if m := re.fullmatch(r"(\d{1,2})月份?", label):
+                                slots.append((i, "monthly", date(year, int(m[1]), 1)))
+                            elif re.fullmatch(r"1[-—–]2月(?:累计)?", label):
+                                slots.append((i, "irregular", date(year, 1, 1)))
+                            elif label in {"1-12月", "全年"} and date(year, 12, 31) <= store.end:
+                                slots.append((i, "yearly", date(year, 1, 1)))
+                        field = None
+                    label = raw[0]
+                    if "平均房价" in label and "元" in label:
+                        field, scale = "price", 1
+                    elif "平均出租率" in label and "%" in label.replace("％", "%"):
+                        field, scale = "occupancy_rate", 100
+                    elif label not in grades:
+                        continue
+                    if not field:
+                        continue
+                    key, label = grades.get(label, ("all", ""))
+                    for i, frequency, observed in slots:
+                        value = number(raw[i]) if i < len(raw) else None
+                        if value is None or value < 0 or (field == "occupancy_rate" and value > 100):
+                            continue
+                        suffix = "-" + key if key != "all" else ""
+                        row = rows.setdefault((frequency, observed, key), {
+                            "entity_id": "services:beijing-key-hotels" + suffix, "name": "北京重点住宿业" + label,
+                            "category": "北京市重点住宿业统计样本", "city": "北京", "date": observed,
+                        })
+                        row[field] = float(value / scale)
+            written = 0
+            for frequency in {freq for freq, _, _ in rows}:
+                written += store.write(CATEGORY, source, frequency,
+                                       (row for (freq, _, _), row in rows.items() if freq == frequency and "occupancy_rate" in row))
+            if written:
+                store.mark_done(CATEGORY, source, [url])
+                print(f"{source} {year} 写入 {written} 条", flush=True)
+        except (httpx.HTTPError, ValueError) as exc:
+            print(f"{source} {url}：{exc}", flush=True)
+
+def metro_grid_cells(image):
+    from itertools import groupby
+    from PIL import Image
+
+    rgba = image.convert("RGBA")
+    background = Image.new("RGBA", rgba.size, "white")
+    background.alpha_composite(rgba)
+    gray = background.getchannel("R")
+    width, height = gray.size
+
+    def line_centres(points):
+        for _, group in groupby(enumerate(points), lambda item: item[1] - item[0]):
+            positions = [value for _, value in group]
+            yield positions[len(positions) // 2]
+
+    cities_y = list(line_centres([
+        y for y in range(height) if sum(gray.crop((0, y, width, y + 1)).histogram()[:22]) > width * 0.72
+    ]))
+    grid_x = list(line_centres([
+        x for x in range(width) if sum(gray.crop((x, 0, x + 1, height)).histogram()[:22]) > height * 0.58
+    ]))
+    # Published sequence is rank, city, lines, track length, passenger trips, entries, intensity.
+    if len(grid_x) != 8:
+        return []
+    return [
+        (gray.crop((grid_x[1] + 3, top + 2, grid_x[2] - 4, bottom - 2)),
+         gray.crop((grid_x[4] + 3, top + 2, grid_x[5] - 4, bottom - 2)))
+        for top, bottom in zip(cities_y, cities_y[1:])
+        if width * 0.015 < bottom - top < width * 0.05
+    ]
+
+
+def metro_chart_values(lines, row_size):
+    slots = {}
+    for line in lines:
+        for token, x, y, width, height in line:
+            i = round((y + height / 2 - 9 - row_size * 0.31) / row_size)
+            column = 0 if x + width / 2 < 300 else 1
+            slots.setdefault(i, [[], []])[column].append((x, token))
+    parsed = {}
+    for i, columns in slots.items():
+        name, amount = ("".join(token for _, token in sorted(values)) for values in columns)
+        amount = amount.replace("．", ".").replace("，", ".").replace(",", ".")
+        if re.fullmatch(r"\d+\.\d{1,2}", amount):
+            parsed[i] = name, Decimal(amount)
+    return parsed
+
+
+def collect_mot_city_charts(store, client):
+    if os.name != "nt":
+        print("metro_mot_city_monthly 读取图表需要 Windows OCR", flush=True)
+        return
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from PIL import Image
+    from scripts.economic_ocr import read_ocr
+    from scripts.economic_services import CITY_CODES, MOT_ARCHIVE, rail_row
+
+    source = "metro_mot_city_monthly"
+    with store.connect() as con:
+        eligible = con.sql("""
+            SELECT date FROM services
+            WHERE source IN ('metro_official', 'metro_mot_city_monthly') AND frequency = 'monthly'
+            GROUP BY date HAVING count(DISTINCT entity_id) >= 30
+        """).fetchall()
+        national = {day for day, in con.sql("""
+            SELECT date FROM services WHERE source = 'metro_mot' AND entity_id = 'services:metro-china'
+        """).fetchall()}
+    existing = {day for day, in eligible}
+    reports = {}
+
+    def catalog(i):
+        url = urljoin(MOT_ARCHIVE, f"index_{i}.html" if i else "index.html")
+        try:
+            return [(link.get_text("", strip=True), urljoin(url, link["href"]))
+                    for link in BeautifulSoup(public_bytes(client, url), "html.parser").select("a[href]")]
+        except (httpx.HTTPError, subprocess.SubprocessError) as exc:
+            print(f"{source} 目录 {i}：{exc}", flush=True)
+            return []
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        for links in workers.map(catalog, range(5)):
+            for title, url in links:
+                if match := re.fullmatch(r"(20\d{2})年(\d{1,2})月(?:份)?城市轨道交通运营数据速报", title):
+                    observed = date(int(match[1]), int(match[2]), 1)
+                    if (store.start <= observed <= store.end and observed not in existing
+                            and not store.is_done(CATEGORY, source, str(observed))):
+                        reports[observed] = url
+
+    def prepare(item, directory):
+        day, url = item
+        page = BeautifulSoup(public_bytes(client, url), "html.parser")
+        headline = re.sub(r"\s+", "", page.title.get_text()) if page.title else ""
+        if not headline.startswith(f"{day.year}年{day.month}月"):
+            raise ValueError("月报统计期与目录不一致")
+        text = page.get_text("", strip=True)
+        amount = re.search(r"完成客运量([\d.]+)(亿|万)人次", text)
+        index = [urljoin(url, image["src"]) for image in page.select("img[src]") if re.search("/W0", image["src"])]
+        if not index or not amount:
+            return day, None, []
+        market = Decimal(amount[1]) * (10000 if amount[2] == "亿" else 1)
+        with Image.open(BytesIO(public_bytes(client, index[0]))) as image:
+            cells = metro_grid_cells(image)
+            result = []
+            for version, height in enumerate((45, 55)):
+                if not cells or len(cells) > 68:
+                    break
+                path = directory / f"{day}-{version}.png"
+                chart = Image.new("L", (650, height * len(cells) + 20), "white")
+                for i, columns in enumerate(cells):
+                    for left, cell in zip((15, 320), columns):
+                        size = (round(cell.width * height * 0.62 / cell.height), round(height * 0.62))
+                        chart.paste(cell.resize(size, Image.Resampling.LANCZOS), (left, i * height + 9))
+                chart.save(path)
+                result.append((path, height))
+            return day, market, result
+
+
+    todo = sorted(reports.items())
+    print(f"{source} 发现 {len(todo)} 个待补月份", flush=True)
+    store.state_dir.mkdir(parents=True, exist_ok=True)
+    for offset in range(0, len(todo), 8):
+        with TemporaryDirectory(prefix="metro-ocr-", dir=store.state_dir) as folder, ThreadPoolExecutor(max_workers=3) as workers:
+            directory = Path(folder)
+            results = []
+            for item in todo[offset:offset + 8]:
+                results.append((item, workers.submit(prepare, item, directory)))
+            pending, paths = [], []
+            for (day, _), future in results:
+                try:
+                    day, total, files = future.result()
+                except (httpx.HTTPError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    print(f"{source} {day}：{exc}", flush=True)
+                    continue
+                if files:
+                    paths.extend(files)
+                    pending.append((day, total))
+            if not paths:
+                continue
+            charts = read_ocr([path for path, _ in paths], directory)
+            parsed = [metro_chart_values(words, width) for words, (_, width) in zip(charts, paths)]
+            rows, totals, done = [], [], []
+            for (day, total), first, second in zip(pending, parsed[::2], parsed[1::2]):
+                agreed = {}
+                for row in first.keys() & second.keys():
+                    city_a, value_a = first[row]
+                    city_b, value_b = second[row]
+                    names = {city for city in (city_a, city_b) if city in CITY_CODES}
+                    if len(names) == 1 and value_a == value_b:
+                        city, = names
+                        agreed[city] = value_a
+                if len(agreed) >= 8 and sum(agreed.values()) <= total * Decimal("1.015"):
+                    rows.extend(rail_row(city, day, int(value * 10000)) for city, value in agreed.items())
+                    done.append(str(day))
+                if day not in national:
+                    totals.append({"entity_id": "services:metro-china", "name": "全国城市轨道交通",
+                                   "category": "城市轨道交通", "date": day, "visitor_count": int(total * 10000)})
+            count = store.write(CATEGORY, source, "monthly", rows)
+            total_added = store.write(CATEGORY, "metro_mot", "monthly", totals)
+            store.mark_done(CATEGORY, source, done)
+            print(f"{source} {pending[0][0]} 至 {pending[-1][0]}：城市 {count} 条，全国 {total_added} 条", flush=True)

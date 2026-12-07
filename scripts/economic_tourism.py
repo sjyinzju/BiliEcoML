@@ -564,14 +564,19 @@ def hunan_city_tourism(store, client):
 
 def collect(store, sources):
     from scripts.economic_tourism_cn import (
-        baidu_zenodo, hainan_monthly, hunan_baseline, mct_bulletins, regional_bulletins,
+        baidu_yangtze, baidu_zenodo, beijing_tourism, hainan_monthly, hunan_baseline,
+        mct_bulletins, regional_bulletins, scenic_operator_counts,
     )
 
     tasks = {
         "baiduqianxi_zenodo_in": baidu_zenodo,
+        "baiduqianxi_mendeley_yangtze": baidu_yangtze,
+        "beijing_tourism_districts": lambda store, client: beijing_tourism(store, client, districts=True),
+        "beijing_scenic_activity": lambda store, client: beijing_tourism(store, client, districts=False),
         "mct_a_scenic": lambda store, client: mct_bulletins(store, client, "tourism"),
         "local_tourism_bulletins": regional_bulletins,
         "hainan_tourism_monthly": hainan_monthly,
+        "scenic_operator_disclosures": scenic_operator_counts,
         "hunan_city_official_2023": hunan_baseline,
         "baiduqianxi": baidu_history,
         "baiduqianxi_harvard": archive_indices,
@@ -583,7 +588,7 @@ def collect(store, sources):
     }
     if sources and sources - tasks.keys():
         raise ValueError(f"未知旅游数据源：{', '.join(sorted(sources - tasks.keys()))}")
-    with httpx.Client(timeout=20, follow_redirects=True) as client:
+    with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
         for source, task in tasks.items():
             if sources is None or source in sources:
                 try:

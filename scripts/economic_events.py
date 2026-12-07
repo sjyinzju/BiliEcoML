@@ -215,7 +215,7 @@ def organizer_notices(store, client, notices):
 
 
 def collect(store, sources):
-    from scripts.economic_events_cn import enrich
+    from scripts.economic_events_cn import collect_attendance_charts, enrich
 
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     with httpx.Client(timeout=16, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
@@ -225,4 +225,6 @@ def collect(store, sources):
             bilibili_listings(store, client, config["bilibili_show"])
         if sources and "damai" in sources:
             damai_listings(store, client, config.get("damai", []))
+        if sources is None or "cfl_attendance_archives" in sources:
+            collect_attendance_charts(store, client)
         enrich(store, client, sources)
