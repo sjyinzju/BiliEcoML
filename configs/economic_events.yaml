@@ -159,3 +159,64 @@ organizer_official:
     end: 2025-11-01
     url: https://news.cctv.cn/2025/11/04/ARTI74OxXoiYQ4X5tGotLl6g251104.shtml
     metrics: {attendance: '场比赛现场观众总数(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: china-road-race-800
+    name: 全国 800 人以上规模路跑赛事
+    category: 路跑赛事参赛人次
+    start: 2023-01-01
+    end: 2023-12-31
+    frequency: yearly
+    url: https://www.sport.gov.cn/n20001280/n20745751/c28970681/content.html
+    metrics: {attendance: '参与人次从(?P<amount>[\d.]+)(?P<unit>万)增至'}
+  - key: china-road-race-800
+    name: 全国 800 人以上规模路跑赛事
+    category: 路跑赛事参赛人次
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://www.sport.gov.cn/n20001280/n20745751/c28970681/content.html
+    metrics: {attendance: '参与人次从[\d.]+万增至(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: zhejiang-road-races-2024
+    name: 2024 浙江省路跑赛事合计
+    category: 路跑赛事参赛人次
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://www.sport.gov.cn/n14471/n14482/n14519/c28625947/content.html
+    metrics: {attendance: '全年参赛总人次约(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: shanghai-book-fair-2025
+    name: 2025 上海书展
+    category: 书展文创商品收入
+    city: 上海
+    start: 2025-08-13
+    end: 2025-08-19
+    url: https://www.shanghai.gov.cn/nw4411/20250820/0147618653644683ab7df91aedc5bc46.html
+    metrics: {revenue: '文创产品销售收入(?P<amount>[\d.]+)(?P<unit>万)元'}
+  - key: cfl-season-csl
+    name: 中超赛季现场观众
+    category: 足球赛季累计
+    start: 2025-02-22
+    end: 2025-11-22
+    url: https://www.cfl-china.cn/zh/content/announcements/FEje.html
+    metrics: {attendance: '中超总观众(?P<amount>[\d,]+)人'}
+  - key: cfl-2026-csl-round-3
+    name: 2026 中超第三轮现场观众
+    category: 足球联赛单轮合计
+    start: 2026-03-20
+    end: 2026-03-22
+    url: https://www.cfl-china.cn/zh/content/news/hPOP.html
+    metrics: {attendance: '单轮(?:总)?上座(?:人数)?(?:达到|达|为)(?P<amount>[\d,]+)人'}
+
+  - key: cfl-season-cl1
+    name: 中甲赛季现场观众
+    category: 足球赛季累计
+    start: 2025-03-15
+    end: 2025-11-08
+    url: https://www.cfl-china.cn/zh/content/announcements/FEje.html
+    metrics: {attendance: '中甲总观众(?P<amount>[\d,]+)人'}
+  - key: cfl-season-cl2
+    name: 中乙赛季现场观众
+    category: 足球赛季累计
+    start: 2025-03-22
+    end: 2025-10-26
+    url: https://www.cfl-china.cn/zh/content/announcements/FEje.html
+    metrics: {attendance: '中乙总观众(?P<amount>[\d,]+)人'}

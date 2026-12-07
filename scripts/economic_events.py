@@ -16,7 +16,6 @@ import yaml
 
 CATEGORY = "events"
 CONFIG = Path(__file__).resolve().parents[1] / "configs/economic_events.yaml"
-JLEAGUE = "https://data.j-league.or.jp/SFMS01/search"
 BILIBILI = "https://show.bilibili.com/api/ticket/project/get"
 DAMAI = "https://detail.damai.cn/item.htm"
 CFL = "https://api.cfl-china.cn/frontweb/api/"
@@ -43,85 +42,6 @@ def get(client, url, **kwargs):
             if attempt:
                 raise
             sleep(0.6)
-
-
-class MatchTable(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.rows = []
-        self.cells = None
-        self.cell = None
-        self.match_id = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "tr":
-            self.cells = []
-            self.match_id = None
-        elif tag == "td" and self.cells is not None:
-            self.cell = []
-        elif tag == "a" and self.cell is not None:
-            href = dict(attrs).get("href") or ""
-            match = re.search(r"[?&]match_card_id=(\d+)\b", href)
-            if match:
-                self.match_id = match[1]
-
-    def handle_data(self, data):
-        if self.cell is not None:
-            self.cell.append(data)
-
-    def handle_endtag(self, tag):
-        if tag == "td" and self.cell is not None:
-            self.cells.append(" ".join("".join(self.cell).split()))
-            self.cell = None
-        elif tag == "tr" and self.cells is not None:
-            if self.match_id and len(self.cells) == 11:
-                self.rows.append((self.match_id, self.cells))
-            self.cells = None
-
-
-def jleague_matches(store, client):
-    source = "jleague_official"
-    seasons = [(str(year), None) for year in range(store.start.year, min(store.end.year, 2025) + 1)]
-    if store.end.year >= 2026:
-        seasons.extend([("20261", None), ("1026", "50")])
-        seasons.extend(("2026", competition) for competition in ("1", "11", "2", "3", "40", "27", "91"))
-    for season, competition in seasons:
-        checkpoint = f"{season}:{competition or 'all'}"
-        if store.is_done(CATEGORY, source, checkpoint):
-            continue
-        params = {"competition_years": season}
-        if competition:
-            params["competition_frame_ids"] = competition
-        table = MatchTable()
-        try:
-            with client.stream("GET", JLEAGUE, params=params) as response:
-                response.raise_for_status()
-                for chunk in response.iter_text(65536):
-                    table.feed(chunk)
-            table.close()
-        except httpx.HTTPError as error:
-            print(f"{source} {checkpoint} {error}", flush=True)
-            continue
-        if not table.rows:
-            # The displayed search can legitimately have no fixtures in some competitions.
-            print(f"{source} {checkpoint} 无已结赛记录", flush=True)
-            continue
-        rows = []
-        for match_id, (_, league, _, day, _, home, _, away, _, attendance, _) in table.rows:
-            observed = re.match(r"(\d{2})/(\d{2})/(\d{2})", day)
-            count = attendance.replace(",", "")
-            if not observed or not count.isdecimal():
-                continue
-            year, month, day = map(int, observed.groups())
-            match_date = date(2000 + year, month, day)
-            rows.append(event_row(
-                f"jleague-{match_id}", f"{league} {home}－{away}", "足球赛事", None,
-                match_date, match_date, attendance=int(count),
-            ))
-        written = store.write(CATEGORY, source, "irregular", rows)
-        store.mark_done(CATEGORY, source, [checkpoint])
-        print(f"{source} {checkpoint} 写入 {written}", flush=True)
-        sleep(0.35)
 
 
 def archived_bilibili_projects(store):
@@ -219,45 +139,6 @@ def damai_listings(store, client, projects):
     print(f"{source} 写入 {count} 条票务项目资料", flush=True)
 
 
-def cfl_schedule(store, client):
-    source = "cfl_schedule"
-    for competition in ("CSL", "CL1", "CL2", "C21"):
-        try:
-            seasons = get(client, CFL + "tournaments", params={"competition_code": competition}).json()["data"]["dataList"]
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
-            print(f"{source} {competition} {error}", flush=True)
-            continue
-        for season in seasons:
-            year = season["name"]
-            if not year.isdecimal() or not store.start.year <= int(year) <= store.end.year:
-                continue
-            checkpoint = f"{competition}:{year}"
-            if store.is_done(CATEGORY, source, checkpoint):
-                continue
-            params = {
-                "tournament_calendar_id": season["id"], "competition_code": competition,
-                "contestant_id": "", "week": "", "stage_id": "", "curPage": 1, "pageSize": 999,
-            }
-            try:
-                fixtures = get(client, CFL + "matches/page", params=params).json()["data"]["dataList"]
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
-                print(f"{source} {checkpoint} {error}", flush=True)
-                continue
-            rows = []
-            for match in fixtures:
-                if match.get("match_status") != "Played" or not match.get("local_date"):
-                    continue
-                observed = date.fromisoformat(match["local_date"])
-                home = match["home_contestant_name"]
-                away = match["away_contestant_name"]
-                league = season["competition_name"]
-                rows.append(event_row(f"cfl-{match['id']}", f"{league} {home}－{away}", "足球赛事", None, observed, observed))
-            count = store.write(CATEGORY, source, "irregular", rows)
-            store.mark_done(CATEGORY, source, [checkpoint])
-            print(f"{source} {checkpoint} 写入 {count}", flush=True)
-            sleep(0.3)
-
-
 class NoticeText(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -296,7 +177,9 @@ def organizer_notices(store, client, notices):
     source = "organizer_official"
     for notice in notices:
         key = notice["key"]
-        if store.is_done(CATEGORY, source, key):
+        checkpoint = f"{key}:{notice['start']}"
+        if (store.is_done(CATEGORY, source, key) or store.is_done(CATEGORY, source, checkpoint)
+                or notice.get("end", notice["start"]) > store.end):
             continue
         parser = NoticeText()
         try:
@@ -323,7 +206,7 @@ def organizer_notices(store, client, notices):
             date=notice.get("date", start), **values,
         ))
         if len(values) == len(notice["metrics"]):
-            completed.append(key)
+            completed.append(checkpoint)
         sleep(0.25)
     for frequency, rows in rows_by_frequency.items():
         count = store.write(CATEGORY, source, frequency, rows)
@@ -332,15 +215,14 @@ def organizer_notices(store, client, notices):
 
 
 def collect(store, sources):
+    from scripts.economic_events_cn import enrich
+
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     with httpx.Client(timeout=16, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
         if sources is None or "organizer_official" in sources:
             organizer_notices(store, client, config["organizer_official"])
-        if sources is None or "bilibili_show" in sources:
+        if sources and "bilibili_show" in sources:
             bilibili_listings(store, client, config["bilibili_show"])
-        if sources is None or "damai" in sources:
+        if sources and "damai" in sources:
             damai_listings(store, client, config.get("damai", []))
-        if sources is None or "cfl_schedule" in sources:
-            cfl_schedule(store, client)
-        if sources is None or "jleague_official" in sources:
-            jleague_matches(store, client)
+        enrich(store, client, sources)

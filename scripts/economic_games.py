@@ -95,14 +95,6 @@ def gamalytic_catalog(store, client):
     print(f"{source} 写入 {rows_written} 条", flush=True)
 
 
-def gamalytic_history(client):
-    for endpoint in ("peak-ccu-history", "regional-price-history", "regional-history"):
-        response = client.get(f"{GAMALYTIC}/game/730/{endpoint}")
-        print(f"Gamalytic {endpoint} 免费匿名接口 HTTP {response.status_code}", flush=True)
-        if response.status_code == 429:
-            break
-
-
 def read_census_index(client):
     rows = {}
     with client.stream("GET", f"{CENSUS}/games-index.csv") as response:
@@ -175,7 +167,7 @@ def historical_steam_prices(store, client, metadata):
 
     project = "LOVAHE/Open-SteamDB"
     revision = OPEN_STEAMDB_REVISION
-    sources = {"CNY": "open_steamdb_itad_cn_cny", "USD": "open_steamdb_itad_us_usd"}
+    sources = {"CNY": "open_steamdb_itad_cn_cny"}
     if all(store.is_done(CATEGORY, source, revision) for source in sources.values()):
         return
     index_url = f"https://raw.githubusercontent.com/{project}/{revision}/apps.csv"
@@ -183,7 +175,7 @@ def historical_steam_prices(store, client, metadata):
     games = {int(row["appid"]): row["name"] for row in index if row["stage"] in {"released", "early_access"}}
 
     archive_url = f"https://codeload.github.com/{project}/tar.gz/{revision}"
-    price_path = re.compile(r"[^/]+/data/[a-f0-9]{2}/(\d+)/prices/(CNY|USD)\.json\.br")
+    price_path = re.compile(r"[^/]+/data/[a-f0-9]{2}/(\d+)/prices/(CNY)\.json\.br")
     pending, completed, counts = defaultdict(list), defaultdict(list), Counter()
     checked = 0
 
@@ -402,11 +394,13 @@ def steam_reviews(store, client, metadata, app_ids):
         return request(client, STEAM_REVIEW_API, {"input_json": json.dumps(params, separators=(",", ":"))}).json()["response"]
 
     def window(app_id, first, last):
-        key = f"{app_id}/{first}/{last}"
+        key = f"complete-v2/{app_id}/{first}/{last}"
         if store.is_done(CATEGORY, source, key):
             return
         result = page(app_id, first, last)
         total = result.get("total_matching")
+        if not isinstance(total, int) or total < 0:
+            raise ValueError(f"Steam {app_id} 缺少可核对的窗口匹配总数")
         if (total or 0) > 2500 and (last - first).days >= 28:
             midpoint = first + (last - first) // 2
             window(app_id, midpoint + timedelta(days=1), last)
@@ -422,7 +416,7 @@ def steam_reviews(store, client, metadata, app_ids):
                         observed = datetime.fromtimestamp(review["timestamp_created"], SHANGHAI).date()
                         if first <= observed <= last and review.get("language") == "schinese" and review.get("steam_purchase"):
                             counts[observed] += 1
-                if len(result["reviews"]) < 100 and total == len(ids):
+                if total == len(ids):
                     break
                 cursor = result.get("cursor")
                 if not cursor or cursor in cursors:
@@ -430,7 +424,15 @@ def steam_reviews(store, client, metadata, app_ids):
                 cursors.add(cursor)
                 result = page(app_id, first, last, cursor)
             meta = metadata.get(app_id, (None, None, None))
-            pending.extend(object_row(app_id, meta, day, new_reviews=count) for day, count in counts.items())
+            if total != len(ids):
+                raise ValueError(f"Steam {app_id} 只读到 {len(ids)} / {total} 条匹配评价")
+            opening = min([day for day in (meta[2], min(counts, default=None)) if day is not None], default=None)
+            if opening is None:
+                return
+            observed = max(first, opening)
+            while observed <= last:
+                pending.append(object_row(app_id, meta, observed, new_reviews=counts[observed]))
+                observed += timedelta(days=1)
         done.append(key)
         if len(done) >= 24:
             flush(store, source, "daily", pending, done)
@@ -460,25 +462,22 @@ def steam_reviews(store, client, metadata, app_ids):
 
 
 def collect(store, sources):
+    from scripts.economic_games_cn import collect as collect_mainland
+
     def selected(*names):
         return sources is None or bool(sources.intersection(names))
 
     with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": "BiliEcoML/1.0 (academic research)"}) as client:
+        collect_mainland(store, client, sources)
         if sources == {"steam_app_types"}:
             reconcile_steam_app_types(store, client)
             return
-        if selected("gamalytic", "gamalytic_catalog"):
+        if sources and selected("gamalytic", "gamalytic_catalog"):
             try:
                 gamalytic_catalog(store, client)
             except (httpx.HTTPError, RequestLimit) as error:
                 print(f"Gamalytic 目录续采保留：{error}", flush=True)
-        if selected("gamalytic", "gamalytic_history"):
-            try:
-                gamalytic_history(client)
-            except httpx.HTTPError as error:
-                print(f"Gamalytic 历史接口：{error}", flush=True)
-
-        price_sources = ("open_steamdb", "open_steamdb_itad_cn_cny", "open_steamdb_itad_us_usd")
+        price_sources = ("open_steamdb", "open_steamdb_itad_cn_cny")
         if not selected("game_census_peak", "ragequit_valve_peak", "steamcharts", "steamcharts_avg", "steamcharts_peak",
                         "steam", "steam_schinese_buyers", "steam_app_types", *price_sources):
             return
@@ -489,7 +488,7 @@ def collect(store, sources):
             metadata = {}
         metadata.update(read_catalog(store))
         for source, collect_data in (("game_census_peak", census_peak), ("ragequit_valve_peak", ragequit_valve)):
-            if selected(source):
+            if sources and selected(source):
                 try:
                     collect_data(store, client, metadata)
                 except (httpx.HTTPError, RequestLimit) as error:
@@ -501,12 +500,15 @@ def collect(store, sources):
                 print(f"Open-SteamDB 价格续采保留：{error}", flush=True)
         candidates = set(metadata).union(observed_apps(store, "ragequit_valve_peak"),
                                          observed_apps(store, "game_census_peak"))
-        if selected("steamcharts", "steamcharts_avg", "steamcharts_peak"):
+        if store.objects:
+            candidates.intersection_update(int(key.removeprefix("games:steam-")) for key in store.objects
+                                           if key.startswith("games:steam-") and key[12:].isdecimal())
+        if sources and selected("steamcharts", "steamcharts_avg", "steamcharts_peak"):
             try:
                 steamcharts_months(store, client, metadata, app_ids_by_release_cohort(store, metadata, candidates))
             except httpx.HTTPError as error:
                 print(f"SteamCharts：{error}", flush=True)
-        if selected("steam", "steam_schinese_buyers"):
+        if sources and selected("steam", "steam_schinese_buyers"):
             steam_reviews(store, client, metadata, app_ids_by_release_cohort(store, metadata, candidates))
-        if selected("steam_app_types"):
+        if sources and selected("steam_app_types"):
             reconcile_steam_app_types(store, client)

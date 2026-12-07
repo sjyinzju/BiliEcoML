@@ -12,6 +12,7 @@ bilibili_data:
 economic_data:
   directory: EconomicData
   role: Y
+  region: CN-mainland
   schema: configs/economic_schema.yaml
   categories:
     products: 商品、联名款、谷子、潮玩和 IP 周边

@@ -4,10 +4,10 @@ import argparse
 import json
 import re
 import sqlite3
-from collections import Counter
 from datetime import date, datetime
 from functools import cached_property
 from importlib import import_module
+from math import isfinite
 from pathlib import Path
 
 import duckdb
@@ -16,22 +16,20 @@ import yaml
 from filelock import FileLock
 
 from scripts.database import COLUMN_TYPES, ROOT
+from scripts.economic_audit import as_sql_strings, run_audit
 
 
 TYPES = {**COLUMN_TYPES, "boolean": (pl.Boolean, "BOOLEAN")}
-COLLECTORS = ("games", "tourism", "events", "services")
-DEMAND_FIELDS = {
-    "products": ("sales_volume", "sales_amount", "price"),
-    "games": ("sales_volume", "revenue", "active_players", "new_reviews", "downloads", "price"),
-    "movies": ("box_office", "audience_count", "screening_count", "occupancy_rate"),
-    "tourism": ("visitor_count", "migration_in", "travel_activity", "revenue"),
-    "events": ("tickets_sold", "attendance", "revenue"),
-    "services": ("order_count", "revenue", "visitor_count", "price", "occupancy_rate", "review_count"),
-}
+COLLECTORS = ("products", "games", "movies", "tourism", "events", "services")
+OUTSIDE_MAINLAND = re.compile(
+    r"^(?:中国)?(?:香港|澳门|澳門|台湾|台灣|臺灣|台北|臺北|高雄|新北|台中|臺中|桃園|"
+    r"新加坡|東京|东京|大阪|曼谷|首尔|首爾|伦敦|巴黎|洛杉矶|海外|Hong Kong|Macao|Macau|Taipei|Taiwan)"
+)
+OUTSIDE_REGION_CODE = re.compile(r"-(?:71|81|82)[0-9]{4}(?:-|$)")
 
 
 class EconomicStore:
-    def __init__(self, root: Path = ROOT):
+    def __init__(self, root: Path = ROOT, years=None, objects=None):
         root = Path(root)
         research = yaml.safe_load((root / "configs/research.yaml").read_text(encoding="utf-8"))
         economic = research["economic_data"]
@@ -40,8 +38,18 @@ class EconomicStore:
         self.state_dir = root / ".state" / "economic"
         self.tables = config["tables"]
         self.storage = config["storage"]
-        self.start = date.fromisoformat(config["period"]["start"])
-        self.end = date.fromisoformat(config["period"]["end"])
+        self.study_start = date.fromisoformat(config["period"]["start"])
+        self.study_end = date.fromisoformat(config["period"]["end"])
+        self.start, self.end = self.study_start, self.study_end
+        self.years = set(years or ())
+        self.objects = set(objects or ())
+        if self.years:
+            self.start = max(self.start, date(min(self.years), 1, 1))
+            self.end = min(self.end, date(max(self.years), 12, 31))
+        scope = {"years": sorted(self.years), "objects": sorted(self.objects)}
+        self.checkpoint_scope = "#" + json.dumps(scope, separators=(",", ":")) if any(scope.values()) else ""
+        self.retired = config["collection"]["retired_sources"]
+        self.auxiliary = config["collection"]["auxiliary_sources"]
         self.frequencies = set(config["collection"]["frequencies"])
         self.excluded = set(config["collection"]["excluded_sources"])
         self.object_key = re.compile(economic["object_id"]["object_key_pattern"])
@@ -60,31 +68,43 @@ class EconomicStore:
 
     def is_done(self, category, source, key) -> bool:
         return self.checkpoints.execute(
-            "SELECT 1 FROM completed WHERE category = ? AND source = ? AND item = ?",
-            (category, source, key),
+            "SELECT 1 FROM completed WHERE category = ? AND source = ? AND item IN (?, ?)",
+            (category, source, key, key + self.checkpoint_scope),
         ).fetchone() is not None
 
     def mark_done(self, category, source, keys) -> None:
         with self.checkpoints:
             self.checkpoints.executemany(
                 "INSERT OR IGNORE INTO completed VALUES (?, ?, ?)",
-                ((category, source, key) for key in keys),
+                ((category, source, key + self.checkpoint_scope) for key in keys),
             )
 
     def schema(self, category) -> pl.Schema:
         return pl.Schema({name: TYPES[kind][0] for name, kind in self.tables[category]["fields"].items()})
 
+    def excluded_row(self, category, row):
+        if category not in {"tourism", "events", "services"}:
+            return False
+        return bool(
+            OUTSIDE_MAINLAND.match((row.get("city") or "").strip())
+            or (category != "events" and OUTSIDE_REGION_CODE.search(row.get("entity_id") or ""))
+        )
+
     def write(self, category, source, frequency, rows) -> int:
         """Upsert one batch by object and date. Publish each month with an atomic replace."""
-        if not self.object_key.fullmatch(source) or source.split("_", 1)[0] in self.excluded:
+        if (not self.object_key.fullmatch(source) or source.split("_", 1)[0] in self.excluded
+                or source in self.retired.get(category, ())):
             raise ValueError(f"无效或停用的经济来源 {source}")
         if frequency not in self.frequencies:
             raise ValueError(f"无效的统计频率 {frequency}")
 
         schema = self.schema(category)
         date_columns = [name for name, kind in schema.items() if kind == pl.Date]
+        numeric = [name for name, kind in schema.items() if kind in {pl.Float64, pl.Int64}]
         result = []
         for row in rows:
+            if self.excluded_row(category, row):
+                continue
             row = {name: row.get(name) for name in schema}
             for name in date_columns:
                 value = row[name]
@@ -95,8 +115,14 @@ class EconomicStore:
             observed = row["date"]
             if observed is None:
                 raise ValueError(f"{source} 缺少统计期起始日期")
-            if not self.start <= observed <= self.end:
+            if not self.start <= observed <= self.end or (self.years and observed.year not in self.years):
                 continue
+            if self.objects and row["entity_id"] not in self.objects:
+                continue
+            if any(row[name] is not None and (not isfinite(row[name]) or row[name] < 0) for name in numeric):
+                raise ValueError(f"{source} {row['entity_id']} {observed} 有无效数值")
+            if row.get("occupancy_rate") is not None and row["occupancy_rate"] > 1:
+                raise ValueError(f"{source} {row['entity_id']} {observed} 比率须介于 0 和 1")
             prefix, _, key = (row["entity_id"] or "").partition(":")
             if prefix != category or not self.object_key.fullmatch(key):
                 raise ValueError(f"无效的对象 ID {row['entity_id']}，类别为 {category}")
@@ -136,7 +162,64 @@ class EconomicStore:
     def paths(self, category) -> list[Path]:
         return sorted((self.data_root / category).glob("*/*/????/????-??.parquet"))
 
-    def connect(self) -> duckdb.DuckDBPyConnection:
+    def clean_regions(self) -> dict:
+        """Prune retired sources and mixed-source rows in place, one partition at a time."""
+        removed = {}
+        checkpoint_rows = 0
+        for category in self.tables:
+            retired = set(self.retired.get(category, ()))
+            affected = {}
+            removed_ids = set()
+            for path in self.paths(category):
+                source, frequency = path.parts[-4:-2]
+                if not (source in retired or category in {"tourism", "events", "services"}):
+                    continue
+                with FileLock(self.state_dir / f"{category}.{source}.{frequency}.lock"):
+                    if source in retired:
+                        size = pl.scan_parquet(path).select(pl.len()).collect().item()
+                        path.unlink()
+                    else:
+                        frame = pl.read_parquet(path)
+                        cols = ["entity_id", "city"]
+                        mask = [self.excluded_row(category, row) for row in frame.select(cols).iter_rows(named=True)]
+                        size = sum(mask)
+                        if not size:
+                            continue
+                        excluded = pl.Series(mask, dtype=pl.Boolean)
+                        if category == "events" and source == "bilibili_show":
+                            removed_ids.update(value.removeprefix("events:bilibili-")
+                                               for value in frame.filter(excluded)["entity_id"])
+                        kept = frame.filter(~excluded)
+                        if kept.height:
+                            pending = path.with_suffix(".tmp")
+                            try:
+                                kept.write_parquet(pending, compression=self.storage["compression"])
+                                pending.replace(path)
+                            finally:
+                                pending.unlink(missing_ok=True)
+                        else:
+                            path.unlink()
+                    affected[source] = affected.get(source, 0) + size
+                    parent = path.parent
+                    while parent != self.data_root / category and not any(parent.iterdir()):
+                        parent.rmdir()
+                        parent = parent.parent
+            if affected:
+                removed[category] = affected
+            with self.checkpoints:
+                for source in retired:
+                    checkpoint_rows += self.checkpoints.execute(
+                        "DELETE FROM completed WHERE category = ? AND source = ?", (category, source),
+                    ).rowcount
+                for item in removed_ids:
+                    checkpoint_rows += self.checkpoints.execute(
+                        "DELETE FROM completed WHERE category = ? AND source = 'bilibili_show' AND "
+                        "(item = ? OR item LIKE ?)",
+                        (category, item, item + "#%"),
+                    ).rowcount
+        return {"removed": removed, "checkpoint_rows": checkpoint_rows}
+
+    def connect(self, include_auxiliary=False) -> duckdb.DuckDBPyConnection:
         connection = duckdb.connect(config={"threads": "2", "memory_limit": "512MB"})
         for category, table in self.tables.items():
             paths = self.paths(category)
@@ -150,56 +233,40 @@ class EconomicStore:
                 columns = [f'NULL::{TYPES[kind][1]} AS "{name}"' for name, kind in table["fields"].items()]
                 columns.extend(("NULL::VARCHAR AS source", "NULL::VARCHAR AS frequency"))
                 relation = connection.sql(f"SELECT {', '.join(columns)} WHERE FALSE")
+            auxiliary = self.auxiliary.get(category)
+            if auxiliary:
+                predicate = f"source IN ({as_sql_strings(auxiliary)})"
+                relation.filter(predicate).create_view(f"{category}_auxiliary")
+                if not include_auxiliary:
+                    relation = relation.filter(f"NOT ({predicate})")
             relation.create_view(category)
         return connection
 
     def audit(self) -> dict:
-        summary = {}
-        with self.connect() as connection:
-            for category, table in self.tables.items():
-                paths = self.paths(category)
-                size = Counter()
-                for path in paths:
-                    size[path.parts[-4], path.parts[-3]] += path.stat().st_size
-                fields = table["fields"]
-                coverage = ", ".join(f'count("{name}") AS "{name}"' for name in fields)
-                demand = " OR ".join(f'"{name}" IS NOT NULL' for name in DEMAND_FIELDS[category])
-                result = connection.sql(f"""
-                    SELECT source, frequency, count(*) AS records, count(DISTINCT entity_id) AS objects,
-                           min(date) AS first_date, max(date) AS last_date, count(DISTINCT date) AS period_starts,
-                           count(*) FILTER (WHERE {demand}) AS demand_rows,
-                           count(DISTINCT entity_id) FILTER (WHERE {demand}) AS demand_objects,
-                           min(date) FILTER (WHERE {demand}) AS demand_first_date,
-                           max(date) FILTER (WHERE {demand}) AS demand_last_date,
-                           count(*) - count(DISTINCT (source, frequency, entity_id, date)) AS duplicate_rows,
-                           {coverage}
-                    FROM {category}
-                    GROUP BY GROUPING SETS ((source, frequency), ())
-                    ORDER BY source NULLS FIRST, frequency
-                """)
-                totals, *partitions = (dict(zip(result.columns, row)) for row in result.fetchall())
-                for row in (totals, *partitions):
-                    source = row.pop("source")
-                    frequency = row.pop("frequency")
-                    row["bytes"] = size[source, frequency] if source else sum(size.values())
-                    row["non_null"] = {name: row.pop(name) for name in fields}
-                    if source:
-                        row.update(source=source, frequency=frequency)
-                summary[category] = {**totals, "files": len(paths), "partitions": partitions}
-        return summary
+        return run_audit(self)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="采集或查询本地经济需求数据")
     commands = parser.add_subparsers(dest="command", required=True)
     for category in COLLECTORS:
-        commands.add_parser(category).add_argument("--source", action="append")
+        collect = commands.add_parser(category)
+        collect.add_argument("--source", action="append")
+        collect.add_argument("--year", action="append", type=int)
+        collect.add_argument("--object", action="append", help="正式 entity_id，可重复指定")
     commands.add_parser("audit")
+    commands.add_parser("clean-regions")
     commands.add_parser("query").add_argument("sql")
     args = parser.parse_args()
-    store = EconomicStore()
+    store = EconomicStore(years=getattr(args, "year", None), objects=getattr(args, "object", None))
+    if any(year < store.study_start.year or year > store.study_end.year for year in store.years):
+        parser.error("年份须在研究期内")
+    if store.objects and any(not entity_id.startswith(f"{args.command}:") for entity_id in store.objects):
+        parser.error("--object 须指定当前类别的 entity_id")
     if args.command == "audit":
         print(json.dumps(store.audit(), default=str, ensure_ascii=False, indent=2))
+    elif args.command == "clean-regions":
+        print(json.dumps(store.clean_regions(), ensure_ascii=False, indent=2))
     elif args.command == "query":
         with store.connect() as connection:
             print(connection.sql(args.sql))

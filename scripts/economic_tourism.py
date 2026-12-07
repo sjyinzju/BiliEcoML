@@ -20,18 +20,10 @@ CATEGORY = "tourism"
 BAIDU_MAP = "https://qianxi.baidu.com/app/index.js"
 BAIDU_MIGRATION = "https://huiyan.baidu.com/migration/historycurve.json"
 DATAVERSE = "https://dataverse.harvard.edu/api/access/datafile/"
-HK_IMMD_CSV = (
-    "https://www.immd.gov.hk/opendata/eng/transport/immigration_clearance/"
-    "statistics_on_daily_passenger_traffic.csv"
-)
-HK_CENSTATD_API = "https://www.censtatd.gov.hk/api/get.php"
-MACAO_VISITORS = "https://dataplus.macaotourism.gov.mo/Indicator/VisitorsSummary/SummaryBar"
 MCT_STATISTICS = "https://zwgk.mct.gov.cn/zfxxgkml/447/465/index_3081"
 MCT_NEWS = "https://www.mct.gov.cn/wlbphone/wlbydd/xxfb/jiaodianxinwen/"
 LONGYAN_YEARBOOK = "https://lytjj.longyan.gov.cn/tjnj/2025/cn/html/1203.htm?type=html"
 HUNAN_STATISTICS = "https://tjj.hunan.gov.cn/hntj/"
-TAIWAN_SCENIC_CSV = "https://media.taiwan.net.tw/od/01_PRD/歷年國內主要觀光遊憩據點遊客人數月別統計.csv"
-TAIWAN_EAST_COAST = "https://admin.taiwan.net.tw/fapi/AttFile?type=AttFile&id=37569"
 HUNAN_REPORTS = {
     2020: "tjfx/tjgb/jjfzgb/202103/t20210316_14837950.html",
     2021: "tjfx/tjgb/jjfzgb/202204/t20220406_22730019.html",
@@ -123,7 +115,7 @@ def baidu_history(store, client):
     pending = [
         (code, name, window, f"{code}:{window or 'live'}:{start}:{end}")
         for code, name in names.items()
-        if code not in {"810000", "820000"}
+        if not code.startswith(("71", "81", "82"))
         for window in windows
     ]
     pending = [item for item in pending if not store.is_done(CATEGORY, source, item[3])]
@@ -209,98 +201,10 @@ def archive_indices(store, client):
         print(f"{source_name}: {count:,} 行", flush=True)
 
 
-def hong_kong_daily(store, client):
-    source = "hk_immd"
-    key = store.end.isoformat()
-    if store.is_done(CATEGORY, source, key):
-        return
-    region = economic_region("city", "810000", "香港特别行政区")
-    totals = {}
-    with client.stream("GET", HK_IMMD_CSV) as response:
-        response.raise_for_status()
-        response.encoding = "utf-8-sig"
-        for item in csv.DictReader(response.iter_lines()):
-            if item["Arrival / Departure"] != "Arrival":
-                continue
-            observed = datetime.strptime(item["Date"], "%d-%m-%Y").date()
-            if store.start <= observed <= store.end:
-                visitors = int(item["Mainland Visitors"]) + int(item["Other Visitors"])
-                totals[observed] = totals.get(observed, 0) + visitors
-    count = store.write(CATEGORY, source, "daily", (
-        {**region, "date": observed, "visitor_count": value} for observed, value in totals.items()
-    ))
-    if count:
-        store.mark_done(CATEGORY, source, [key])
-    print(f"{source}: {count:,} 行", flush=True)
-
-
 def complete_period(store, observed, months):
     end = date(observed.year + (observed.month - 1 + months) // 12,
                (observed.month - 1 + months) % 12 + 1, 1) - timedelta(days=1)
     return store.start <= observed and end <= store.end
-
-
-def hong_kong_statistics(store, client):
-    source = "hk_censtatd"
-    region = economic_region("city", "810000", "香港特别行政区")
-    arrival_records, spending = {}, defaultdict(dict)
-    key = f"{store.start}:{store.end}"
-    if store.is_done(CATEGORY, source, key):
-        return
-    for table in ("650-80001", "650-80003"):
-        response = client.get(HK_CENSTATD_API, params={"id": table, "lang": "en", "full_series": 1})
-        response.raise_for_status()
-        for entry in response.json()["dataSet"]:
-            value = entry["figure"]
-            if entry["REGION"] or not isinstance(value, (int, float)):
-                continue
-            period = entry["period"]
-            observed = date(int(period[:4]), 1 if entry["freq"] == "Y" else int(period[4:6]), 1)
-            if entry["sv"] == "VIS_ARR":
-                arrival_records[observed, entry["freq"]] = int(value)
-            elif entry["sv"] == "DEST_EXP":
-                spending[observed][entry["VISTYPE"]] = value
-
-    for period, frequency, months in (("Y", "yearly", 12), ("M", "monthly", 1)):
-        rows = []
-        for (observed, freq), visitors in arrival_records.items():
-            if period != freq or not complete_period(store, observed, months):
-                continue
-            expenses = spending.get(observed, {})
-            revenue = sum(expenses.values()) * 1_000_000 if freq == "Y" and set(expenses) == {1, 2} else None
-            rows.append({**region, "date": observed, "visitor_count": visitors, "revenue": revenue})
-        print(f"{source}/{frequency}: {store.write(CATEGORY, source, frequency, rows):,} 行", flush=True)
-    if arrival_records:
-        store.mark_done(CATEGORY, source, [key])
-
-
-def macao_statistics(store, client):
-    source = "macao_tourism"
-    region = economic_region("city", "820000", "澳门特别行政区")
-    for period, frequency, months in (("M", "monthly", 1), ("Q", "quarterly", 3), ("Y", "yearly", 12)):
-        key = f"{frequency}:{store.start}:{store.end}"
-        if store.is_done(CATEGORY, source, key):
-            continue
-        start = ((store.start.year - 1999) * 12 + store.start.month - 1) // months + 1
-        end = ((store.end.year - 1999) * 12 + store.end.month - 1) // months + 1
-        url = f"{MACAO_VISITORS}?periodtype={period}&start={start}&end={end}&csv&lang=E"
-        with client.stream("GET", url) as response:
-            response.raise_for_status()
-            response.encoding = "utf-8-sig"
-            rows = []
-            for entry in csv.DictReader(response.iter_lines()):
-                if entry["Source Markets"] != "Total" or not entry["Total"].isdigit():
-                    continue
-                month = int(entry["Month"]) if period == "M" else 1
-                if period == "Q":
-                    month = 3 * (int(entry["Quarter"]) - 1) + 1
-                observed = date(int(entry["Year"]), month, 1)
-                if complete_period(store, observed, months):
-                    rows.append({**region, "date": observed, "visitor_count": int(entry["Total"])})
-        count = store.write(CATEGORY, source, frequency, rows)
-        if count:
-            store.mark_done(CATEGORY, source, [key])
-        print(f"{source}/{frequency}: {count:,} 行", flush=True)
 
 
 def page_text(markup):
@@ -658,118 +562,24 @@ def hunan_city_tourism(store, client):
             print(f"{source} {name} {observed.year}: {status}，保留断点", flush=True)
 
 
-def taiwan_scenic(store, client):
-    source = "taiwan_tourism_scenic"
-    key = f"{store.start}:{store.end}"
-    if store.is_done(CATEGORY, source, key):
-        return
-    batch, count = [], 0
-    with client.stream("GET", TAIWAN_SCENIC_CSV) as response:
-        response.raise_for_status()
-        response.encoding = "utf-8-sig"
-        for entry in csv.DictReader(response.iter_lines()):
-            year = int(entry["年別"])
-            if not store.start.year <= year <= store.end.year:
-                continue
-            area, site, detail = (entry[field].strip() for field in ("縣市別", "觀光遊憩區", "細分"))
-            if not site:
-                continue
-            local_key = blake2s(f"{area}\0{site}\0{detail}".encode(), digest_size=8).hexdigest()
-            place = {
-                "entity_id": f"tourism:tw-scenic-{local_key}",
-                "name": f"{site}／{detail}" if detail else site,
-                "category": entry["類型"],
-                "city": entry["縣市"] or None,
-            }
-            for month in range(1, 13):
-                observed = date(year, month, 1)
-                raw = (entry[f"{month}月"] or "").strip().replace(",", "")
-                if raw.isdigit() and complete_period(store, observed, 1):
-                    batch.append({**place, "date": observed, "visitor_count": int(raw)})
-            if len(batch) >= 12000:
-                count += store.write(CATEGORY, source, "monthly", batch)
-                batch.clear()
-    count += store.write(CATEGORY, source, "monthly", batch)
-    if count:
-        store.mark_done(CATEGORY, source, [key])
-    print(f"{source}: {count:,} 行", flush=True)
-
-
-def taiwan_east_coast(store, client):
-    source = "taiwan_east_coast"
-    if store.is_done(CATEGORY, source, TAIWAN_EAST_COAST):
-        return
-    response = client.get(TAIWAN_EAST_COAST)
-    response.raise_for_status()
-    with ZipFile(io.BytesIO(response.content)) as workbook:
-        root = ElementTree.fromstring(workbook.read("content.xml"))
-    table_ns = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
-    with store.connect() as connection:
-        reference = connection.execute("""
-            SELECT DISTINCT entity_id, name, city
-            FROM tourism
-            WHERE source = 'taiwan_tourism_scenic' AND city IN ('臺東縣', '花蓮縣')
-        """).fetchall()
-    matches = defaultdict(set)
-    for entity_id, name, city in reference:
-        matches[name.split("／")[-1]].add((entity_id, city))
-    rows = []
-    for sheet in root.iter(table_ns + "table"):
-        name = sheet.get(table_ns + "name", "")
-        years = {}
-        identity = matches[name]
-        if len(identity) == 1:
-            entity_id, city = next(iter(identity))
-        else:
-            code = blake2s(name.encode(), digest_size=8).hexdigest()
-            entity_id, city = f"tourism:tw-east-coast-{code}", None
-        for table_row in sheet.findall(table_ns + "table-row"):
-            cells = []
-            for cell in table_row:
-                value = "".join(cell.itertext()).strip().replace(",", "")
-                repeat = int(cell.get(table_ns + "number-columns-repeated", 1))
-                cells.extend([value] * min(repeat, 65 - len(cells)))
-                if len(cells) >= 65:
-                    break
-            if not cells:
-                continue
-            if cells[0] == "年":
-                years = {
-                    column: int(year) + 1911 for column, year in enumerate(cells)
-                    if year.isdigit() and store.start.year <= int(year) + 1911 <= store.end.year
-                }
-            elif cells[0].isdigit() and 1 <= int(cells[0]) <= 12:
-                for column, year in years.items():
-                    observed = date(year, int(cells[0]), 1)
-                    if column < len(cells) and cells[column].isdigit() and complete_period(store, observed, 1):
-                        rows.append({
-                            "entity_id": entity_id,
-                            "name": "东部海岸国家风景区合计" if name == "各年月總遊客量" else name,
-                            "category": "景区合计" if name == "各年月總遊客量" else "景区",
-                            "city": city,
-                            "date": observed,
-                            "visitor_count": int(cells[column]),
-                        })
-    count = store.write(CATEGORY, source, "monthly", rows)
-    if count:
-        store.mark_done(CATEGORY, source, [TAIWAN_EAST_COAST])
-    print(f"{source}: {count:,} 行", flush=True)
-
-
 def collect(store, sources):
+    from scripts.economic_tourism_cn import (
+        baidu_zenodo, hainan_monthly, hunan_baseline, mct_bulletins, regional_bulletins,
+    )
+
     tasks = {
+        "baiduqianxi_zenodo_in": baidu_zenodo,
+        "mct_a_scenic": lambda store, client: mct_bulletins(store, client, "tourism"),
+        "local_tourism_bulletins": regional_bulletins,
+        "hainan_tourism_monthly": hainan_monthly,
+        "hunan_city_official_2023": hunan_baseline,
         "baiduqianxi": baidu_history,
         "baiduqianxi_harvard": archive_indices,
-        "hk_immd": hong_kong_daily,
-        "hk_censtatd": hong_kong_statistics,
-        "macao_tourism": macao_statistics,
         "mct_domestic_survey": mct_national,
         "mct_travel_agency": mct_agencies,
         "mct_holidays": mct_holidays,
         "local_tourism_official": local_tourism,
         "hunan_city_bulletins": hunan_city_tourism,
-        "taiwan_tourism_scenic": taiwan_scenic,
-        "taiwan_east_coast": taiwan_east_coast,
     }
     if sources and sources - tasks.keys():
         raise ValueError(f"未知旅游数据源：{', '.join(sorted(sources - tasks.keys()))}")

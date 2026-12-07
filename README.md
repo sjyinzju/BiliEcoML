@@ -17,20 +17,23 @@
 
 EconomicData 按类别、来源、实际统计频率和统计期起始年月组织，路径为 `EconomicData/{category}/{source}/{frequency}/{year}/{year_month}.parquet`。周、月、季度和年度指标保留原统计频率。同一经济对象跨来源复用 `category:object_key`。
 
-经济需求字段、来源和缺失值规则见 [configs/economic_schema.yaml](configs/economic_schema.yaml)。本轮采集游戏、旅游、活动和服务。CnOpenData 来源关闭。各来源口径、字段完整率和历史覆盖见[经济需求采集报告](reports/economic_collection_2026-12-06.md)。
+经济需求发生地限定为中国大陆。字段和来源口径见 [configs/economic_schema.yaml](configs/economic_schema.yaml)，历史覆盖、质量检查和可用的实证样本见 [经济需求采集报告](reports/economic_collection.md)。价格作为控制变量。Steam 全球在线人数和按简体中文筛选的评价量保存在原 Parquet 分区，可通过 DuckDB 的 `games_auxiliary` 查询。
 
-在项目根目录执行采集、续采和查询。每次指定一个类别，可用一个或多个 `--source` 选择来源。
+在项目根目录按类别采集。支持重复指定 `--source`、`--year` 或 `--object`。指定对象时使用完整的 `entity_id`。采集进度保存在本地，更新后可以继续执行同一命令。
 
 ~~~powershell
-.\.venv\Scripts\python.exe -X utf8 -B -m scripts.collect_economic games
-.\.venv\Scripts\python.exe -X utf8 -B -m scripts.collect_economic tourism
-.\.venv\Scripts\python.exe -X utf8 -B -m scripts.collect_economic events
-.\.venv\Scripts\python.exe -X utf8 -B -m scripts.collect_economic services
-.\.venv\Scripts\python.exe -X utf8 -B -m scripts.collect_economic audit
-.\.venv\Scripts\python.exe -X utf8 -B -m scripts.collect_economic query "SELECT source, frequency, count(*) FROM services GROUP BY ALL"
+$py = '.\.venv\Scripts\python.exe'
+& $py -X utf8 -B -m scripts.collect_economic products
+& $py -X utf8 -B -m scripts.collect_economic games
+& $py -X utf8 -B -m scripts.collect_economic movies --source endata_cn_monthly
+& $py -X utf8 -B -m scripts.collect_economic tourism --source hainan_tourism_monthly --year 2024
+& $py -X utf8 -B -m scripts.collect_economic events --source cfl_fbref_attendance
+& $py -X utf8 -B -m scripts.collect_economic services --source mot_province_urban
+& $py -X utf8 -B -m scripts.collect_economic audit
+& $py -X utf8 -B -m scripts.collect_economic query "SELECT source, frequency, count(*) FROM services GROUP BY ALL"
 ~~~
 
-采集按来源和实际统计频率更新分区。同一分区以 entity_id 和 date 去重，成功写入后记录断点。DuckDB 查询在六张经济数据表中附带来源和频率列。发行、赛程和活动票价等资料保留其原始口径，经济需求字段有值时才纳入相应指标。数据与续采状态保存在本地。
+中超历史归档读取使用 Rscript。海南统计月报和心动财报的文本提取使用 `pdftotext`。同一来源和频率以对象 ID 和统计期起日为键去重。跨来源观测保留出处，实证时按定义挑选序列。六张 DuckDB 表附带来源和频率。数据与续采断点保存在本地。
 
 TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起止日期，`trend_links` 用 `trend_id` 与 `entity_type`、`entity_id` 关联 B 站视频和经济对象，支持多对多关系。视频使用 BVID，经济对象使用统一 ID。字段和存储规则见 [configs/research.yaml](configs/research.yaml)。
 

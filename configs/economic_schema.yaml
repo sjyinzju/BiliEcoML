@@ -12,7 +12,16 @@ storage:
   dedup_key: [entity_id, date]
   missing_value: null
 collection:
-  scope: 全部可获得且符合研究期的经济对象与历史观测
+  scope: 中国大陆发生的经济需求与相关市场观测
+  region: CN-mainland
+  auxiliary_sources:
+    games: [steamcharts_avg, steamcharts_peak, ragequit_valve_peak, game_census_peak, steam_schinese_buyers]
+  retired_sources:
+    games: [open_steamdb_itad_us_usd]
+    tourism: [hk_immd, hk_censtatd, macao_tourism, taiwan_tourism_scenic, taiwan_east_coast]
+    events: [jleague_official]
+    services: [city_statistics_hk, hotels_macao_dsec, hotels_macao_mha, hotels_taiwan_mota, metro_hk_td,
+      metro_macao_lrt_avg, metro_taipei_daily, metro_taipei_monthly]
   frequencies: [daily, weekly, monthly, quarterly, yearly, irregular]
   preferred_frequencies: [daily, weekly, monthly]
   paid_access: false
@@ -24,12 +33,16 @@ collection:
     - 仅在确认观测覆盖的情况下记录零值；访问受限或缺失保留为空。
     - 不保存评价正文、用户身份、商品图片、网页原件等非必要内容。
     - 活动仅有名称、日期或票价时作为对象信息，不视为实际需求观测。
-    - 评价量、在线人数、迁徙指数分别作为代理指标，不视为销量或游客人数。
+    - 明确大陆地域的评价量、在线人数、迁徙及出行强度用作代理。全球在线与简体中文 Steam 评价为辅助资料。
     - 遵守数据许可、访问权限和接口限额，不启动付费服务。
     - 潮流关系在后续 TrendData 生成，不依据经济结果筛选采集对象。
 tables:
   products:
     unit: 商品-统计期
+    audit:
+      actual: [sales_volume, sales_amount]
+      proxy: []
+      control: [price]
     fields:
       entity_id: string
       name: string
@@ -42,6 +55,10 @@ tables:
       sales_amount: float64
       price: float64
     sources:
+      nbs_goods_retail:
+        enabled: true
+        url: https://www.stats.gov.cn/sj/zxfb/
+        note: 大陆限额以上单位按商品类别公布的实际零售额，人民币元。1 至 2 月合计独立保留。
       cnopendata:
         enabled: false
         url: https://www.cnopendata.com/data/m/recent/E-commerce.html
@@ -49,6 +66,10 @@ tables:
         note: 待用户提供授权数据；IP及联名属性后续提取。
   games:
     unit: 游戏-统计期
+    audit:
+      actual: [sales_volume, revenue, downloads]
+      proxy: [active_players, new_reviews]
+      control: [price]
     fields:
       entity_id: string
       name: string
@@ -62,23 +83,39 @@ tables:
       downloads: int64
       price: float64
     sources:
+      open_steamdb_itad_cn_cny:
+        enabled: true
+        url: https://github.com/LOVAHE/Open-SteamDB
+        note: Steam 中国市场 CNY 报价及促销点位。价格属于控制变量，按实际记录日期保存。
+      cgigc_cn_sales:
+        enabled: true
+        url: https://www.cgigc.com.cn/
+        note: 游戏工委发布的国内市场和细分市场实际销售收入。半年值为原统计区间。
+      xd_hkex_cn:
+        enabled: true
+        url: https://www.hkexnews.hk/
+        note: 心动集团中国大陆游戏运营确认收入，以及 TapTap 中国版平均月活跃用户。分开保存发布口径。
       steam:
         enabled: true
         url: https://partner.steamgames.com/doc/store/getreviews
-        targets: [游戏ID, 名称, 游戏类别, 发售日期, 新增评价量]
-        note: 优先简体中文购买者评价，按真实发表日期聚合；语言不等于国籍。去重后仅保存计数，区分评价口径；当前价格不得回填历史。
+        targets: [游戏ID, 名称, 游戏类别, 发售日期, 简体中文新增评价量]
+        note: 全球语言筛选的辅助资料，按简体中文购买者实际发表日期聚合。去重后仅保存计数，区分评价口径；当前价格不得回填历史。
       steamcharts:
         enabled: true
         url: https://steamcharts.com/
         targets: [历史在线玩家]
-        note: 保留实际统计频率与平均/峰值口径，分开存储。
+        note: 全球辅助资料，平均和峰值分别保存。
       gamalytic:
         enabled: true
         url: https://api.gamalytic.com/reference/
-        targets: [可访问的历史在线人数, 价格, 销量估计, 收入估计]
-        note: 仅使用免费权限及配额，历史权限不足则跳过对应指标。
+        targets: [既有游戏目录、发行日期及品类]
+        note: 复用已经采集的目录。匿名历史接口权限不足。
   movies:
     unit: 电影-统计期
+    audit:
+      actual: [box_office, audience_count, occupancy_rate]
+      proxy: []
+      control: [screening_count]
     fields:
       entity_id: string
       name: string
@@ -90,12 +127,24 @@ tables:
       screening_count: int64
       occupancy_rate: float64
     sources:
+      endata_cn_monthly:
+        enabled: true
+        url: https://ys.endata.cn/BoxOffice/Movie
+        note: 大陆院线单片当月含服务费票房、观影人次、放映场次。上游公映日期保留，涉及点映、调档和重映的片名需核实发行时间。
+      film_fund_daily_archive:
+        enabled: true
+        url: https://www.aixbbs.com/boxoffice/daily/
+        note: 国家电影专资办公开数据的历史转录，保留日大盘和存档内的单片榜。排除标记为未完成的日期。
       cnopendata:
         enabled: false
         url: https://www.cnopendata.com/data/m/recent/movie-box-office.html
         targets: [电影基本信息, 日票房, 排片, 观影人次, 上座率]
   tourism:
     unit: 地区或景区-统计期
+    audit:
+      actual: [visitor_count, revenue]
+      proxy: [migration_in, travel_activity]
+      control: []
     fields:
       entity_id: string
       name: string
@@ -107,6 +156,22 @@ tables:
       travel_activity: float64
       revenue: float64
     sources:
+      baiduqianxi_zenodo_in:
+        enabled: true
+        url: https://doi.org/10.5281/zenodo.17852176
+        note: 研究者保存的百度历史日度迁入规模指数，独立于官方接口和 Harvard 档案。
+      hainan_tourism_monthly:
+        enabled: true
+        url: https://stats.hainan.gov.cn/tjj/tjsu/jdsj/
+        note: 海南统计月报明确列出的当月接待人数及旅游花费，区分全域、国内和过夜游客。
+      mct_a_scenic:
+        enabled: true
+        url: https://zwgk.mct.gov.cn/zfxxgkml/tjxx/
+        note: 文化和旅游部公布的大陆 A 级景区年度游客人次及收入。
+      hunan_city_official_2023:
+        enabled: true
+        url: https://www.hunan.gov.cn/zqt/zcsd/202405/t20240506_33292610.html
+        note: 湖南市州 2023 年官方统计基期，后续目标和规划列排除。
       baiduqianxi:
         enabled: true
         url: https://github.com/baisebaoma/baiduqianxi
@@ -118,6 +183,10 @@ tables:
         note: 文旅部门公开统计，按原统计期保存。
   events:
     unit: 活动或赛事-统计期
+    audit:
+      actual: [tickets_sold, attendance, revenue]
+      proxy: []
+      control: [price]
     fields:
       entity_id: string
       name: string
@@ -131,6 +200,14 @@ tables:
       revenue: float64
       price: float64
     sources:
+      cfl_schedule:
+        enabled: true
+        url: https://www.cfl-china.cn/zh/fixtures/list.html
+        note: 已完成的中超、中甲、中乙和青年联赛赛程及可识别举办城市。
+      cfl_fbref_attendance:
+        enabled: true
+        url: https://github.com/JaseZiv/worldfootballR_data/releases/tag/match_results
+        note: FBref 比赛归档中的实际入场人数，逐场核对中足联赛历后沿用正式比赛 ID。
       cnopendata:
         enabled: false
         url: https://www.cnopendata.com/catalogs/pe
@@ -149,6 +226,10 @@ tables:
         note: 公开历史公告；仅活动元数据不能作为需求标签，预计人数与实际人数分开。
   services:
     unit: 服务对象-统计期
+    audit:
+      actual: [order_count, revenue, visitor_count, occupancy_rate]
+      proxy: [review_count]
+      control: [price]
     fields:
       entity_id: string
       name: string
@@ -162,6 +243,45 @@ tables:
       occupancy_rate: float64
       review_count: int64
     sources:
+      mot_province_urban:
+        enabled: true
+        url: https://www.mot.gov.cn/shuju/tongjishuju/chengshikeyun/
+        note: 省级城市客运量。相邻同年度公布累计数相减得到月份流量，1 至 2 月合计独立保存。
+        attachments:
+          '2024-02-01': https://xxgk.mot.gov.cn/jigou/zhghs/202403/P020240411342981877661.pdf
+          '2024-03-01': https://xxgk.mot.gov.cn/jigou/zhghs/202404/P020240429568228044287.pdf
+          '2024-04-01': https://xxgk.mot.gov.cn/jigou/zhghs/202405/P020240528335907924671.pdf
+          '2024-05-01': https://xxgk.mot.gov.cn/jigou/zhghs/202406/P020240628502278206426.pdf
+          '2024-06-01': https://xxgk.mot.gov.cn/jigou/zhghs/202407/P020240726313068727615.pdf
+          '2024-07-01': https://xxgk.mot.gov.cn/jigou/zhghs/202408/P020240830509447743026.pdf
+          '2024-08-01': https://xxgk.mot.gov.cn/jigou/zhghs/202409/P020240929341986538838.pdf
+          '2024-09-01': https://xxgk.mot.gov.cn/jigou/zhghs/202410/P020241031537022230703.pdf
+          '2024-10-01': https://xxgk.mot.gov.cn/jigou/zhghs/202411/P020241127568567637675.pdf
+          '2024-11-01': https://xxgk.mot.gov.cn/jigou/zhghs/202412/P020241224526637195112.pdf
+          '2024-12-01': https://xxgk.mot.gov.cn/jigou/zhghs/202503/P020250326534548574223.pdf
+          '2025-02-01': https://xxgk.mot.gov.cn/jigou/zhghs/202503/P020250326650079233643.pdf
+          '2025-03-01': https://xxgk.mot.gov.cn/jigou/zhghs/202504/P020250429516298350373.pdf
+          '2025-04-01': https://xxgk.mot.gov.cn/jigou/zhghs/202505/P020250530454554597250.pdf
+          '2025-05-01': https://xxgk.mot.gov.cn/jigou/zhghs/202506/P020250630539581060589.pdf
+          '2025-06-01': https://xxgk.mot.gov.cn/jigou/zhghs/202507/P020250725555694571990.pdf
+          '2025-07-01': https://xxgk.mot.gov.cn/jigou/zhghs/202508/P020250827541568316672.pdf
+          '2025-08-01': https://xxgk.mot.gov.cn/jigou/zhghs/202509/P020250930550971385315.xlsx
+      mot_center_urban:
+        enabled: true
+        url: https://www.camet.org.cn/xytj/ysfw/6502.shtml
+        note: 交通运输部中心城市公开附表中的本月轨道、公交客运量。
+      camet_city_rail:
+        enabled: true
+        url: https://www.camet.org.cn/xytj/
+        note: 协会各城市全制式轨道年度总客运量，与年度日均客流口径独立。
+      shenzhen_catering_annual:
+        enabled: true
+        url: https://www.sz.gov.cn/cn/xxgk/zfxxgj/tjsj/tjgb/
+        note: 深圳年度统计公报的全口径餐饮收入，保留各年公布值及其统计口径。
+      mct_cultural_visits:
+        enabled: true
+        url: https://zwgk.mct.gov.cn/zfxxgkml/tjxx/
+        note: 部门统计公报明确披露的人次或场馆观众数。
       metrodb:
         enabled: true
         url: https://metrodb.org/

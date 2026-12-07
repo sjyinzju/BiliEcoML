@@ -29,8 +29,6 @@ METRODB = "https://metrodb.org/"
 METROWATCH = "https://metrowatch.net/"
 NBS_ARCHIVE = "https://www.stats.gov.cn/sj/zxfb/"
 MOT_ARCHIVE = "https://www.mot.gov.cn/shuju/fenxigongbao/yunlifenxi/"
-HK_RAIL = "https://www.td.gov.hk/datagovhk_tis/mttd-csv/en/table21_eng.csv"
-HK_RESTAURANTS = "https://www.censtatd.gov.hk/api/get.php?id=625-68003&lang=en&full_series=1"
 SZ_RAIL = "https://www.szmc.net/shentieyunying/yunyingfuwu/meiyuekeliu/"
 CITY_CODES = dict(item.split(":") for item in """
 北京:110000 天津:120000 上海:310000 重庆:500000 石家庄:130100 唐山:130200 秦皇岛:130300
@@ -340,29 +338,6 @@ def collect_national_rail(store, client):
             print(f"{source} {observed} {exc}", flush=True)
 
 
-def collect_hk_rail(store, client):
-    source = "metro_hk_td"
-    if store.is_done(CATEGORY, source, HK_RAIL):
-        return
-    modes = {"Local": ("metro-810000", "港铁线路"), "Airport": ("rail-810000-airport", "港铁机场快线"),
-             "LRT": ("rail-810000-light-rail", "香港轻铁")}
-    rows = []
-    with client.stream("GET", HK_RAIL) as response:
-        response.raise_for_status()
-        lines = response.iter_lines()
-        for row in csv.DictReader(chain([next(lines).lstrip("\ufeff")], lines)):
-            if row["TTD_PTO_CODE"] != "MTRC" or row["RAIL_LINE"] not in modes:
-                continue
-            count = number(row["PAX"])
-            if count is not None:
-                key, name = modes[row["RAIL_LINE"]]
-                month = row["YR_MTH"]
-                rows.append(dict(entity_id=f"services:{key}", name=name, category="城市轨道交通", city="香港",
-                                 date=date(int(month[:4]), int(month[4:]), 1), visitor_count=int(count * 1_000)))
-    if store.write(CATEGORY, source, "monthly", rows):
-        store.mark_done(CATEGORY, source, [HK_RAIL])
-
-
 def collect_shenzhen_rail(store, client):
     source = "metro_shenzhen_operator"
     if store.is_done(CATEGORY, source, SZ_RAIL):
@@ -384,27 +359,6 @@ def collect_shenzhen_rail(store, client):
         store.mark_done(CATEGORY, source, [SZ_RAIL])
 
 
-def collect_hk_catering(store, client):
-    source = "city_statistics_hk"
-    if store.is_done(CATEGORY, source, HK_RESTAURANTS):
-        return
-    response = client.get(HK_RESTAURANTS)
-    response.raise_for_status()
-    rows = []
-    for entry in response.json()["dataSet"]:
-        if entry["sv"] != "VAL_RR" or entry["freq"] != "Q" or not isinstance(entry["figure"], (int, float)):
-            continue
-        period = entry["period"]
-        year, month = int(period[:4]), int(period[4:6])
-        if date(year, month, monthrange(year, month)[1]) > store.end:
-            continue
-        group = entry["REST_GRP"] or "all"
-        rows.append(dict(entity_id=f"services:catering-810000-{group}", name=f"香港餐饮 {entry['REST_GRPDesc']}",
-                         category="餐饮", city="香港", date=date(year, month - 2, 1), revenue=entry["figure"] * 1_000_000))
-    if store.write(CATEGORY, source, "quarterly", rows):
-        store.mark_done(CATEGORY, source, [HK_RESTAURANTS])
-
-
 def catering_record(observed, amount, limited=False):
     label = "限额以上单位餐饮" if limited else "餐饮"
     key = "catering-above-threshold-china" if limited else "catering-china"
@@ -412,12 +366,12 @@ def catering_record(observed, amount, limited=False):
                 date=observed, revenue=float(amount * 100_000_000))
 
 
-def retail_table_rows(page, year, month):
+def published_retail(page, year, month):
     page = BeautifulSoup(page, "html.parser")
     columns = {}
     for table in page.find_all("table"):
         cells = [[re.sub(r"\s+", "", cell.get_text()) for cell in tr.find_all(["th", "td"], recursive=False)]
-                 for tr in table.find_all("tr")]
+                 for tr in table.find_all("tr") if tr.find_parent("table") is table]
         for header in cells[:5]:
             labels = [re.sub(r"[—－–−]", "-", label) for label in header]
             if not labels or not any(label in {"指标", "指 标"} for label in labels):
@@ -432,17 +386,22 @@ def retail_table_rows(page, year, month):
             if columns:
                 break
         for row in cells:
-            if not row or not (row[0] == "餐饮收入" or ("限额以上" in row[0] and row[0].endswith("餐饮收入"))):
+            if not row:
                 continue
             for index, (frequency, observed) in columns.items():
                 amount = number(row[index]) if index < len(row) else None
                 if amount is not None:
-                    yield frequency, catering_record(observed, amount, "限额以上" in row[0])
+                    yield row[0], frequency, observed, amount
         columns.clear()
 
 
-def collect_catering(store, client):
-    source = "city_statistics"
+def retail_table_rows(page, year, month):
+    for label, frequency, observed, amount in published_retail(page, year, month):
+        if label == "餐饮收入" or ("限额以上" in label and label.endswith("餐饮收入")):
+            yield frequency, catering_record(observed, amount, "限额以上" in label)
+
+
+def retail_reports(store, client):
     reports = {
         date(2020, 3, 1): "https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202004/t20200417_1767690.html",
         date(2020, 6, 1): "https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1900784.html",
@@ -459,6 +418,12 @@ def collect_catering(store, client):
             observed = date(int(period[1]), int(period[2] or "12"), 1)
             if store.start <= observed <= store.end:
                 reports[observed] = url
+    return {period: url for period, url in reports.items() if store.start <= period <= store.end}
+
+
+def collect_catering(store, client):
+    source = "city_statistics"
+    reports = retail_reports(store, client)
     for observed, url in sorted(reports.items()):
         if store.is_done(CATEGORY, source, url):
             continue
@@ -505,17 +470,18 @@ def hotel_bulletins(store, client):
 
 
 def collect(store, sources):
+    from scripts.economic_tourism_cn import mct_bulletins
+
     handlers = {
+        "mct_cultural_visits": lambda store, client: mct_bulletins(store, client, "services"),
         "metro_official": collect_transport_archive,
         "metrodb": collect_metrodb,
         "metrowatch": collect_metrowatch,
         "mct_hotels": collect_hotels,
         "mct_hotel_bulletin": hotel_bulletins,
         "metro_mot": collect_national_rail,
-        "metro_hk_td": collect_hk_rail,
         "metro_shenzhen_operator": collect_shenzhen_rail,
         "city_statistics": collect_catering,
-        "city_statistics_hk": collect_hk_catering,
     }
     with httpx.Client(follow_redirects=True, timeout=15) as client:
         for source, handler in handlers.items():
@@ -524,4 +490,4 @@ def collect(store, sources):
                     handler(store, client)
                 except httpx.HTTPError as exc:
                     print(f"{source} {exc}", flush=True)
-    economic_services_extra.collect(store, sources)
+        economic_services_extra.collect(store, client, sources)
