@@ -2,6 +2,7 @@
 
 import calendar
 import re
+from subprocess import SubprocessError
 from datetime import date, timedelta
 from decimal import Decimal
 from time import sleep
@@ -231,9 +232,17 @@ def daily_archive(store):
 
 
 def collect(store, sources):
-    handlers = {"endata_cn_monthly": endata_monthly, "film_fund_daily_archive": daily_archive}
+    from scripts.economic_movie_history import film_weekly, maoyan_rank
+
+    handlers = {
+        "endata_cn_monthly": endata_monthly, "film_fund_daily_archive": daily_archive,
+        "maoyan_day_rank": maoyan_rank, "film_fund_weekly": film_weekly,
+    }
     if sources and sources - handlers.keys():
         raise ValueError(f"未知电影数据源：{', '.join(sorted(sources - handlers.keys()))}")
     for source, handler in handlers.items():
         if sources is None or source in sources:
-            handler(store)
+            try:
+                handler(store)
+            except (httpx.HTTPError, ValueError, OSError, SubprocessError) as exc:
+                print(f"{source}：{exc}", flush=True)

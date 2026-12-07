@@ -418,6 +418,8 @@ def retail_reports(store, client):
             observed = date(int(period[1]), int(period[2] or "12"), 1)
             if store.start <= observed <= store.end:
                 reports[observed] = url
+    supplements = store.tables["products"]["sources"]["nbs_goods_retail"].get("supplements", {})
+    reports.update({date.fromisoformat(period): url for period, url in supplements.items()})
     return {period: url for period, url in reports.items() if store.start <= period <= store.end}
 
 
@@ -483,7 +485,7 @@ def collect(store, sources):
         "metro_shenzhen_operator": collect_shenzhen_rail,
         "city_statistics": collect_catering,
     }
-    with httpx.Client(follow_redirects=True, timeout=15) as client:
+    with httpx.Client(follow_redirects=True, timeout=15, headers={"User-Agent": "Mozilla/5.0"}) as client:
         for source, handler in handlers.items():
             if sources is None or source in sources:
                 try:

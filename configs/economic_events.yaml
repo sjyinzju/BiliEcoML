@@ -26,6 +26,58 @@ damai:
     dates_url: https://www.mercedes-benzarena.com/newsinfo/217.html
 
 organizer_official:
+  - key: cba-playoffs-2026
+    name: 2025–2026 CBA 季后赛
+    category: 篮球季后赛（公布约数）
+    start: 2026-04-28
+    end: 2026-06-05
+    url: https://www.sport.gov.cn/n20001280/n20067662/n20067613/c29725281/content.html
+    metrics: {attendance: '季后赛33场比赛中，现场观赛总上座人数近(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: kpl-finals-2025
+    name: 2025 王者荣耀 KPL 年度总决赛
+    category: 电竞赛事
+    city: 北京
+    start: 2025-11-08
+    end: 2025-11-08
+    url: https://www.beijing.gov.cn/ywdt/gqrd/202511/t20251111_4277620.html
+    metrics: {attendance: '鸟巢，(?P<amount>\d+)名观众共同创造'}
+  - key: tongzhou-canal-half-2025
+    name: 2025 北京通州运河半程马拉松
+    category: 路跑完赛人数
+    city: 北京
+    start: 2025-11-09
+    end: 2025-11-09
+    url: https://www.bjtzh.gov.cn/bjtz/tspd/tzty/tyxw/2026052215452677097/index.shtml
+    metrics: {attendance: '本次赛事完赛人数共计(?P<amount>\d+)人'}
+  - key: caa-full-marathon-cn
+    name: 中国田协认证马拉松完赛人次
+    category: 路跑完赛人次
+    start: 2023-01-01
+    end: 2023-12-31
+    frequency: yearly
+    url: https://tyj.fj.gov.cn/zwgk/xwzx/sxdt/202403/t20240325_6419010.htm
+    metrics: {attendance: '2023年马拉松项目完赛(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2025-01-01
+    end: 2025-12-31
+    frequency: yearly
+    url: https://wltyj.yangling.gov.cn/dtyw/mtkwl/2011972027096596481.html
+    metrics:
+      attendance: '票房收入616\.55亿元，与2024年同比增长6\.39%；观众人数(?P<amount>[\d.]+)(?P<unit>亿)人次'
+      revenue: '2025年全国营业性演出[（(]不含娱乐场所演出[）)].{0,80}?票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'
+  - key: commercial-performances-shanghai
+    name: 上海营业性演出
+    category: 上海营业性演出
+    city: 上海
+    start: 2025-01-01
+    end: 2025-12-31
+    frequency: yearly
+    url: https://whlyj.sh.gov.cn/cysc/20260213/0590286c68fa4d51a01ce35bb4d8f6f8.html
+    metrics:
+      attendance: '全市举办营业性演出6\.14万场，接待观众(?P<amount>[\d.]+)(?P<unit>万)人次'
+      revenue: '接待观众2684\.80万人次，票房(?P<amount>[\d.]+)(?P<unit>亿)元'
   - key: chinajoy-2024
     name: 2024 ChinaJoy
     category: 数字娱乐展

@@ -3,7 +3,8 @@
 import csv
 from collections import defaultdict
 from datetime import date
-from io import StringIO
+from io import BytesIO, StringIO
+import json
 import os
 from pathlib import Path
 import re
@@ -81,12 +82,20 @@ def venue_city(venue):
     return city or next((city for marker, city in VENUES.items() if city and marker in venue), None)
 
 
-def fixtures(store, client, competitions=LEAGUE_CODES):
+def fixtures(store, client, competitions=LEAGUE_CODES, archive_years=None):
     from scripts.economic_events import CFL, get
+    from scripts.economic_services_extra import public_bytes
+
+    def json_result(endpoint, params):
+        try:
+            return get(client, CFL + endpoint, params=params).json()
+        except httpx.TransportError:
+            url = str(httpx.URL(CFL + endpoint, params=params))
+            return json.loads(public_bytes(client, url))
 
     for competition in competitions:
         try:
-            seasons = get(client, CFL + "tournaments", params={"competition_code": competition}).json()["data"]["dataList"]
+            seasons = json_result("tournaments", {"competition_code": competition})["data"]["dataList"]
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             print(f"中足联赛历 {competition}：{exc}", flush=True)
             continue
@@ -94,14 +103,14 @@ def fixtures(store, client, competitions=LEAGUE_CODES):
             year = season["name"]
             if not year.isdecimal() or not store.start.year <= int(year) <= store.end.year:
                 continue
-            if store.years and int(year) not in store.years:
+            if (store.years and int(year) not in store.years) or (archive_years and int(year) not in archive_years):
                 continue
             params = {
                 "tournament_calendar_id": season["id"], "competition_code": competition,
                 "contestant_id": "", "week": "", "stage_id": "", "curPage": 1, "pageSize": 999,
             }
             try:
-                data = get(client, CFL + "matches/page", params=params).json()["data"]
+                data = json_result("matches/page", params)["data"]
                 games = data["dataList"]
                 if len(games) != int(data.get("count", len(games))):
                     raise ValueError("赛历分页数量不一致")
@@ -231,3 +240,182 @@ def enrich(store, client, sources):
             match_attendance(store, client, seasons)
         except (httpx.HTTPError, FileNotFoundError, subprocess.CalledProcessError, ValueError) as exc:
             print(f"中超历史入场人数：{exc}", flush=True)
+
+
+ATTENDANCE_ARCHIVES = (
+    ("CSL", 2025, "https://m.zhibo8.com/news/web/zuqiu/2025-11-23/69157e5e8e509native.htm"),
+    ("CSL", 2026, "https://m.zhibo8.com/news/web/zuqiu/2026-11-09/6af07baf61c36native.htm"),
+    ("CL1", 2026, "https://harmony-h5.zhibo8.cc/news/web/zuqiu/2026-11-08/6af06f0524a57native.htm"),
+    ("CSL", 2026, "https://m.zhibo8.cc/news/web/zuqiu/2026-11-08/6af06791dbd38native.htm"),
+)
+
+
+def chart_club(value):
+    return re.sub(r"[\W_]", "", normalize("NFKC", value)).removesuffix("足球俱乐部").removesuffix("队")
+
+
+def attendance_chart(lines, width, competition, season, games, team=None):
+    words = [(token, (x + w / 2) / width, (y + h / 2) / width)
+             for line in lines for token, x, y, w, h in line]
+    modern = competition == "CSL" and season == 2026 and team is None
+    if competition == "CL1" or team is not None:
+        round_span, game_span, count_span, tolerance = (0, 0.05), (0.26, 0.54), (0.905, 0.995), 0.009
+    elif modern:
+        round_span, game_span, count_span, tolerance = (0.045, 0.14), (0.16, 0.72), (0.81, 0.97), 0.018
+    else:
+        round_span, game_span, count_span, tolerance = (0.35, 0.442), (0.442, 0.836), (0.84, 0.99), 0.014
+
+    def cell(y, span):
+        return "".join(token for token, x, _ in sorted(
+            [w for w in words if span[0] < w[1] < span[1] and abs(w[2] - y) < tolerance],
+            key=lambda w: w[1],
+        ))
+
+    homes = {chart_club(m["home_contestant_name"]) for m in games}
+    if modern:
+        # The 2026 league graphics put the home team in the heading and the scores in a separate column.
+        upper = {"".join(w[0] for w in line) for line in lines if line and line[0][2] / width < 0.32}
+        teams = {team for team in homes if len(team) >= 2 and any(team in chart_club(line) for line in upper)}
+        home = next(iter(teams)) if len(teams) == 1 else None
+
+    matches = {}
+    for word, x, y in words:
+        if not round_span[0] < x < round_span[1] or not re.fullmatch(r"[1-9]\d?", word):
+            continue
+        if modern and y < 0.66:
+            continue
+        week = int(word)
+        if not 1 <= week <= 30:
+            continue
+        heard = cell(y, count_span).replace(",", "")
+        if not re.fullmatch(r"\d{3,5}", heard) or int(heard) > 80000:
+            continue
+        if team is not None:
+            team_key = chart_club(team)
+            candidates = [m for m in games if m["week"] == week
+                          and team_key in chart_club(m["home_contestant_name"])]
+            raw_date = re.search(r"(\d{1,2})月(\d{1,2})", cell(y, (0.09, 0.188)))
+            if raw_date:
+                signature = f"{season}-{int(raw_date[1]):02d}-{int(raw_date[2]):02d}"
+                candidates = [m for m in candidates if m["local_date"] == signature]
+            if len(candidates) == 1:
+                matches[candidates[0]["id"]] = int(heard)
+            continue
+        line = normalize("NFKC", cell(y, game_span))
+        score_pattern = r"(?<!\d)(\d{1,2})[-–−—:一·.](\d{1,2})(?!\d)"
+        score = re.search(score_pattern + ("$" if modern else ""), line)
+        if not score:
+            continue
+        same_score = [m for m in games
+                      if (m.get("ft_home_score"), m.get("ft_away_score")) == (int(score[1]), int(score[2]))]
+        if modern:
+            target = re.match(r"(\d{1,2})[.,·](\d{1,2})", line)
+            if not target:
+                continue
+            signature = f"{season}-{int(target[1]):02d}-{int(target[2]):02d}"
+            away = chart_club(line[target.end():score.start()])
+            candidates = [
+                m for m in same_score if m["week"] == week and m["local_date"] == signature
+                and (chart_club(m["home_contestant_name"]) == home
+                     or len(away) >= 2 and away in chart_club(m["away_contestant_name"]))
+            ]
+        else:
+            left, right = chart_club(line[:score.start()]), chart_club(line[score.end():])
+            def compatible(actual, observed):
+                key = chart_club(actual)
+                return key in observed or len(observed) >= 3 and observed in key
+            paired = [m for m in same_score if compatible(m["home_contestant_name"], left)
+                      and compatible(m["away_contestant_name"], right)]
+            candidates = [m for m in paired if m.get("week") == week] or paired
+        if len(candidates) == 1:
+            match = candidates[0]
+            matches[match["id"]] = int(heard)
+    return matches
+
+
+def collect_attendance_charts(store, client):
+    if os.name != "nt":
+        print("cfl_attendance_archives 读取图表需要 Windows OCR", flush=True)
+        return
+    from PIL import Image, ImageOps
+    from bs4 import BeautifulSoup
+    from urllib.parse import urljoin
+    from scripts.economic_ocr import read_ocr
+
+    source = "cfl_attendance_archives"
+    with store.connect() as con:
+        known = dict(con.sql("""
+            SELECT entity_id, attendance FROM events
+            WHERE starts_with(entity_id, 'events:cfl-') AND attendance IS NOT NULL
+        """).fetchall())
+    def checkpoint(competition, url):
+        return f"{url}#club-table" if competition == "CL1" else url
+
+    archives = [(competition, year, url) for competition, year, url in ATTENDANCE_ARCHIVES
+                if store.start.year <= year <= store.end.year and (not store.years or year in store.years)
+                and not store.is_done("events", source, checkpoint(competition, url))]
+    if not archives:
+        return
+    archive_years = {year for _, year, _ in archives}
+    seasons = {(league, int(filing["name"])): games
+               for league, filing, games in fixtures(store, client, ("CSL", "CL1"), archive_years)}
+    for competition, year, url in archives:
+        games = [m for m in seasons.get((competition, year), []) if m["local_date"][:4] == str(year)]
+        by_id = {match["id"]: match for match in games}
+        if not games:
+            continue
+        try:
+            page = BeautifulSoup(client.get(url).raise_for_status().content, "html.parser")
+            charts_with_clubs = {}
+            for div in page.select("div.img_wrap[data]"):
+                if "uploads/" not in div["data"]:
+                    continue
+                image_url = urljoin(url, div["data"]).replace("http://", "https://", 1)
+                caption = div.find_previous("p")
+                club_label = re.fullmatch(r"2026赛季中[甲超]联赛(.+?)现场观众人数统计。合计(\d+)人，场均\d+人。",
+                                          caption.get_text("", strip=True) if caption else "")
+                charts_with_clubs[image_url] = (club_label[1], int(club_label[2])) if club_label else (None, None)
+            urls = list(charts_with_clubs)
+            counts = {}
+            store.state_dir.mkdir(parents=True, exist_ok=True)
+            for start in range(0, len(urls), 8):
+                with TemporaryDirectory(prefix="cfl-ocr-", dir=store.state_dir) as folder:
+                    temp, files = Path(folder), []
+                    for i, image_url in enumerate(urls[start:start + 8]):
+                        try:
+                            team, total = charts_with_clubs[image_url]
+                            bitmap = Image.open(BytesIO(client.get(image_url).raise_for_status().content))
+                            with bitmap:
+                                gray = ImageOps.grayscale(bitmap)
+                                for variant, width in enumerate((1550, 2000)):
+                                    path = temp / f"{i}-{variant}.png"
+                                    height = min(3900, round(gray.height * width / gray.width))
+                                    rend = gray if variant == 0 else ImageOps.autocontrast(gray, cutoff=0.5)
+                                    rend.resize((width, height), Image.Resampling.LANCZOS).save(path)
+                                    files.append((path, width, team, total))
+                        except (httpx.HTTPError, OSError) as exc:
+                            print(f"{source} 图表 {i + start + 1}：{exc}", flush=True)
+                    if not files:
+                        continue
+                    charts = read_ocr([path for path, _, _, _ in files], temp)
+                    parsed = [attendance_chart(chart, width, competition, year, games, team)
+                              for chart, (_, width, team, _) in zip(charts, files)]
+                    for first, second, (_, _, _, total) in zip(parsed[::2], parsed[1::2], files[::2]):
+                        shared = {match_id: value for match_id, value in first.items() if second.get(match_id) == value}
+                        if total is not None and (sum(shared.values()) > total or len(shared) == 15 and sum(shared.values()) != total):
+                            continue
+                        for match_id, value in shared.items():
+                            counts.setdefault(match_id, set()).add(value)
+            agreed = {match_id: next(iter(values)) for match_id, values in counts.items() if len(values) == 1}
+            comparisons = [(value, known[f"events:cfl-{match_id}"]) for match_id, value in agreed.items()
+                           if f"events:cfl-{match_id}" in known]
+            rows = [cf_event(by_id[match_id], attendance=value) for match_id, value in agreed.items()
+                    if f"events:cfl-{match_id}" not in known]
+            written = store.write("events", source, "irregular", rows)
+            if agreed:
+                store.mark_done("events", source, [checkpoint(competition, url)])
+            matches = sum(value == baseline for value, baseline in comparisons)
+            print(f"{source} {competition} {year}：原表匹配 {len(agreed)} 场，"
+                  f"旧库可比一致 {matches}/{len(comparisons)}，新增 {written} 场", flush=True)
+        except (httpx.HTTPError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"{source} {competition} {year}：{exc}", flush=True)

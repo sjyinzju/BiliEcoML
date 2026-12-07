@@ -59,6 +59,23 @@ tables:
         enabled: true
         url: https://www.stats.gov.cn/sj/zxfb/
         note: 大陆限额以上单位按商品类别公布的实际零售额，人民币元。1 至 2 月合计独立保留。
+        supplements:
+          '2020-02-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202003/t20200316_1767770.html
+          '2020-04-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1900722.html
+          '2020-05-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1900757.html
+          '2020-08-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202009/t20200915_1789635.html
+          '2020-09-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202010/t20201019_1794683.html
+          '2020-10-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1900912.html
+          '2020-11-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1900936.html
+          '2021-02-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202103/t20210315_1814765.html
+          '2021-03-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1901050.html
+          '2021-06-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1901158.html
+          '2021-08-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202109/t20210915_1822095.html
+          '2021-09-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1901244.html
+          '2021-11-01': https://www.stats.gov.cn/sj/zxfb/202302/t20230203_1901308.html
+          '2022-03-01': https://www.stats.gov.cn/xxgk/sjfb/zxfb2020/202204/t20220418_1829719.html
+          '2023-06-01': https://www.stats.gov.cn/sj/zxfb/202307/t20230715_1941269.html
+          '2026-06-01': https://www.stats.gov.cn/sj/zxfb/202607/t20260715_1964127.html
       cnopendata:
         enabled: false
         url: https://www.cnopendata.com/data/m/recent/E-commerce.html
@@ -91,6 +108,14 @@ tables:
         enabled: true
         url: https://www.cgigc.com.cn/
         note: 游戏工委发布的国内市场和细分市场实际销售收入。半年值为原统计区间。
+      gbit_cn_game_financials:
+        enabled: true
+        url: https://static.cninfo.com.cn/finalpage/2024-07-09/1220560057.PDF
+        note: 吉比特明确归入境内业务的单款游戏营业收入和统计期平均月活。平均月活作为活动代理。
+      gbit_cn_game_receipts:
+        enabled: true
+        url: https://static.cninfo.com.cn/finalpage/2026-03-27/1225034641.PDF
+        note: 同一游戏大陆版本玩家实际充值流水，独立于发行商确认营业收入。2026 年采用报告列示的 1–6 月，2021 年一念逍遥采用 2–12 月。
       xd_hkex_cn:
         enabled: true
         url: https://www.hkexnews.hk/
@@ -131,6 +156,14 @@ tables:
         enabled: true
         url: https://ys.endata.cn/BoxOffice/Movie
         note: 大陆院线单片当月含服务费票房、观影人次、放映场次。上游公映日期保留，涉及点映、调档和重映的片名需核实发行时间。
+      film_fund_weekly:
+        enabled: true
+        url: https://www.zgdypw.cn/sc/sjbg/
+        note: 专资办公开周报全国前15影片。两种图像规格识别一致的数值入库，片名与艺恩目录比对，累计票房列排除。
+      maoyan_day_rank:
+        enabled: true
+        url: https://piaofang.maoyan.com/rankings/day
+        note: 公开单日和首日票房历史排行榜的榜内影片及明确日期，榜单金额原始精度为万元。
       film_fund_daily_archive:
         enabled: true
         url: https://www.aixbbs.com/boxoffice/daily/
@@ -156,6 +189,22 @@ tables:
       travel_activity: float64
       revenue: float64
     sources:
+      baiduqianxi_mendeley_yangtze:
+        enabled: true
+        url: https://doi.org/10.17632/5zp632d7wm.1
+        note: 研究者留存的 2023 年百度日迁入指数。按省份和城市核准归属，仅补无原有记录的日，冲突行留空。
+      beijing_tourism_districts:
+        enabled: true
+        url: https://whlyj.beijing.gov.cn/zwgk/zxgs/tjxx/
+        note: 北京市和分区净接待人次和旅游花费。市级已去跨区重复，区级不得相加。半年和前三季度分源保留。
+      scenic_operator_disclosures:
+        enabled: true
+        url: https://static.cninfo.com.cn/finalpage/2024-04-24/1219771696.PDF
+        note: 长白山、黄山景区运营方公告明确披露的入园游客，全年和半年独立使用，规划与索道运送量排除。
+      beijing_scenic_activity:
+        enabled: true
+        url: https://whlyj.beijing.gov.cn/zwgk/zxgs/tjxx/
+        note: 北京统计范围内的旅游区（点）营业收入及游客接待人数。原表的当月、全年或 1–2 月合计独立保留。
       baiduqianxi_zenodo_in:
         enabled: true
         url: https://doi.org/10.5281/zenodo.17852176
@@ -204,6 +253,10 @@ tables:
         enabled: true
         url: https://www.cfl-china.cn/zh/fixtures/list.html
         note: 已完成的中超、中甲、中乙和青年联赛赛程及可识别举办城市。
+      cfl_attendance_archives:
+        enabled: true
+        url: https://m.zhibo8.com/news/web/zuqiu/2026-11-09/6af07baf61c36native.htm
+        note: 直播吧和德转中国区数据成员发布的中超、中甲逐场入场图表。人数双读一致，按比赛轮次、球队、比分或日期核对中足联赛历后使用原比赛 ID。
       cfl_fbref_attendance:
         enabled: true
         url: https://github.com/JaseZiv/worldfootballR_data/releases/tag/match_results
@@ -274,6 +327,14 @@ tables:
         enabled: true
         url: https://www.camet.org.cn/xytj/
         note: 协会各城市全制式轨道年度总客运量，与年度日均客流口径独立。
+      shanghai_catering_monthly:
+        enabled: true
+        url: https://tjj.sh.gov.cn/ydsj51/index.html
+        note: 上海月报住宿餐饮业零售额、餐费收入分别使用独立对象。2026年按产业活动单位统计，记录中保留口径标记。
+      beijing_key_hotels:
+        enabled: true
+        url: https://whlyj.beijing.gov.cn/zwgk/zxgs/tjxx/
+        note: 北京重点住宿业样本按星级分组的实际出租率及平均房价，月报表头标注统计期。
       shenzhen_catering_annual:
         enabled: true
         url: https://www.sz.gov.cn/cn/xxgk/zfxxgj/tjsj/tjgb/
@@ -291,6 +352,10 @@ tables:
         url: https://metrowatch.net/
         targets: [城市历史日度地铁客运量]
         note: 补齐MetroDB缺口，与相同城市日期口径去重，不叠加。
+      metro_mot_city_monthly:
+        enabled: true
+        url: https://www.mot.gov.cn/shuju/fenxigongbao/yunlifenxi/
+        note: 交通运输部月度城市轨道运营图表，使用明确的客运量列。城市及小数点双读核对，原表暂停和无法辨认的值留空。
       metro_official:
         enabled: true
         targets: [各城市交通部门及地铁官方公布的历史客运量]
