@@ -282,8 +282,9 @@ class KlearCollector:
             time.sleep(wait)
         self.last_request = time.monotonic()
         reply = self.client.request(method, path, **kwargs)
-        if reply.status_code == 429 and reply.headers.get("retry-after", "").isdigit():
-            time.sleep(max(6.2, int(reply.headers["retry-after"])))
+        retry_after = reply.headers.get("retry-after", "")
+        if reply.status_code == 429 and retry_after.isdigit() and int(retry_after) <= 60:
+            time.sleep(max(6.2, int(retry_after)))
             self.last_request = time.monotonic()
             reply = self.client.request(method, path, **kwargs)
         return reply

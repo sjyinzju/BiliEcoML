@@ -29,12 +29,13 @@ THEMES = (
     ("其他对照品类", "清洁|收纳|纸品|家庭|家用耗材"),
 )
 ANCHORS = {
-    "jd": (("玩具乐器", "潮玩/动漫/IP周边", "卡通/动漫周边"), ("电脑、办公", "办公耗材", "硒鼓"),
-           ("玩具乐器", "潮玩/动漫/IP周边", "手办/人偶"), ("食品饮料", "休闲食品", "熟食腊味")),
+    "jd": (("电脑、办公", "办公耗材", "硒鼓"), ("玩具乐器", "潮玩/动漫/IP周边", "手办/人偶"),
+           ("玩具乐器", "潮玩/动漫/IP周边", "卡通/动漫周边"), ("食品饮料", "休闲食品", "熟食腊味")),
     "tmall": (("书籍/杂志/报纸", "考试/教材/教辅/论文", "小学教辅"),
-              ("潮玩模玩/动漫娱乐周边/三坑娃圈", "卡通/动漫周边", "动漫徽章/立牌"),
-              ("书籍/杂志/报纸", "儿童读物/童书", "儿童文学")),
-    "douyin": (("休闲食品", "糕点/点心", "其他糕点/点心"),),
+              ("书籍/杂志/报纸", "儿童读物/童书", "儿童文学"),
+              ("潮玩模玩/动漫娱乐周边/三坑娃圈", "卡通/动漫周边", "动漫徽章/立牌")),
+    "douyin": (("休闲食品", "糕点/点心", "其他糕点/点心"), ("休闲食品", "其他零食", "其他零食"),
+               ("休闲食品", "坚果炒货", "即食板栗")),
 }
 
 
@@ -530,23 +531,37 @@ def one_cohort(panel, dataset, path, months, limit, direction):
 
 
 def roster_cohort(panel, path, months, direction, size):
-    if direction == "desc":
-        return
     selected = defaultdict(set)
     fields = BASE_DIMS + ["category_l1_id", "category_l2_id", "category_l3_id"]
+    unknown = {}
+    known, attempted = panel.known["douyin"], panel.attempts["douyin"]
+
+    def include(month, info):
+        for row in info.get("result_rows", []):
+            if row.get("product_id") and month_of(row) == month:
+                selected[str(row["product_id"])].add(month)
+
+    def missing_products():
+        return sorted(pid for pid, observed in selected.items()
+                      if any((pid, month) not in known and (pid, month, path) not in attempted for month in observed))
+
     for month in months:
         inputs = spec("douyin", month, month, {"fields": fields, "filters": category_scope(path), "limit": 1000})
-        info = panel.fetch("query_details", inputs, "roster", path, 2)
-        for row in info.get("result_rows", []):
-            if row.get("product_id"):
-                pid = str(row["product_id"])
-                selected[pid].add(month)
-    ids = sorted(selected)
-    random.Random(encode([path, months, direction])).shuffle(ids)
-    ids.sort(key=lambda pid: -len(selected[pid]))
-    ids = ids[:size]
+        info = panel.collector.cached("query_details", inputs)
+        if info is None:
+            unknown[month] = inputs
+        else:
+            include(month, info)
+    ids = missing_products()
+    if not ids and direction == "asc":
+        for month, inputs in unknown.items():
+            include(month, panel.fetch("query_details", inputs, "roster", path, 2))
+        ids = missing_products()
     if not ids:
         return
+    random.Random(encode([path, months])).shuffle(ids)
+    ids.sort(key=lambda pid: -len(selected[pid]))
+    ids = ids[:size]
     monthly_roster = {m: [pid for pid in ids if m in selected[pid]] for m in months}
     facts(panel, "douyin", path, months, ids, roster=monthly_roster)
 
@@ -594,7 +609,17 @@ def run_market_panel(collector, active):
         # Publish already-paid pending facts before making another request.
         panel.restore()
         panel.recover_amounts()
-        scopes = {d:supported_scopes(panel,d) for d in active}
+        if "douyin" in active:
+            for (path,) in collector.state.execute("""
+                SELECT DISTINCT json_extract(selection, '$.categories')
+                FROM kleardata_receipts
+                WHERE http = 200 AND dataset = 'douyin'
+                  AND json_extract(selection, '$.run') = ?
+                  AND json_extract(selection, '$.stage') = 'roster'
+                  AND json_extract(evidence, '$.returned') > 0
+            """, (RUN,)):
+                panel.paths["douyin"].add(tuple(json.loads(path)))
+        scopes = {d: supported_scopes(panel, d) for d in active}
         for direction in ("asc", "desc"):
             for i in range(max(map(len, scopes.values()), default=0)):
                 for dataset in sorted(active, key=lambda d: (panel.new[d] / weights[d], d)):
@@ -611,12 +636,10 @@ def run_market_panel(collector, active):
                     panel.flush()
                     print(encode({"progress": RUN, "new_product_months": dict(panel.new),
                                   "remaining_credits": collector.balance}), flush=True)
-                if i == 2 and direction == "asc":
-                    for dataset in active:
-                        months = collector.months[dataset]
-                        if months:
-                            expand_taxonomy(panel, dataset, months)
-                            scopes[dataset] = supported_scopes(panel, dataset)
-                            supplement(panel, dataset, months, scopes[dataset])
+        for dataset in active:
+            months = collector.months[dataset]
+            if months:
+                expand_taxonomy(panel, dataset, months)
+                supplement(panel, dataset, months, supported_scopes(panel, dataset))
     finally:
         panel.flush()
