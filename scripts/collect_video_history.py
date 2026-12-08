@@ -823,6 +823,8 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
                 if status == 429 or (status == 503 and retry_after):
                     paused.set()
                     print(f"Wayback 返回 {status}，保留已读取快照。Retry-After {retry_after or '未提供'}", flush=True)
+                if status in (302, 404, 410):
+                    stage_rows(store, [], output)
                 return f"HTTP {status}"
             except (httpx.TransportError, ValueError) as error:
                 return type(error).__name__
@@ -835,7 +837,7 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
         print(f"Wayback 归档列表共 {len(jobs):,} 份，待处理 {len(pending):,} 份", flush=True)
         outcomes = Counter()
         transient_errors = {
-            "ConnectError", "ConnectTimeout", "ReadError", "ReadTimeout", "ProxyError", "RemoteProtocolError",
+            "ConnectError", "ConnectTimeout", "PoolTimeout", "ReadError", "ReadTimeout", "ProxyError", "RemoteProtocolError",
             "HTTP 502", "HTTP 503", "HTTP 504",
         }
         consecutive_failures = 0
@@ -851,7 +853,7 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
                     print(f"Wayback 本批已处理 {index:,} 个请求，写入 {outcomes['written']:,} 份快照", flush=True)
         failures = {name: count for name, count in outcomes.items() if name != "written"}
         if failures:
-            print(f"Wayback 本批待重试 {json.dumps(failures, ensure_ascii=False)}", flush=True)
+            print(f"Wayback 本批请求状态 {json.dumps(failures, ensure_ascii=False)}", flush=True)
     return not paused.is_set()
 
 
@@ -962,9 +964,12 @@ def collect_archive_pages(store, work, entries, start_year, source, replay, *, w
             url = f"{replay}/{stamp}id_/{origin}"
             try:
                 response = client.get(url)
-                if response.status_code == 429:
+                status = response.status_code
+                retry_after = response.headers.get("Retry-After")
+                if status == 429 or (status == 503 and retry_after):
                     paused.set()
-                    print(f"{source} 返回 429，保留已读取快照。", flush=True)
+                    print(f"{source} 返回 {status}，保留已读取快照。Retry-After {retry_after or '未提供'}",
+                          flush=True)
                     return 0
                 if response.status_code >= 500:
                     return 0
@@ -987,8 +992,9 @@ def collect_archive_pages(store, work, entries, start_year, source, replay, *, w
         with ThreadPoolExecutor(max_workers=workers) as workers:
             for index, added in enumerate(workers.map(fetch, pending), 1):
                 count += added
-                if index % 200 == 0 or index == len(pending):
+                if not paused.is_set() and (index % 200 == 0 or index == len(pending)):
                     print(f"{source}: {index:,} checked, {count:,} target-year videos", flush=True)
+    return not paused.is_set()
 
 
 def nonempty(name, field):
@@ -1237,11 +1243,15 @@ def main():
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path), args.start_year)
     if args.arquivo_index:
-        collect_archive_pages(store, args.work, arquivo_entries(args.arquivo_index), args.start_year,
-                              args.batch or "arquivo_video_history", "https://arquivo.pt/noFrame/replay")
+        batch = args.batch or "arquivo_video_history"
+        if not collect_archive_pages(store, args.work, arquivo_entries(args.arquivo_index), args.start_year,
+                                     batch, "https://arquivo.pt/noFrame/replay"):
+            args.apply = [source for source in args.apply if source != batch]
     if args.wayback_video_index:
-        collect_archive_pages(store, args.work, wayback_video_entries(args.wayback_video_index), args.start_year,
-                              args.batch or "wayback_videos", f"{WAYBACK}/web", workers=5, delay=1)
+        batch = args.batch or "wayback_videos"
+        if not collect_archive_pages(store, args.work, wayback_video_entries(args.wayback_video_index),
+                                     args.start_year, batch, f"{WAYBACK}/web", workers=4, delay=1):
+            args.apply = [source for source in args.apply if source != batch]
     if args.ia_projection:
         source, *files = args.ia_projection
         if not files or not re.fullmatch(r"[a-z0-9_]+", source):
