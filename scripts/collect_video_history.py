@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from html import unescape
 from itertools import islice, zip_longest
 from pathlib import Path
 from threading import Event, Lock
@@ -49,9 +50,18 @@ RELATED_ROUTE = "/x/web-interface/archive/related"
 RANKING_V2_ROUTE = "/x/web-interface/ranking/v2"
 REGION_ARCHIVE_ROUTES = {LEGACY_REGION_ROUTE, RANKING_V2_ROUTE}
 CREATOR_ARCHIVE_ROUTES = {"/x/space/arc/search", "/x/space/wbi/arc/search"}
-LIST_ARCHIVE_ROUTES = CREATOR_ARCHIVE_ROUTES | {
+SEARCH_ARCHIVE_ROUTES = {"/x/web-interface/search/type", "/x/web-interface/wbi/search/type"}
+FAVORITES_ARCHIVE_ROUTE = "/x/v3/fav/resource/list"
+ARCHIVE_LIST_KEYS = {
+    "/x/polymer/web-space/seasons_archives_list": "archives",
+    "/x/polymer/space/seasons_archives_list": "archives",
+    "/x/series/archives": "archives",
+    FAVORITES_ARCHIVE_ROUTE: "medias",
+}
+LIST_ARCHIVE_ROUTES = CREATOR_ARCHIVE_ROUTES | SEARCH_ARCHIVE_ROUTES | set(ARCHIVE_LIST_KEYS) | {
     RANK_ROUTE, RELATED_ROUTE, "/x/web-interface/popular/series/one", "/x/web-interface/popular/precious",
 }
+SEARCH_HIGHLIGHT = re.compile(r"""</em>|<em class=["']keyword["']>""")
 LINEAGE = {
     "artifact": pl.String, "observed_at": pl.String,
     "retrieved_at": pl.String, "reported_views": pl.Int64,
@@ -206,24 +216,30 @@ def tags_from_csv(value):
     return list(dict.fromkeys(part.strip() for part in (value or "").split(",") if part.strip())) or None
 
 
-def rank_rows(data, category, artifact, observed, first, last):
+def rank_rows(data, category, artifact, observed, first, last, *, search=False):
     for row in data.get("result") or ():
         bvid = row.get("bvid")
         if not BVID.fullmatch(bvid or ""):
             continue
-        aid = str(row.get("id") or "")
+        aid = str(row.get("aid") or row.get("id") or "")
         if aid.isdecimal() and aid_to_bvid(int(aid)) != bvid:
             continue
+        published = str(row.get("pubdate") or "")
         try:
-            day = datetime.fromisoformat(row.get("pubdate") or "").date()
+            day = epoch_day(published) if published.isdecimal() else datetime.fromisoformat(published).date()
         except ValueError:
             continue
-        if not first <= day <= last:
+        if day is None or not first <= day <= last:
             continue
+        title, description = row.get("title"), row.get("description")
+        if search:
+            title = unescape(SEARCH_HIGHLIGHT.sub("", title or ""))
+            description = unescape(SEARCH_HIGHLIGHT.sub("", description or row.get("desc") or ""))
         views = str(row.get("play") or "")
         yield dict(
-            bvid=bvid, title=text_or_null(row.get("title")), description=text_or_null(row.get("description")),
-            tags=tags_from_csv(row.get("tag")), category=category, topic=None, publish_date=day,
+            bvid=bvid, title=text_or_null(title), description=text_or_null(description),
+            tags=tags_from_csv(row.get("tag")), category=text_or_null(row.get("typename")) or category,
+            topic=None, publish_date=day,
             artifact=artifact, observed_at=observed, retrieved_at=observed,
             reported_views=int(views) if views.isdecimal() else None,
         )
@@ -665,15 +681,17 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
     body = data.get("data")
     last = min(END, observed.date())
     retrieved = timestamp()
-    if route == RANK_ROUTE and isinstance(body, dict):
-        for row in rank_rows(body, zones.get(rid), artifact, observed.isoformat(), start, last):
+    if route in SEARCH_ARCHIVE_ROUTES | {RANK_ROUTE} and isinstance(body, dict):
+        for row in rank_rows(body, zones.get(rid), artifact, observed.isoformat(), start, last,
+                             search=route in SEARCH_ARCHIVE_ROUTES):
             yield dict(row, retrieved_at=retrieved)
         return
     creator_list = route in CREATOR_ARCHIVE_ROUTES
+    favorites = route == FAVORITES_ARCHIVE_ROUTE
     if creator_list and isinstance(body, dict):
         videos = (body.get("list") or {}).get("vlist") or ()
     elif isinstance(body, dict):
-        videos = body.get("list") or ()
+        videos = body.get(ARCHIVE_LIST_KEYS.get(route, "list")) or ()
     elif route == RELATED_ROUTE and isinstance(body, list):
         videos = body
     else:
@@ -684,17 +702,26 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
                 retrieved_at=retrieved, reported_views=stats[2],
             )
         return
+    date_field = "pubdate"
+    if creator_list:
+        date_field = "created"
+    elif favorites:
+        date_field = "pubtime"
     for video in videos:
         if not isinstance(video, dict):
             continue
-        bvid, aid = video.get("bvid"), video.get("aid")
-        day = epoch_day(video.get("created" if creator_list else "pubdate"))
+        bvid = video.get("bvid") or video.get("bv_id")
+        aid = video.get("id" if favorites else "aid")
+        day = epoch_day(video.get(date_field))
         if not BVID.fullmatch(bvid or "") or type(aid) is not int or aid_to_bvid(aid) != bvid:
             continue
         if day is None or not start <= day <= last:
             continue
-        row = video_fields(video, None, day, [])
+        row = video_fields({**video, "bvid": bvid, "aid": aid} if favorites else video, None, day, [])
         views = (video.get("stat") or {}).get("view")
+        if favorites:
+            row["description"] = text_or_null(video.get("intro"))
+            views = (video.get("cnt_info") or {}).get("play")
         if creator_list:
             row["description"] = text_or_null(video.get("description"))
             row["category"] = zones.get(video.get("typeid"))
