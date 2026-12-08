@@ -118,6 +118,10 @@ class Run:
         split = self.cfg["split"]
         return (self.bucket(identity) < split["holdout_buckets"] + split["reference_buckets"]).alias("holdout")
 
+    def unique_video_context(self, month):
+        start = self.cfg["observation"].get("deduplicate_video_context_from")
+        return start is not None and month >= start
+
     def region(self):
         value = pl.col(self.cfg["inputs"]["videos"]["region"]).str.strip_chars()
         return value.replace("", None).fill_null(self.cfg["observation"]["unknown_region"]).alias("region")
@@ -145,14 +149,15 @@ class Run:
                 read_json(marker).get("input_signature") != self.input_signature or
                 "title" not in pl.scan_parquet(path).collect_schema()):
             spec = self.cfg["inputs"]
-            interaction_bv = self.store.scan(spec["interactions"]["table"]).select("bvid").unique()
-            video_index = self.store.scan(spec["videos"]["table"]).select(
+            interaction_bv = (self.store.scan(spec["interactions"]["table"]).select("bvid").unique()
+                              .collect(engine="streaming").get_column("bvid").implode())
+            video_index = self.store.scan(spec["videos"]["table"]).filter(pl.col("bvid").is_in(interaction_bv)).select(
                 "bvid", self.region(), pl.col(spec["videos"]["date"]).alias("published"),
                 "title", "description", "tags", "topic",
             )
             print("Indexing one host metadata record per interaction BV", flush=True)
             partial = path.with_suffix(".tmp")
-            video_index.join(interaction_bv, on="bvid", how="semi").sink_parquet(
+            video_index.sink_parquet(
                 partial, compression="zstd", maintain_order=False, engine="streaming",
             )
             partial.replace(path)
@@ -173,7 +178,10 @@ class Run:
                 .select(pl.len(), pl.struct("bvid", "region", "published").hash(seed=617).sum().alias("digest"))
                 .collect(engine="streaming").row(0)
             )
-        return hashlib.sha256(json.dumps([files, hosts]).encode()).hexdigest()
+        inputs = [files, hosts]
+        if self.unique_video_context(month):
+            inputs.append("unique_video_context")
+        return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
     def interactions(self, month):
         spec = self.cfg["inputs"]["interactions"]
@@ -415,18 +423,26 @@ def reservoir_key():
     return ["region", "channel", "week"]
 
 
-def sample_batch(rows, size, seed, chars, *, unique_bv=False):
+def sample_batch(rows, size, seed, chars, *, unique_bv=False, unique_text=False):
     if rows.is_empty():
         return None
     week = (((pl.col("date").dt.day() - 1) // 7).cast(pl.UInt8)).alias("week")
     keys = reservoir_key()
     document_fields = ["bvid", "date"] if unique_bv else ["bvid", "date", "text"]
+    rows = rows.select("bvid", "date", "region", "channel", week, "text").with_columns(
+        pl.col("bvid").hash(seed=seed).alias("order"), pl.struct(document_fields).hash(seed=seed).alias("doc_order")
+    )
+    fields = ["bvid", "date", "text", "order", "doc_order"]
+    if unique_text:
+        # Deduplicate complete context before clipping, independently of the BV
+        # split. Exposure and all evidence queries still use the original BV.
+        rows = (rows.with_columns(pl.col("text").hash(seed=seed).alias("context_key"))
+                .sort("order", "doc_order").unique([*keys, "context_key"], keep="first"))
+        fields.append("context_key")
     return (
-        rows.select("bvid", "date", "region", "channel", week, "text")
-        .with_columns(pl.col("bvid").hash(seed=seed).alias("order"),
-                      pl.struct(document_fields).hash(seed=seed).alias("doc_order"))
+        rows
         .group_by(keys).agg(
-            pl.struct("bvid", "date", "text", "order", "doc_order").bottom_k_by(
+            pl.struct(fields).bottom_k_by(
                 ["order", "doc_order"], k=size
             ).alias("record")
         ).explode("record").unnest("record").with_columns(clipped(pl.col("text"), chars).alias("text"))
@@ -434,9 +450,12 @@ def sample_batch(rows, size, seed, chars, *, unique_bv=False):
 
 
 def combine_sample(parts, size, *, adaptive):
-    data = pl.concat(parts)
+    data = pl.concat(parts, how="diagonal")
     keys = reservoir_key()
     data = data.sort("order", "doc_order").unique(subset=[*keys, "bvid"], keep="first")
+    if "context_key" in data.columns:
+        data = (data.with_columns(pl.coalesce("context_key", "order").alias("context_key"))
+                .sort("order", "doc_order").unique([*keys, "context_key"], keep="first"))
     # An observed week is represented even in a rare stratum. More usable
     # videos buy a wider draw, with logarithmic growth and a per-cell memory cap.
     keys_and_counts = data.group_by(keys).agg(pl.len().alias("available"))
@@ -556,6 +575,7 @@ def prepare_month(run, month):
     lex = run.cfg["discovery"]["lexical"]
     sem = run.cfg["discovery"]["semantic"]
     chars = run.runtime["working_text_chars"]
+    unique_text = run.unique_video_context(month)
     counters = ClauseCounts(run, month)
     measures, lex_parts, sem_parts, ref_parts = [], [], [], []
     raw_videos = usable_videos = 0
@@ -571,8 +591,10 @@ def prepare_month(run, month):
         train = active.filter(~pl.col("holdout"))
         # Descriptions/tags provide context later. Repeated boilerplate there is not a title nomination.
         counters.add(train.with_columns(pl.col("title").alias("text")))
-        lex_parts.append(sample_batch(train, lex["sample_per_week_stratum"], lex["sample_seed"], chars, unique_bv=True))
-        sem_parts.append(sample_batch(train, sem["sample_per_week_stratum"], sem["sample_seed"], chars, unique_bv=True))
+        lex_parts.append(sample_batch(train, lex["sample_per_week_stratum"], lex["sample_seed"], chars,
+                                      unique_bv=True, unique_text=unique_text))
+        sem_parts.append(sample_batch(train, sem["sample_per_week_stratum"], sem["sample_seed"], chars,
+                                      unique_bv=True, unique_text=unique_text))
         ref_parts.append(sample_batch(observed.filter(pl.col("reference")), 2, 923, chars, unique_bv=True))
 
     interactions, interaction_info = run.interaction_month(month)

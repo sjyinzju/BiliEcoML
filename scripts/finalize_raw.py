@@ -7,7 +7,10 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 
-from database import EMPTY_TEXT, VIDEO_EMPTY_TEXT, ParquetStore
+if __package__:
+    from .database import EMPTY_TEXT, VIDEO_EMPTY_TEXT, ParquetStore
+else:
+    from database import EMPTY_TEXT, VIDEO_EMPTY_TEXT, ParquetStore
 
 
 BV = "coalesce(regexp_full_match(bvid, 'BV[0-9A-Za-z]{10}'), false)"
@@ -27,17 +30,21 @@ def replace_partition(db, path, query, scratch):
     scratch.replace(path)
 
 
-def reconcile_videos(db, store, work):
-    paths = store._partition_paths("videos")
+def bucket_video_ids(db, paths, parts):
     source = f"read_parquet([{','.join(literal(path) for path in paths)}], filename=true)"
-    parts = work / "ids"
-    date_is_valid = in_period("publish_date", store)
-    valid = f"({BV} AND {date_is_valid})"
     db.execute(f"""
         COPY (SELECT bvid, publish_date, left(right(filename, 15), 7) AS month,
                      hash(bvid) % 64 AS bucket FROM {source})
         TO ? (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (bucket))
     """, [str(parts)])
+    return source
+
+
+def reconcile_videos(db, store, work):
+    parts = work / "ids"
+    source = bucket_video_ids(db, store._partition_paths("videos"), parts)
+    date_is_valid = in_period("publish_date", store)
+    valid = f"({BV} AND {date_is_valid})"
     db.execute("CREATE TEMP TABLE repair (bvid VARCHAR, extras BIGINT, month VARCHAR)")
     db.execute("CREATE TEMP TABLE published (bvid VARCHAR, publish_date DATE)")
     bad_months = set()
