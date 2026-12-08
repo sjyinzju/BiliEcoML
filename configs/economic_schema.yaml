@@ -80,16 +80,19 @@ tables:
       kleardata_jd:
         enabled: true
         dataset: jd
+        panel: {start: '2025-01', weight: 50, facts_max_credits: 16}
         url: https://docs.kleardata.ai/capabilities/dataset%3Ajd
         note: 京东大陆自然月监测销售。销售额为券后人民币元，保留原始商品和店铺等标识。
       kleardata_tmall:
         enabled: true
         dataset: tmall
+        panel: {start: '2025-01', weight: 35, facts_max_credits: 25}
         url: https://docs.kleardata.ai/capabilities/dataset%3Atmall
         note: 天猫数据集自然月监测销售。销量为 count、券后人民币销售额为 discount_sales。保留平台和店铺及直播、百亿补贴标识。
       kleardata_douyin:
         enabled: true
         dataset: douyin
+        panel: {start: '2026-01', weight: 15, facts_max_credits: 54}
         url: https://docs.kleardata.ai/capabilities/dataset%3Adouyin
         note: 抖音大陆自然月监测销售。使用来源销量 volume 和销售额 sales，保留口径、重复处理和认证状态。
       kleardata_pdd:

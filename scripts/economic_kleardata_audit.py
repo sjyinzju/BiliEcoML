@@ -1,11 +1,12 @@
 """Audit observed KlearData partitions and their durable collection receipts."""
 
 import json
+from collections import Counter, defaultdict
 
 from scripts.economic_audit import records
 
 
-def run_kleardata_audit(store):
+def run_kleardata_audit(store, *, include_requests=True):
     start = store.study_start
     end = store.study_end
     study_months = (end.year - start.year) * 12 + end.month - start.month + 1
@@ -17,7 +18,18 @@ def run_kleardata_audit(store):
             db.execute("""
                 CREATE TEMP VIEW market_observations AS
                 SELECT p.*, m.layer, m.raw_product_id, m.category_l1, m.category_l2, m.category_l3,
-                       m.brand_id, m.shop_id, m.certified, m.release_ref, m.sample_role, m.request_id
+                       m.brand_id, m.shop_id, m.certified, m.release_ref, m.sample_role, m.request_id,
+                       json_extract_string(m.attributes, '$.selection.run') AS collection_run,
+                       json_extract_string(m.attributes, '$.selection.domain') AS domain,
+                       json_extract_string(m.attributes, '$.provider.gmv_recovery') AS amount_method,
+                       json_extract_string(m.attributes, '$.provider.product_url') AS product_url,
+                       coalesce(
+                           isfinite(p.sales_volume) AND p.sales_volume >= 0
+                           AND isfinite(p.sales_amount) AND p.sales_amount >= 0
+                           AND (p.sales_volume > 0 OR p.sales_amount = 0)
+                           AND (m.layer <> 'product' OR m.raw_product_id IS NOT NULL),
+                           false
+                       ) AS valid_demand
                 FROM products p
                 JOIN products_kleardata_metadata m USING (source, frequency, entity_id, date)
             """)
@@ -27,6 +39,14 @@ def run_kleardata_audit(store):
                        count(DISTINCT date) AS months, count(DISTINCT date) / {study_months} AS study_month_coverage,
                        count(DISTINCT entity_id) AS objects, count(*) AS observations,
                        count(*) FILTER (WHERE sales_volume IS NOT NULL OR sales_amount IS NOT NULL) AS demand_rows,
+                       count(*) FILTER (WHERE valid_demand) AS valid_rows,
+                       count(DISTINCT entity_id) FILTER (WHERE valid_demand) AS valid_objects,
+                       list(DISTINCT strftime(date, '%Y-%m') ORDER BY strftime(date, '%Y-%m')) AS observed_months,
+                       count(DISTINCT brand) AS brands,
+                       count(DISTINCT (category_l1, category_l2, category_l3))
+                           FILTER (WHERE category_l1 IS NOT NULL) AS category_paths,
+                       count(raw_product_id) AS raw_product_ids, count(brand_id) AS brand_ids,
+                       count(shop_id) AS shop_ids, count(product_url) AS product_urls,
                        {populated}
                 FROM market_observations GROUP BY ALL ORDER BY source, layer
             """)
@@ -49,7 +69,7 @@ def run_kleardata_audit(store):
                     SELECT source, entity_id, date,
                            date_diff('month', DATE '2000-01-01', date)
                                - row_number() OVER (PARTITION BY source, entity_id ORDER BY date) AS run
-                    FROM market_observations WHERE layer = 'product'
+                    FROM market_observations WHERE layer = 'product' AND valid_demand
                 ), runs AS (
                     SELECT source, entity_id, count(*) AS length FROM observed GROUP BY source, entity_id, run
                 ), objects AS (
@@ -60,6 +80,8 @@ def run_kleardata_audit(store):
                        min(months) AS minimum_months, median(months) AS median_months, max(months) AS maximum_months,
                        count(*) FILTER (WHERE longest >= 6) AS consecutive_6,
                        count(*) FILTER (WHERE longest >= 12) AS consecutive_12,
+                       count(*) FILTER (WHERE longest >= 18) AS consecutive_18,
+                       count(*) FILTER (WHERE longest >= 20) AS consecutive_20,
                        count(*) FILTER (WHERE longest >= 24) AS consecutive_24,
                        count(*) FILTER (WHERE longest >= 36) AS consecutive_36,
                        max(longest) AS longest
@@ -68,7 +90,7 @@ def run_kleardata_audit(store):
             data["series_distribution"] = records(db, """
                 WITH periods AS (
                     SELECT source, entity_id, count(DISTINCT date) AS months, year(min(date)) AS cohort_year
-                    FROM market_observations WHERE layer = 'product' GROUP BY source, entity_id
+                    FROM market_observations WHERE layer = 'product' AND valid_demand GROUP BY source, entity_id
                 )
                 SELECT source, cohort_year, months, count(*) AS products
                 FROM periods GROUP BY ALL ORDER BY source, cohort_year, months
@@ -96,6 +118,28 @@ def run_kleardata_audit(store):
                 SELECT source, coalesce(sample_role, '未标注') AS role, count(*) AS observations,
                        count(DISTINCT entity_id) AS objects
                 FROM market_observations WHERE layer = 'product' GROUP BY ALL ORDER BY source, role
+            """)
+            data["domains"] = records(db, """
+                SELECT source, coalesce(domain, '未标注') AS domain, count(*) AS observations,
+                       count(DISTINCT entity_id) AS products,
+                       count(DISTINCT (category_l1, category_l2, category_l3))
+                           FILTER (WHERE category_l1 IS NOT NULL) AS category_paths,
+                       count(DISTINCT brand) AS brands
+                FROM market_observations
+                WHERE layer = 'product' AND valid_demand GROUP BY ALL ORDER BY source, domain
+            """)
+            data["brands"] = records(db, """
+                SELECT source, brand, count(*) AS observations, count(DISTINCT entity_id) AS products,
+                       count(DISTINCT date) AS months
+                FROM market_observations
+                WHERE layer = 'product' AND valid_demand AND brand IS NOT NULL
+                GROUP BY ALL ORDER BY source, observations DESC, brand
+            """)
+            data["amount_recovery"] = records(db, """
+                SELECT source, collection_run, coalesce(amount_method, 'historical') AS method,
+                       count(*) AS observations, count(*) FILTER (WHERE valid_demand) AS valid_rows
+                FROM market_observations WHERE layer = 'product'
+                GROUP BY ALL ORDER BY source, collection_run, method
             """)
             data["quality"] = records(db, f"""
                 SELECT source, count(*) - count(DISTINCT (entity_id, date)) AS duplicate_keys,
@@ -133,17 +177,38 @@ def run_kleardata_audit(store):
     columns = ("dataset", "operation", "inputs", "selection", "http", "request_id",
                "query_id", "credits", "balance", "rows", "truncated", "evidence")
     receipts = []
+    receipt_summary = defaultdict(Counter)
+    confirmed_credits = 0
     for row in state.execute(f"SELECT {', '.join(columns)} FROM kleardata_receipts ORDER BY dataset, operation, item"):
         receipt = dict(zip(columns, row))
-        for field in ("inputs", "selection", "evidence"):
-            receipt[field] = json.loads(receipt[field])
-        receipts.append(receipt)
+        selection = json.loads(receipt["selection"])
+        evidence = json.loads(receipt["evidence"])
+        credits = receipt["credits"] or 0
+        confirmed_credits += credits
+        key = (selection.get("run") or "", receipt["dataset"], selection.get("stage") or "", receipt["operation"])
+        totals = receipt_summary[key]
+        totals.update(
+            attempts=1, credits=credits, billed_attempts=int(credits > 0),
+            failed_attempts=int(not 200 <= (receipt["http"] or 0) < 300),
+            returned=evidence.get("returned") or 0, published=receipt["rows"] or 0,
+        )
+        if evidence.get("quality"):
+            totals.update({f"quality_{issue}": count for issue, count in evidence["quality"].items()})
+        if isinstance(evidence.get("error"), dict) and (code := evidence["error"].get("code")):
+            totals[f"error_{code}"] += 1
+        if include_requests:
+            receipt.update(inputs=json.loads(receipt["inputs"]), selection=selection, evidence=evidence)
+            receipts.append(receipt)
     contracts = [
         {"dataset": dataset, "http": status, "request_id": request_id, "contract": json.loads(raw)}
         for dataset, status, request_id, raw in state.execute("SELECT * FROM kleardata_contracts ORDER BY dataset")
     ]
     return {
         "study_months": study_months, **data,
-        "contracts": contracts, "confirmed_credits": sum(receipt["credits"] or 0 for receipt in receipts),
-        "requests": receipts,
+        "contracts": contracts, "confirmed_credits": confirmed_credits,
+        "receipt_summary": [
+            {"run": run, "dataset": dataset, "stage": stage, "operation": operation, **counts}
+            for (run, dataset, stage, operation), counts in sorted(receipt_summary.items())
+        ],
+        **({"requests": receipts} if include_requests else {}),
     }

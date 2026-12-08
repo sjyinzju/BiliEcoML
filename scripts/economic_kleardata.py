@@ -259,6 +259,22 @@ class KlearCollector:
         self.pending = store.state_dir / "kleardata_pending"
         self.last_request = 0.0
         self.contracts = {}
+        self.months = {}
+        self.balance = None
+
+    def get_balance(self):
+        reply = self.request("GET", "/v1/usage")
+        reply.raise_for_status()
+        result = reply.json()
+        document = result.get("data", result)
+        if document.get("balance") is not None:
+            self.balance = document["balance"]
+        credits = document.get("credits") or {}
+        usage = document.get("usage") or {}
+        print(encode({"stage": "usage", "balance": self.balance, "reserved": credits.get("daily_reserved_credits"),
+                      "daily_charged_credits": credits.get("daily_charged_credits"),
+                      "daily_requests": usage.get("daily")}), flush=True)
+        return self.balance
 
     def request(self, method, path, **kwargs):
         wait = 6.2 - (time.monotonic() - self.last_request)
@@ -311,12 +327,14 @@ class KlearCollector:
         selection = record.get("selection", {})
         loaded, issues = 0, {}
 
+        if (available := (billing.get("balance_after") or {}).get("available")) is not None:
+            self.balance = available
         if operation == "search_products" and isinstance(rows, dict):
             rows = rows.get("candidates") or rows.get("items") or []
         if operation == "search_values" and isinstance(rows, dict):
             rows = rows.get("values") or rows.get("items") or []
         if 200 <= status < 300 and isinstance(rows, list):
-            if operation in {"query_metrics", "query_details"}:
+            if operation in {"query_metrics", "query_details"} and not selection.get("defer"):
                 pairs, issues = rows_for_store(
                     record, self.contracts.get(dataset, {}), self.store.study_start, self.store.study_end,
                 )
@@ -338,6 +356,13 @@ class KlearCollector:
             "task_ref": result.get("task_ref") or meta.get("task_ref"), "retry_after": record.get("retry_after"),
             "truncated": meta.get("truncated"),
         }
+        if selection.get("run"):
+            evidence.update(request_id=record.get("request_id"), settled=200 <= status < 300 and isinstance(rows, list))
+            if isinstance(result.get("results"), list):
+                evidence["subresults"] = result["results"]
+            if isinstance(rows, list):
+                evidence["result_rows"] = rows
+                evidence["result_meta"] = {key: meta[key] for key in ("certified", "data_through", "definitions") if key in meta}
         if operation == "search_products" and isinstance(rows, list):
             evidence["product_search"] = rows
         if operation == "search_values" and isinstance(rows, list):
@@ -356,39 +381,8 @@ class KlearCollector:
                       "truncated": meta.get("truncated"), "error": error, "request_id": record.get("request_id")}), flush=True)
         return evidence
 
-    def import_pending(self):
-        self.contracts.update(
-            (dataset, json.loads(document))
-            for dataset, document in self.state.execute("SELECT dataset, contract FROM kleardata_contracts WHERE http=200")
-        )
-        paths = sorted(self.pending.glob("*.json"))
-        first = self.store.state_dir / "kleardata_first_request.json"
-        if first.is_file():
-            paths.insert(0, first)
-        for path in paths:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            evidence = self.ingest(record)
-            if not evidence["task_ref"] or isinstance(record["response"].get("data"), list):
-                path.unlink()
-
-    def submit(self, operation, inputs, selection=None):
-        item = request_key(operation, inputs)
-        previous = self.state.execute(
-            "SELECT http, evidence FROM kleardata_receipts WHERE item=?", (item,),
-        ).fetchone()
-        if previous and previous[0] not in {402, 429}:
-            return previous[0], json.loads(previous[1])
-
-        body = {"operation": operation, "input": inputs, "idempotency_key": item, "wait_seconds": 25}
-        receipt = {
-            "payload": body, "selection": selection or {}, "http": 0,
-            "response": {"error": {"code": "outcome_unknown", "message": "No settled response was captured"}},
-        }
-        self.pending.mkdir(exist_ok=True)
-        path = self.pending / f"{item}.json"
-        scratch = path.with_suffix(".tmp")
-        scratch.write_text(encode(receipt), encoding="utf-8")
-        scratch.replace(path)
+    def execute(self, receipt):
+        body = receipt["payload"]
         try:
             reply = self.request("POST", "/v1/agent/run", json=body)
             receipt.update(
@@ -400,52 +394,125 @@ class KlearCollector:
             if 200 <= receipt["http"] < 300:
                 receipt["http"] = 0
             receipt["response"] = {"error": {"code": "outcome_unknown", "message": type(exc).__name__}}
+
+    def import_pending(self):
+        self.contracts.update(
+            (dataset, json.loads(document))
+            for dataset, document in self.state.execute("SELECT dataset, contract FROM kleardata_contracts WHERE http=200")
+        )
+        paths = sorted(self.pending.glob("*.json"))
+        first = self.store.state_dir / "kleardata_first_request.json"
+        if first.is_file():
+            paths.insert(0, first)
+        for path in paths:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record["http"] == 0 and record.get("selection", {}).get("run") and "max_credits" in record["payload"]:
+                self.execute(record)
+                if record["http"] == 0:
+                    continue
+            evidence = self.ingest(record)
+            if not evidence["task_ref"] or isinstance(record["response"].get("data"), list):
+                path.unlink()
+
+    def cached(self, operation, inputs):
+        row = self.state.execute(
+            "SELECT evidence FROM kleardata_receipts WHERE item=? AND http=200",
+            (request_key(operation, inputs),),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def fetch(self, operation, inputs, selection, cap, preview=False):
+        item = request_key(operation, inputs)
+        prior = self.state.execute("SELECT http, evidence FROM kleardata_receipts WHERE item=?", (item,)).fetchone()
+        if prior and prior[0] not in {0, 402, 429, 502, 503, 504}:
+            status, stored = prior
+            return json.loads(stored)
+        if self.balance is not None:
+            if self.balance <= 0:
+                raise CreditsRequired("账户可用 Credits 已用完")
+            cap = min(cap, self.balance)
+        digest = None
+        if preview:
+            quote = self.request("POST", "/v1/agent/run", json={
+                "operation": operation, "input": {**inputs, "dry_run": True, "max_credits": 1},
+                "idempotency_key": request_key(operation, {**inputs, "dry_run": True}),
+                "wait_seconds": 0, "max_credits": 1,
+            })
+            if quote.status_code == 429:
+                quote.raise_for_status()
+            report = quote.json()
+            quote_error = report.get("error") or {}
+            if not quote.is_success and quote_error.get("code") != "cap_exceeded":
+                print(encode({"quote_http": quote.status_code, "dataset": inputs["dataset"],
+                              "stage": selection["stage"], "error": quote_error}), flush=True)
+                return {}
+            meta = report.get("meta") or {}
+            estimate = report.get("estimate") or meta.get("estimate") or {}
+            plan = report.get("plan") or meta.get("plan") or {}
+            price = next((value for value in (estimate.get("credits"), quote_error.get("upper_bound_credits"), estimate.get("upper_bound_credits"),
+                         plan.get("estimated_credits"), plan.get("upper_bound_credits"))
+                         if isinstance(value, (int, float))), None)
+            if price is None or price > cap:
+                print(encode({"dataset": inputs["dataset"], "stage": selection["stage"],
+                              "quote_credits": price, "batch_ceiling": cap,
+                              "quote_keys": sorted(report)}), flush=True)
+                return {}
+            digest = report.get("plan_digest") or meta.get("plan_digest") or plan.get("plan_digest")
+            cap = price
+        status, evidence = self.submit(operation, inputs, selection, cap=cap, plan_digest=digest)
+        if status == 429:
+            raise RuntimeError(f"KlearData API 额度暂时用完，已保留断点 {evidence.get('error')}")
+        return evidence
+
+    def fetch_bundle(self, jobs):
+        inputs, _, _ = jobs[0]
+        bundle = {**inputs, "main_query_name": "q0", "additional_queries": [
+            {"name": f"q{index}", **{k: v for k, v in query.items() if k != "dataset"}}
+            for index, (query, _, _) in enumerate(jobs[1:], 1)
+        ]}
+        selection = {"run": jobs[0][1]["run"], "stage": "facts_bundle", "defer": True,
+                     "children": [choice for _, choice, _ in jobs]}
+        return self.fetch("query_metrics", bundle, selection, sum(cap for _, _, cap in jobs))
+
+    def submit(self, operation, inputs, selection=None, *, cap=None, plan_digest=None):
+        item = request_key(operation, inputs)
+        previous = self.state.execute(
+            "SELECT http, evidence FROM kleardata_receipts WHERE item=?", (item,),
+        ).fetchone()
+        if previous and previous[0] not in ({0, 402, 429, 502, 503, 504} if cap is not None else {402, 429}):
+            return previous[0], json.loads(previous[1])
+
+        body = {"operation": operation, "input": inputs, "idempotency_key": item, "wait_seconds": 25}
+        if cap is not None:
+            body["max_credits"] = cap
+        if plan_digest:
+            body["approved_plan_digest"] = plan_digest
+        receipt = {
+            "payload": body, "selection": selection or {}, "http": 0,
+            "response": {"error": {"code": "outcome_unknown", "message": "No settled response was captured"}},
+        }
+        self.pending.mkdir(exist_ok=True)
+        path = self.pending / f"{item}.json"
+        scratch = path.with_suffix(".tmp")
+        scratch.write_text(encode(receipt), encoding="utf-8")
+        scratch.replace(path)
+        self.execute(receipt)
         scratch.write_text(encode(receipt), encoding="utf-8")
         scratch.replace(path)
         evidence = self.ingest(receipt)
-        if not evidence["task_ref"] or isinstance(receipt["response"].get("data"), list):
+        if receipt["http"] and (not evidence["task_ref"] or isinstance(receipt["response"].get("data"), list)):
             path.unlink()
         error = evidence["error"] or {}
-        if receipt["http"] == 402 or error.get("code") in {"insufficient_credits", "daily_credit_limit_exceeded"}:
+        if error.get("code") in {"insufficient_credits", "daily_credit_limit_exceeded"}:
             raise CreditsRequired(encode({"dataset": inputs["dataset"], "input": inputs, "error": error,
                                           "request_id": receipt.get("request_id")}))
         return receipt["http"], evidence
-
-    def monthly(self, dataset, first, last, group, *, filters=(), metrics=("gmv", "units"), limit=1000):
-        inputs = {"dataset": dataset, "time": {"start": first, "end": last},
-                  "group_by": list(group), "metrics": list(metrics), "limit": limit}
-        if filters:
-            inputs["filters"] = list(filters)
-        return self.submit("query_metrics", inputs)
-
-    def detail(self, dataset, first, last, filters, limit, selection):
-        contract_fields = {
-            item["name"] for item in self.contracts[dataset].get("detail_fields", []) if isinstance(item, dict)
-        }
-        fields = [field for field in DETAILS[dataset]["fields"] if field in contract_fields]
-        return self.submit(
-            "query_details",
-            {"dataset": dataset, "time": {"start": first, "end": last},
-             "filters": list(filters), "fields": fields, "limit": limit},
-            selection,
-        )
-
 
 def token():
     value = os.environ.get("ASKLEAR_API_KEY") or os.environ.get("KLEARDATA_CODEX_MCP_TOKEN")
     if not value:
         raise ValueError("请通过 ASKLEAR_API_KEY 或现有的 KLEARDATA_CODEX_MCP_TOKEN 提供 KlearData 凭据")
     return value
-
-
-FOCUS = (
-    ("P0", ("玩具", "潮玩", "动漫", "模型", "文创", "卡牌", "游戏", "玩偶", "毛绒",
-            "食品", "饮料", "零食", "水饮", "咖啡", "茶", "服饰", "服装", "鞋", "箱包",
-            "图书", "文具", "文娱", "音乐", "数码", "键盘", "耳机", "电脑、办公")),
-    ("P1", ("美妆", "个护", "护肤", "香水", "珠宝", "饰品", "运动", "户外",
-            "家居", "生活日用", "居家", "宠物", "杯具")),
-    ("P2", ("清洁", "耗材", "纸品", "收纳", "厨房", "家用")),
-)
 
 
 def eq_filter(field, value):
@@ -486,149 +553,6 @@ def metadata_rows(store, dataset, *, where="TRUE", parameters=(), columns="*"):
         ).fetchall()
 
 
-def cover_period(collector, dataset):
-    store = collector.store
-    authorization = collector.contracts[dataset]
-    coverage = authorization.get("time_range") or {}
-    start = max(store.start.isoformat()[:7], coverage.get("from") or "")
-    end = min(store.end.isoformat()[:7], coverage.get("to") or "9999-12")
-    documented = authorization.get("available_months")
-    eligible = [
-        month for month in (documented or month_span(store.start, store.end))
-        if start <= month[:7] <= end and (not store.years or int(month[:4]) in store.years)
-    ]
-    eligible = [month[:7] for month in eligible]
-    annual = defaultdict(list)
-    for month in eligible:
-        annual[month[:4]].append(month)
-    for year in sorted(annual, reverse=True):
-        for block in windows(annual[year], 12):
-            first, last = block[0], block[-1]
-            status, evidence = collector.monthly(dataset, first, last, ("month",), limit=len(block))
-            if status == 503 and len(block) > 3 and year == end[:4]:
-                for quarter in windows(block, 3):
-                    collector.monthly(dataset, quarter[0], quarter[-1], ("month",), limit=len(quarter))
-            if status in {0, 429}:
-                break
-    registered = metadata_rows(store, dataset, columns="DISTINCT strftime(date, '%Y-%m')")
-    return tuple(sorted(month for (month,) in registered if month in eligible))
-
-
-def categories(collector, dataset, months, level=1):
-    groups = ("month", *LEVELS[:level])
-    if level == 1:
-        stored = metadata_rows(collector.store, dataset, where="layer = 'category1'",
-                               columns="DISTINCT strftime(date, '%Y-%m')")
-        months = set(months) - {month for (month,) in stored}
-        for block in windows(months, 6):
-            _, evidence = collector.monthly(dataset, block[0], block[-1], groups)
-            if evidence["truncated"] and len(block) > 1:
-                for month in block:
-                    collector.monthly(dataset, month, month, groups)
-        return
-
-    parents = metadata_rows(
-        collector.store, dataset, where="layer = 'category1' AND category_l1 IS NOT NULL",
-        columns="DISTINCT category_l1",
-    )
-    for (parent,) in sorted(parents):
-        scope = (eq_filter("category_l1", parent),)
-        for block in windows(months, 6):
-            _, evidence = collector.monthly(dataset, block[0], block[-1], groups, filters=scope)
-            if evidence["truncated"] and len(block) > 1:
-                for month in block:
-                    collector.monthly(dataset, month, month, groups, filters=scope)
-
-
-def focal_categories(store, dataset):
-    rows = metadata_rows(
-        store, dataset, where="layer IN ('category1','category2','category3') AND category_l1 IS NOT NULL",
-        columns="DISTINCT category_l1, category_l2, category_l3",
-    )
-    result = []
-    for path in rows:
-        parts = tuple(value for value in path if value)
-        priority = next((tier for tier, words in FOCUS if any(word in " / ".join(parts) for word in words)), "P2")
-        result.append((priority, parts))
-    return sorted(set(result), key=lambda item: (item[0], -len(item[1]), item[1]))
-
-
-def base_sample(collector, dataset, months, *, depths):
-    if not months:
-        return
-    cohorts = {}
-    for month in months:
-        year, number = month.split("-")
-        cohorts.setdefault((year, (int(number) - 1) // 3), month)
-
-    for _, anchor in sorted(cohorts.items()):
-        for priority, path in focal_categories(collector.store, dataset):
-            if len(path) not in depths:
-                continue
-            filters = tuple(eq_filter(field, value) for field, value in zip(LEVELS, path))
-            selection = {"role": "D", "anchor": anchor, "categories": path,
-                         "priority": priority, "selection": "历史月份类目明细，受来源返回上限约束"}
-            limit = {"P0": 160, "P1": 120, "P2": 80}[priority]
-            status, evidence = collector.detail(dataset, anchor, anchor, filters, limit, selection)
-            if status in {400, 422, 503}:
-                collector.submit("query_metrics", {
-                    "dataset": dataset, "time": {"start": anchor, "end": anchor},
-                    "group_by": ["month", "product_id", "title", "brand", *LEVELS],
-                    "metrics": ["gmv", "units"], "filters": list(filters), "limit": limit,
-                }, selection | {"selection": "历史月份类目商品汇总，受来源返回上限约束"})
-            if status in {0, 429}:
-                return
-
-
-def product_histories(collector, dataset, months):
-    known = defaultdict(set)
-    for product, observed in metadata_rows(
-        collector.store, dataset, where="layer = 'product' AND raw_product_id IS NOT NULL",
-        columns="raw_product_id, strftime(date, '%Y-%m')",
-    ):
-        known[product].add(observed)
-    cohorts = defaultdict(list)
-    for product, observed in sorted(known.items()):
-        cohorts[tuple(sorted(set(months) - observed))].append(product)
-    for missing, products in cohorts.items():
-        for block in windows(missing, 12):
-            size = min(64, 1000 // len(block))
-            for index in range(0, len(products), size):
-                identifiers = products[index:index + size]
-                filters = ({"field": "product_id", "op": "in", "values": identifiers},)
-                selection = {"role": "D", "selection": "已观测商品历史月份批量补齐"}
-                limit = len(identifiers) * len(block)
-                status, evidence = collector.detail(dataset, block[0], block[-1], filters, limit, selection)
-                if status in {400, 422, 503}:
-                    inputs = {
-                        "dataset": dataset, "time": {"start": block[0], "end": block[-1]},
-                        "group_by": ["month", "product_id", "title", "brand", *LEVELS],
-                        "metrics": ["gmv", "units"], "filters": list(filters), "limit": limit,
-                    }
-                    status, evidence = collector.submit("query_metrics", inputs, selection)
-                    if (status == 503 and len(block) > 1
-                            and (evidence.get("error") or {}).get("code") == "data_executor_unavailable"):
-                        for month in block:
-                            collector.submit("query_metrics", inputs | {
-                                "time": {"start": month, "end": month}, "limit": len(identifiers),
-                            }, selection)
-                if status in {0, 429}:
-                    return
-
-
-def brand_series(collector, dataset, months):
-    for block in windows(months, 4):
-        for month in block:
-            collector.monthly(dataset, month, month, ("month", "brand"))
-        for _, path in focal_categories(collector.store, dataset):
-            if len(path) != 1:
-                continue
-            collector.monthly(
-                dataset, block[0], block[-1], ("month", "category_l1", "brand"),
-                filters=(eq_filter("category_l1", path[0]),),
-            )
-
-
 def collect(store, sources):
     store.state_dir.mkdir(parents=True, exist_ok=True)
     datasets = [dataset for dataset in PLATFORMS if f"kleardata_{dataset}" in sources]
@@ -642,7 +566,6 @@ def collect(store, sources):
         active = tuple(dataset for dataset in datasets if dataset in collector.contracts
                        and not collector.contracts[dataset].get("catalog_only"))
         deferred = []
-        observed = {}
 
         def run_stage(dataset, name, action):
             try:
@@ -675,22 +598,12 @@ def collect(store, sources):
                             "metrics": ["gmv", "units"], "limit": len(part) * len(block),
                         }))
         else:
-            for dataset in active:
-                observed[dataset] = run_stage(dataset, "平台覆盖", lambda: cover_period(collector, dataset)) or ()
-                run_stage(dataset, "一级品类", lambda: categories(collector, dataset, observed[dataset]))
-            for dataset in active:
-                months = observed[dataset]
-                run_stage(dataset, "已入库商品续采", lambda: product_histories(collector, dataset, months))
-                run_stage(dataset, "基础商品", lambda: base_sample(collector, dataset, months, depths={1}))
-            for dataset in active:
-                months = observed[dataset]
-                if not months:
-                    continue
-                run_stage(dataset, "二级品类", lambda: categories(collector, dataset, months, level=2))
-                run_stage(dataset, "三级品类", lambda: categories(collector, dataset, months, level=3))
-                run_stage(dataset, "历史品牌", lambda: brand_series(collector, dataset, months))
-                run_stage(dataset, "细类基础商品", lambda: base_sample(collector, dataset, months, depths={2, 3}))
-                run_stage(dataset, "新增商品续采", lambda: product_histories(collector, dataset, months))
+            from scripts.economic_kleardata_panel import run_market_panel
+            try:
+                run_market_panel(collector, tuple(dataset for dataset in active if dataset != "pdd"))
+            except CreditsRequired as exc:
+                print(f"CREDITS_REQUIRED {exc}", flush=True)
+                raise SystemExit(12) from exc
         if deferred:
             print(encode({"deferred_credit_scopes": deferred}), flush=True)
             raise SystemExit(12)
