@@ -78,6 +78,16 @@ $py = '.\.venv\Scripts\python.exe'
 
 独立验收使用预留 BV 的原文，新面板和历轮回归面板分别报告。发布后逐条读回 `TrendData/trends.parquet` 的六个正式字段。代表 BV、条件关键词、同源判断、独立采用、传播窗口及候选去向保存在配置指定的 `evidence.json` 和 `propagation.parquet`。
 
+## 近期视频降噪
+
+在项目根目录运行下列命令。使用 `--preview YYYY-MM` 可在临时分区验证单月。正式执行逐月保留原分区，整体验收后释放备份。 [清理范围及规则](configs/video_quality.yaml)
+
+~~~powershell
+.\.venv\Scripts\python.exe -X utf8 -B -m processing.video_quality
+~~~
+
+视频仍从原月分区查询。重复广告按同日同分区保留代表视频，原 BV、日期和出现次数写入 `ad_repetitions.parquet`。同源作品映射、移除记录和运行汇总也保存在 `BilibiliData/processed/video_quality`。2025 年起词项和语义提名在现有周分层内复用一致语境，传播统计继续逐 BV 汇总。 [验收报告](reports/video_denoise_2026-12-08.md)
+
 ## 本地查询
 
 环境使用 Python 3.11 及以上。首次配置时创建本地虚拟环境，再用 `python -m pip install -r requirements.txt` 安装依赖。在项目根目录查询。
