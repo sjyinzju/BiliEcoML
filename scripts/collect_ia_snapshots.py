@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from itertools import islice
@@ -20,7 +21,7 @@ import httpx
 import polars as pl
 
 
-from collect_video_history import BVID, CHINA_TIME, END, timestamp
+from collect_video_history import BVID, CHINA_TIME, END, archived_collection_videos, timestamp
 
 
 FIRST = date(2023, 1, 1)
@@ -115,7 +116,15 @@ def fetch(seed, client, start_download, pause_downloads):
             row for item in data.get("Related") or []
             if (row := projection(item, [], seed, url, observed, "archive_related"))
         ]
-        return seed, "ok", ([root] if root else []) + related
+        rows = ([root] if root else []) + related
+        seen = {seed["bvid"], *(row["bvid"] for row in related)}
+        for item in archived_collection_videos(view):
+            if item["bvid"] not in seen and (
+                row := projection(item, [], seed, url, observed, "archive_collection")
+            ):
+                rows.append(row)
+                seen.add(row["bvid"])
+        return seed, "ok", rows
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         retry_after = exc.response.headers.get("Retry-After")
@@ -134,6 +143,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="Parquet 分片和下载断点目录")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--priority-year", type=int, choices=(2023, 2024), help="优先读取指定投稿年份的待采档案")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with FileLock(args.output / "collector.lock", timeout=0):
@@ -173,6 +183,9 @@ def collect(args):
             group = by_month[month]
             if offset < len(group) and group[offset]["archive_id"] not in finished:
                 seeds.append(group[offset])
+    if args.priority_year is not None:
+        prefix = f"{args.priority_year}-"
+        seeds.sort(key=lambda seed: not seed["published_at"].startswith(prefix))
     if args.limit is not None:
         seeds = seeds[:args.limit]
 
@@ -203,20 +216,32 @@ def collect(args):
                 retry_at = max(retry_at, float(retry_until.read_text(encoding="ascii")))
             retry_until.write_text(str(retry_at), encoding="ascii")
 
+    worker = threading.local()
+
+    def read_snapshot(seed):
+        return fetch(seed, worker.client, start_download, pause_downloads)
+
     started = time.monotonic()
-    with (
-        httpx.Client(
-            headers={"User-Agent": USER_AGENT},
-            follow_redirects=True,
-            timeout=12,
-            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=30),
-        ) as client,
-        ThreadPoolExecutor(max_workers=args.workers) as executor,
-        progress.open("a", encoding="utf-8") as checkpoint,
-    ):
+    with ExitStack() as stack, progress.open("a", encoding="utf-8") as checkpoint:
+        clients = deque(
+            stack.enter_context(httpx.Client(
+                headers={"User-Agent": USER_AGENT},
+                follow_redirects=True,
+                timeout=12,
+                limits=httpx.Limits(max_connections=2, max_keepalive_connections=2, keepalive_expiry=30),
+            ))
+            for _ in range(args.workers)
+        )
+
+        def initialize_worker():
+            worker.client = clients.popleft()
+
+        executor = stack.enter_context(ThreadPoolExecutor(
+            max_workers=args.workers, initializer=initialize_worker,
+        ))
         seed_iterator = iter(seeds)
         pending = {
-            executor.submit(fetch, seed, client, start_download, pause_downloads)
+            executor.submit(read_snapshot, seed)
             for seed in islice(seed_iterator, args.workers)
         }
         attempted = 0
@@ -226,7 +251,7 @@ def collect(args):
             result.extend(future.result() for future in completed)
             if not paused.is_set():
                 pending.update(
-                    executor.submit(fetch, seed, client, start_download, pause_downloads)
+                    executor.submit(read_snapshot, seed)
                     for seed in islice(seed_iterator, len(completed))
                 )
             if len(result) < BATCH_SIZE and pending:
