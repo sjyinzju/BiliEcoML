@@ -395,6 +395,21 @@ class KlearCollector:
                 receipt["http"] = 0
             receipt["response"] = {"error": {"code": "outcome_unknown", "message": type(exc).__name__}}
 
+    def recover_result(self, record):
+        original = record["response"]
+        query_id = (original.get("error") or {}).get("query_id") or (original.get("meta") or {}).get("query_id")
+        if not query_id or not re.fullmatch(r"[A-Za-z0-9_-]+", query_id):
+            return False
+        reply = self.request("GET", f"/v1/results/{query_id}", params={"format": "json"})
+        if not reply.is_success:
+            return False
+        saved = reply.json()
+        if not isinstance(saved.get("data"), list) and not isinstance(saved.get("results"), list):
+            return False
+        saved["meta"] = {"query_id": query_id, **(original.get("meta") or {}), **(saved.get("meta") or {})}
+        record.update(http=200, response=saved)
+        return True
+
     def import_pending(self):
         self.contracts.update(
             (dataset, json.loads(document))
@@ -410,9 +425,22 @@ class KlearCollector:
                 self.execute(record)
                 if record["http"] == 0:
                     continue
+            if record["http"] in {202, 409}:
+                self.recover_result(record)
             evidence = self.ingest(record)
-            if not evidence["task_ref"] or isinstance(record["response"].get("data"), list):
+            if record["http"] not in {202, 409} and (not evidence["task_ref"] or evidence.get("settled")):
                 path.unlink()
+        for item, operation, args, selection, request_id, details in self.state.execute("""
+            SELECT item, operation, inputs, selection, request_id, evidence FROM kleardata_receipts
+            WHERE http = 409 AND json_extract(selection, '$.run') IS NOT NULL
+            AND json_extract(evidence, '$.error.code') = 'idempotency_in_progress'
+        """).fetchall():
+            if not (self.pending / f"{item}.json").exists():
+                record = {"payload": {"operation": operation, "input": json.loads(args), "idempotency_key": item},
+                          "selection": json.loads(selection), "http": 409,
+                          "request_id": request_id, "response": {"error": json.loads(details)["error"]}}
+                if self.recover_result(record):
+                    self.ingest(record)
 
     def cached(self, operation, inputs):
         row = self.state.execute(
@@ -500,7 +528,7 @@ class KlearCollector:
         scratch.write_text(encode(receipt), encoding="utf-8")
         scratch.replace(path)
         evidence = self.ingest(receipt)
-        if receipt["http"] and (not evidence["task_ref"] or isinstance(receipt["response"].get("data"), list)):
+        if receipt["http"] not in {0, 202, 409} and (not evidence["task_ref"] or evidence.get("settled")):
             path.unlink()
         error = evidence["error"] or {}
         if error.get("code") in {"insufficient_credits", "daily_credit_limit_exceeded"}:

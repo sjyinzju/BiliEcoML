@@ -108,11 +108,13 @@ class Panel:
         self.attempts = defaultdict(set)
         self.paths = defaultdict(set)
         self.existing = defaultdict(lambda: defaultdict(set))
+        self.anchors = Counter()
         self.new = Counter()
         self.layers = defaultdict(set)
         self.buffer = defaultdict(list)
         self.bundle_unavailable = set()
         self.missing_amounts = {}
+        self.amounts = defaultdict(lambda: defaultdict(list))
         self.started = self.collector.get_balance()
         with self.store.connect() as connection:
             if not any(self.store.data_root.joinpath("products", "_metadata").glob("kleardata_*")):
@@ -133,6 +135,7 @@ class Panel:
                     self.new[dataset] += run == RUN
                     if exact:
                         self.existing[dataset][exact].add(pid)
+                        self.anchors[dataset, exact, month] += 1
                 else:
                     self.layers[dataset].add((layer, exact, month))
 
@@ -178,6 +181,14 @@ class Panel:
             self.flush()
 
     def restore(self):
+        for dataset, inputs_json, selection_json, evidence_json in self.collector.state.execute("""
+            SELECT dataset, inputs, selection, evidence FROM kleardata_receipts
+            WHERE http = 200 AND json_extract(selection, '$.run') = ?
+              AND json_extract(selection, '$.stage') = 'amount'
+        """, (RUN,)):
+            inputs, selection, info = map(json.loads, (inputs_json, selection_json, evidence_json))
+            flags = tuple((f["field"], f.get("value")) for f in inputs.get("filters", ()) if f["field"] in FLAGS)
+            self.keep_amounts(dataset, tuple(selection["categories"]), inputs["time"]["start"], flags, info)
         receipts = self.collector.state.execute("""
             SELECT dataset, inputs, selection, evidence FROM kleardata_receipts
             WHERE http = 200 AND json_extract(selection, '$.run') = ?
@@ -195,11 +206,25 @@ class Panel:
                 self.apply_facts(inputs, selection, info, recover=False)
         self.flush()
 
+    def keep_amounts(self, dataset, path, month, flags, info):
+        products = self.amounts[dataset, path, month]
+        for row in info.get("result_rows", ()):
+            if row.get("product_id") and row.get("gmv") is not None:
+                value = {**row, **flag_values(flags)}
+                alternatives = products[str(row["product_id"])]
+                if value not in alternatives:
+                    alternatives.append(value)
+
     def recover_amounts(self):
-        for key, (row, info, flags) in list(self.missing_amounts.items()):
+        groups = defaultdict(dict)
+        for key, (row, info, flags) in self.missing_amounts.items():
             dataset, path, month, pid = key
             if (pid, month) not in self.known[dataset]:
-                self.save(dataset, path, lookup(self, dataset, path, month, [row], {pid}, flags), info, month)
+                groups[dataset, path, month, tuple(flag_values(flags).items())][pid] = row, info
+        for (dataset, path, month, flags), records in groups.items():
+            rows = [row for row, _ in records.values()]
+            for row in lookup(self, dataset, path, month, rows, flags):
+                self.save(dataset, path, [row], records[identity(row)[0]][1], month)
 
     def apply_facts(self, inputs, selection, info, recover=True):
         dataset, month = inputs["dataset"], inputs["time"]["start"]
@@ -283,39 +308,41 @@ def supplement(panel, dataset, months, scopes):
             aggregate(panel, dataset, [month], path, ("month", *LEVELS, "brand"), 45)
 
 
-def lookup(panel, dataset, path, month, rows, ids, fixed_flags, recover=True):
+def lookup(panel, dataset, path, month, rows, fixed_flags, recover=True):
     dynamic_flags = [f for f in FLAGS if f not in flag_values(fixed_flags)] if dataset == "tmall" else []
     dims = BASE_DIMS + dynamic_flags
     filters = category_scope(path)
     filters.extend(flag_filters(fixed_flags))
-    direct = {}
-    by_shop = defaultdict(list)
+    selected = panel.amounts[dataset, path, month]
+    flags = FLAGS if dataset == "tmall" else ()
+
+    def amount(raw):
+        candidates = [value for value in selected[str(raw["product_id"])]
+                      if value.get("shop_id") == raw.get("shop_id")
+                      and all(flag in value and flag in raw and value[flag] == raw[flag] for flag in flags)]
+        values = {v["gmv"] for v in candidates if v.get("product_url") == raw.get("product_url")}
+        if len(values) == 1:
+            return values.pop()
+        if not values and len(candidates) == 1 and raw.get("units"):
+            value = candidates[0]
+            if (value.get("product_url") is None or raw.get("product_url") is None) and value["gmv"] / raw["units"] == raw.get("asp"):
+                return value["gmv"]
+        return None
+
     limit = 25 if dynamic_flags else 40
-    keys = ["product_url", "shop_id", *dynamic_flags]
-    for sub in chunks(sorted(ids), limit):
+    rows = list(rows)
+    need = {str(row["product_id"]) for row in rows if amount(row) is None}
+    batches = chunks(sorted(need), limit) if recover else ()
+    for sub in batches:
         inputs = spec(dataset, month, month, {
             "group_by": dims, "metrics": ["gmv"], "filters": filters + [id_filter(sub)], "limit": len(sub),
         })
-        result = panel.collector.cached("query_metrics", inputs) or {}
-        if not result and not dynamic_flags:
-            earlier = {**inputs, "group_by": ["month", "product_id", "shop_id"]}
-            result = panel.collector.cached("query_metrics", earlier) or {}
-        if not result and recover:
-            result = panel.fetch("query_metrics", inputs, "amount", path, (11 if dataset == "jd" else 22) + 5)
-        for row in result.get("result_rows", ()):
-            key = (str(row["product_id"]), *(row.get(field) for field in keys))
-            direct[key] = row["gmv"] if key not in direct else None
-            by_shop[key[:1] + key[2:]].append((row.get("product_url"), row["gmv"]))
+        result = panel.fetch("query_metrics", inputs, "amount", path, (11 if dataset == "jd" else 22) + 5)
+        panel.keep_amounts(dataset, path, month, fixed_flags, result)
     for raw in rows:
         row = dict(raw)
         if row.get("gmv") is None:
-            key = (str(row["product_id"]), *(row.get(field) for field in keys))
-            row["gmv"] = direct.get(key)
-            alternate = by_shop[key[:1] + key[2:]]
-            if row["gmv"] is None and len(alternate) == 1:
-                url, amount = alternate[0]
-                if (url is None or key[1] is None) and amount is not None and row.get("units") and amount / row["units"] == row.get("asp"):
-                    row["gmv"] = amount
+            row["gmv"] = amount(row)
             if row["gmv"] is not None:
                 row["gmv_recovery"] = "direct_lookup"
         yield row
@@ -350,8 +377,7 @@ def finish_facts(panel, dataset, path, month, rows, info, known_attributes, fixe
     if ambiguous:
         missing = [row for row in ready if row.get("gmv") is None]
         if missing:
-            panel.save(dataset, path, lookup(panel, dataset, path, month, missing,
-                       {identity(row)[0] for row in missing}, fixed_flags, recover), info, month)
+            panel.save(dataset, path, lookup(panel, dataset, path, month, missing, fixed_flags, recover), info, month)
             if not recover:
                 for row in missing:
                     pid, _ = identity(row)
@@ -379,7 +405,7 @@ def facts(panel, dataset, path, months, ids, attributes=None, roster=None, fixed
         if dataset == "tmall":
             fields += [flag for flag in FLAGS if flag not in flag_values(fixed_flags)]
     def requests():
-        for month in months:
+        for month in sorted(months, key=lambda m: -panel.anchors[dataset, path, m]):
             selected = roster.get(month, ()) if roster is not None else ids
             missing = sorted(pid for pid in selected if (pid, month) not in panel.known[dataset]
                              and (pid, month, path) not in panel.attempts[dataset])
@@ -456,7 +482,11 @@ def one_cohort(panel, dataset, path, months, limit, direction):
         inputs = spec(dataset, period[0], period[-1], {
             "group_by": dims, "metrics": ["asp"], "limit": limit, "order_by": ordering, "filters": category_scope(path),
         })
-        result = panel.fetch("query_metrics", inputs, "catalogue", path, 480)
+        result = panel.collector.cached("query_metrics", inputs)
+        if not result:
+            if dataset == "tmall":
+                inputs["limit"] = min(33, limit)
+            result = panel.fetch("query_metrics", inputs, "catalogue", path, 140 if dataset == "tmall" else 190)
         rows = result.get("result_rows", [])
         if not rows:
             if len(period) == 1:
@@ -466,7 +496,7 @@ def one_cohort(panel, dataset, path, months, limit, direction):
         for row in rows:
             if row.get("product_id") and row.get("title"):
                 by_product[str(row["product_id"])].append(row)
-        if (len(rows) >= limit or result.get("truncated")) and rows[-1].get("product_id"):
+        if (len(rows) >= inputs["limit"] or result.get("truncated")) and rows[-1].get("product_id"):
             by_product.pop(str(rows[-1]["product_id"]), None)
         ids = sorted(by_product)
         # Keep low, middle and high price bands and reproducible samples from each.
