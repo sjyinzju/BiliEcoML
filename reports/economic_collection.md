@@ -305,4 +305,6 @@
 
 京东四项组合报价回执为 `4274b151-aa31-4a6d-b44a-0a054a9007ed`，天猫为 `9ebad7f6-af46-4fcf-95b1-0b2d6f0c0a50`。京东跨月报价为 `fc361a44-0dc4-41d8-a6a6-38afbdc6a2cc`，抖音为 `3160bca3-c74e-422b-ab51-edda83dd59b9`。京东同查询同步和 CSV 报价分别为 `30639915-d8c9-441c-83b5-a2fc6241dc47` 与 `e66f1516-713c-4de9-9cea-b5dde18bcaf8`。
 
+此前官方价格书的最低交付档为每批 200 个加权单元。月份、商品 ID、商品链接和店铺 ID 的交付权重为 0。对抖音，本地用已付名单按细类、月份、商品 ID 和店铺 ID 回放，1,153 条成功交付的链接及三级类目 ID 全部一致。这些零权重字段可直接保留。实际省费应集中在按既有历史证据复用标题、品牌、店铺名称及固定营销值，并把不同月份的小批次合并到低价档的容量内。抖音已付名单中还有 1,101 个候选月可用于补齐已在同一细类名单连续出现三个月的商品。
+
 [官方价格与费用上限](https://kleardata.ai/zh/pricing) · [官方能力参考](https://api.kleardata.ai/v1/public/capabilities?view=reference) · [已保存结果接口](https://docs.kleardata.ai/capabilities/results%3Adownload)
