@@ -15,6 +15,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 from itertools import islice, zip_longest
 from pathlib import Path
 from threading import Event, Lock
@@ -46,6 +47,11 @@ HEADERS = {"User-Agent": "BiliEcoML/1.0 research collector"}
 RANK_ROUTE = "/x/web-interface/newlist_rank"
 RELATED_ROUTE = "/x/web-interface/archive/related"
 RANKING_V2_ROUTE = "/x/web-interface/ranking/v2"
+REGION_ARCHIVE_ROUTES = {LEGACY_REGION_ROUTE, RANKING_V2_ROUTE}
+CREATOR_ARCHIVE_ROUTES = {"/x/space/arc/search", "/x/space/wbi/arc/search"}
+LIST_ARCHIVE_ROUTES = CREATOR_ARCHIVE_ROUTES | {
+    RANK_ROUTE, RELATED_ROUTE, "/x/web-interface/popular/series/one", "/x/web-interface/popular/precious",
+}
 LINEAGE = {
     "artifact": pl.String, "observed_at": pl.String,
     "retrieved_at": pl.String, "reported_views": pl.Int64,
@@ -204,6 +210,9 @@ def rank_rows(data, category, artifact, observed, first, last):
     for row in data.get("result") or ():
         bvid = row.get("bvid")
         if not BVID.fullmatch(bvid or ""):
+            continue
+        aid = str(row.get("id") or "")
+        if aid.isdecimal() and aid_to_bvid(int(aid)) != bvid:
             continue
         try:
             day = datetime.fromisoformat(row.get("pubdate") or "").date()
@@ -603,18 +612,23 @@ def collect_curated_metadata(store, work):
 
 def archive_candidates(index):
     captures = defaultdict(dict)
-    for stamp, url, length in json.loads(index.read_text(encoding="utf-8"))[1:]:
-        parsed = urlsplit(url)
-        if parsed.hostname != "api.bilibili.com" or parsed.path not in {LEGACY_REGION_ROUTE, RANKING_V2_ROUTE}:
+    for stamp, url, length in json.loads(index.read_text(encoding="utf-8")):
+        if not stamp.isdecimal() or not str(length).isdecimal():
             continue
-        rid = parse_qs(parsed.query).get("rid", [""])[0]
-        if not rid.isdecimal() or not length.isdecimal() or int(length) < 1000:
+        parsed = urlsplit(url)
+        if parsed.hostname != "api.bilibili.com" or parsed.path not in REGION_ARCHIVE_ROUTES | LIST_ARCHIVE_ROUTES:
+            continue
+        regional = parsed.path in REGION_ARCHIVE_ROUTES
+        query = parse_qs(parsed.query)
+        rid = query.get("rid" if regional else "cate_id", ["-1"])[0]
+        rid = int(rid) if rid.isdecimal() else -1
+        if (regional and rid == -1) or int(length) < (1000 if regional else 550):
             continue
         point = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
         day = point.astimezone(CHINA_TIME).date()
         if not START <= day <= END:
             continue
-        key = (day, int(rid))
+        key = (day, rid, "" if regional else url)
         month = day.strftime("%Y-%m")
         item = (int(length), stamp, url, point)
         if key not in captures[month] or item > captures[month][key]:
@@ -622,7 +636,7 @@ def archive_candidates(index):
     groups = []
     for month in sorted(captures):
         days = defaultdict(list)
-        for (day, rid), entry in sorted(captures[month].items()):
+        for (day, rid, _), entry in sorted(captures[month].items()):
             days[day].append((rid, entry))
         # Interleave capture dates and rotate the first region chosen on consecutive days.
         by_day = []
@@ -635,7 +649,7 @@ def archive_candidates(index):
 
 def read_archive(client, stamp, url, point):
     artifact = f"{WAYBACK}/web/{stamp}id_/{url}"
-    response = client.get(artifact)
+    response = client.get(artifact, follow_redirects=urlsplit(url).path in REGION_ARCHIVE_ROUTES)
     response.raise_for_status()
     actual = response.headers.get("Memento-Datetime")
     if actual and parsedate_to_datetime(actual) != point:
@@ -645,31 +659,51 @@ def read_archive(client, stamp, url, point):
     return decode_json_payload(response.content), artifact
 
 
-def archived_ranking_rows(data, rid, zones, artifact, observed, start):
+def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RANKING_V2_ROUTE):
+    if not isinstance(data, dict) or data.get("code", 0) != 0:
+        return
     body = data.get("data")
-    if isinstance(body, dict):
-        for video in body.get("list") or ():
-            bvid, aid = video.get("bvid"), video.get("aid")
-            day = epoch_day(video.get("pubdate"))
-            if not BVID.fullmatch(bvid or "") or type(aid) is not int or aid_to_bvid(aid) != bvid:
-                continue
-            if day is None or not start <= day <= min(END, observed.date()):
-                continue
-            row = video_fields(video, None, day, [])
-            views = (video.get("stat") or {}).get("view")
-            yield dict(
-                row, publish_date=day, artifact=artifact, observed_at=observed.isoformat(), retrieved_at=timestamp(),
-                reported_views=views if type(views) is int and views >= 0 else None,
-            )
+    last = min(END, observed.date())
+    retrieved = timestamp()
+    if route == RANK_ROUTE and isinstance(body, dict):
+        for row in rank_rows(body, zones.get(rid), artifact, observed.isoformat(), start, last):
+            yield dict(row, retrieved_at=retrieved)
+        return
+    creator_list = route in CREATOR_ARCHIVE_ROUTES
+    if creator_list and isinstance(body, dict):
+        videos = (body.get("list") or {}).get("vlist") or ()
+    elif isinstance(body, dict):
+        videos = body.get("list") or ()
+    elif route == RELATED_ROUTE and isinstance(body, list):
+        videos = body
     else:
-        for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, observed.date(), start):
-            if published <= END:
-                yield dict(
-                    bvid=bvid, title=text_or_null(title), description=None, tags=tags, category=zones.get(rid),
-                    topic=topic, publish_date=published, artifact=artifact, observed_at=observed.isoformat(),
-                    retrieved_at=timestamp(), reported_views=stats[2],
-                )
-
+        for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, last, start):
+            yield dict(
+                bvid=bvid, title=text_or_null(title), description=None, tags=tags, category=zones.get(rid),
+                topic=topic, publish_date=published, artifact=artifact, observed_at=observed.isoformat(),
+                retrieved_at=retrieved, reported_views=stats[2],
+            )
+        return
+    for video in videos:
+        if not isinstance(video, dict):
+            continue
+        bvid, aid = video.get("bvid"), video.get("aid")
+        day = epoch_day(video.get("created" if creator_list else "pubdate"))
+        if not BVID.fullmatch(bvid or "") or type(aid) is not int or aid_to_bvid(aid) != bvid:
+            continue
+        if day is None or not start <= day <= last:
+            continue
+        row = video_fields(video, None, day, [])
+        views = (video.get("stat") or {}).get("view")
+        if creator_list:
+            row["description"] = text_or_null(video.get("description"))
+            row["category"] = zones.get(video.get("typeid"))
+            play = str(video.get("play"))
+            views = int(play) if play.isdecimal() else None
+        yield dict(
+            row, publish_date=day, artifact=artifact, observed_at=observed.isoformat(), retrieved_at=retrieved,
+            reported_views=views if type(views) is int and views >= 0 else None,
+        )
 
 def collect_wayback(store, work, index, zone_file, limit, start_year, batch="wayback_region"):
     target = work / batch
@@ -681,11 +715,16 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
     paused = Event()
     next_request = 0.0
 
+    def destination(job):
+        rid, (_, stamp, url, _) = job
+        key = str(rid) if urlsplit(url).path in REGION_ARCHIVE_ROUTES else sha256(url.encode()).hexdigest()[:16]
+        return target / f"{stamp}_{key}.parquet"
+
     with httpx.Client(headers=REQUEST_HEADERS, follow_redirects=True, timeout=20) as client:
         def fetch(job):
             nonlocal next_request
             rid, (_, stamp, url, point) = job
-            output = target / f"{stamp}_{rid}.parquet"
+            output = destination(job)
             if output.is_file() or paused.is_set():
                 return
             with pacing:
@@ -703,15 +742,16 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
             except (httpx.TransportError, ValueError):
                 return
             observed = point.astimezone(CHINA_TIME)
-            rows = list(archived_ranking_rows(data, rid, zones, artifact, observed, start))
+            rows = list(archived_ranking_rows(data, rid, zones, artifact, observed, start, urlsplit(url).path))
             stage_rows(store, rows, output)
 
-        pending = [job for job in jobs if not (target / f"{job[1][1]}_{job[0]}.parquet").is_file()]
-        print(f"Wayback: {len(jobs):,} 个日期和分区组合", flush=True)
+        pending = [job for job in jobs if not destination(job).is_file()]
+        print(f"Wayback 归档列表共 {len(jobs):,} 份，待处理 {len(pending):,} 份", flush=True)
         with ThreadPoolExecutor(max_workers=3) as threads:
             for index, _ in enumerate(threads.map(fetch, pending[:limit]), 1):
                 if index % 50 == 0 and not paused.is_set():
                     print(f"Wayback 本批已处理 {index:,} 个快照请求", flush=True)
+    return not paused.is_set()
 
 
 def video_id(url):
