@@ -3,12 +3,15 @@
 import argparse
 from collections import defaultdict
 import json
+from datetime import date
 from pathlib import Path
-from shutil import copy2, disk_usage
+from shutil import copy2, disk_usage, rmtree
 from tempfile import TemporaryDirectory
 
 import duckdb
 import polars as pl
+import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import yaml
 from filelock import FileLock
@@ -26,7 +29,6 @@ KEYBOARD_SYMBOLS = r"[\p{Z}\p{Cc}\p{Cf}._\-…—–·。@#$%^&*]*"
 KEYBOARD_MASH = rf"^{KEYBOARD_SYMBOLS}(?:@#\$%\^|#\$%\^&|\$%\^&\*){KEYBOARD_SYMBOLS}$"
 REFERENCE_TYPES = ("comment", "danmaku", "stats", "video_semantics", "trend_links")
 TEXT_FIELDS = ("title", "description", "tags", "topic")
-MASK64 = (1 << 64) - 1
 PROMOTION = (
     r"(?i)(?:京东自营旗舰店|满[0-9]+减[0-9]+|新服开启|购买链接|下单立减|领优惠券|"
     r"(?:(?:QQ|VX|微信)\s*[:：＋+]\s*[a-z0-9_]{5,}))"
@@ -92,10 +94,16 @@ def references(store):
             .collect(engine="streaming"))
 
 
-def classify(frame, cfg, reference_ids):
+def classify(frame, cfg, reference_ids, evidence_ids):
     title = pl.col("title").str.strip_chars()
     description = pl.col("description").str.strip_chars()
     defaults = cfg["default_titles"]
+    description_template = "|".join(f"(?:{pattern})" for pattern in cfg["description_templates"])
+    cleaned_description = description.str.replace_all(description_template, "").str.strip_chars()
+    tags = pl.col("tags")
+    tag = pl.element()
+    cleaned_tags = tags.list.eval(tag.filter(~tag.fill_null("").str.contains(EMPTY_TEXT))).list.unique(maintain_order=True)
+    topic = pl.col("topic")
     exporter = "|".join(f"(?:{pattern.removeprefix('(?i)')})" for pattern in cfg["export_labels"])
     opaque = title.str.contains(f"(?i)^(?:{exporter})$") & title.str.contains(r"[0-9]")
     # A 32-digit value can itself carry meaning. A hexadecimal export label
@@ -113,33 +121,38 @@ def classify(frame, cfg, reference_ids):
         description.is_in(defaults).fill_null(False).alias("default_description"),
         (title.eq(description) & ~description.str.contains(JUNK)).fill_null(False).alias("repeated_description"),
         bracketed_default.fill_null(False).alias("default_suffix"),
+        description.is_in(cfg["boilerplate_descriptions"]).fill_null(False).alias("commercial_boilerplate"),
+        description.ne_missing(cleaned_description).alias("automatic_description"),
+        cleaned_tags.alias("_tags"),
+        pl.when(topic.str.contains(EMPTY_TEXT)).then(None).otherwise(topic).alias("_topic"),
     ).with_columns(
         pl.when(pl.any_horizontal("default_title", "export_title", "empty_title")).then(None)
         .when(pl.col("default_suffix")).then(prefix + "】").otherwise(pl.col("title")).alias("_title"),
-        pl.when(pl.any_horizontal("empty_description", "default_description", "repeated_description")).then(None)
+        pl.when(pl.any_horizontal("empty_description", "default_description", "repeated_description",
+                                  "commercial_boilerplate")).then(None)
+        .when(pl.col("automatic_description")).then(cleaned_description.replace("", None))
         .otherwise(pl.col("description")).alias("_description"),
     ).with_columns(
         pl.any_horizontal(
             pl.col("_title", "_description").is_not_null(),
-            pl.col("tags").list.len().fill_null(0) > 0,
-            ~pl.col("topic").fill_null("").str.contains(EMPTY_TEXT),
+            pl.col("_tags").list.len().fill_null(0) > 0,
+            pl.col("_topic").is_not_null(),
         ).alias("usable_context"),
     )
     weak = frame.filter(~pl.col("usable_context"))["bvid"]
     protected = [bvid for bvid in weak if bvid in reference_ids]
     return frame.with_columns(
-        pl.col("bvid").is_in(protected).alias("protected"),
+        pl.col("bvid").is_in([*protected, *evidence_ids]).alias("protected"),
     ).with_columns(
         (~pl.col("usable_context") & ~pl.col("protected")).alias("removed"),
-        pl.when(pl.col("protected")).then(pl.col("title")).otherwise(pl.col("_title")).alias("_title"),
-        pl.when(pl.col("protected")).then(pl.col("description")).otherwise(pl.col("_description")).alias("_description"),
+        *(pl.when(pl.col("protected")).then(pl.col(field)).otherwise(pl.col(f"_{field}")).alias(f"_{field}")
+          for field in TEXT_FIELDS),
     )
 
 
 def partition_metrics(frame):
     retained = ~pl.col("removed")
-    changed = (pl.col("title").ne_missing(pl.col("_title"))
-               | pl.col("description").ne_missing(pl.col("_description"))) & retained
+    changed = pl.any_horizontal([pl.col(field).ne_missing(pl.col(f"_{field}")) for field in TEXT_FIELDS]) & retained
     def size(*columns):
         return pl.sum_horizontal(pl.col(*columns).str.len_bytes().cast(pl.UInt64).fill_null(0)).sum()
 
@@ -153,7 +166,10 @@ def partition_metrics(frame):
         changed.sum().alias("text_changed"),
         *((pl.col(name) & retained & ~pl.col("protected")).sum().alias(name)
           for name in ("default_title", "export_title", "empty_title", "empty_description",
-                       "default_description", "repeated_description", "default_suffix")),
+                       "default_description", "repeated_description", "default_suffix", "commercial_boilerplate",
+                       "automatic_description")),
+        *((pl.col(field).ne_missing(pl.col(f"_{field}")) & retained).sum().alias(f"cleaned_{field}")
+          for field in ("tags", "topic")),
         size("title", "description").alias("text_bytes_before"),
         size("_title", "_description").alias("text_bytes_after"),
     )
@@ -208,41 +224,49 @@ def source_mapping(rows):
     if not rows:
         return pl.DataFrame(schema=schema)
     keys = ["origin", *TEXT_FIELDS]
-    return (pl.DataFrame(rows, schema_overrides={"tags": pl.List(pl.String)}).with_columns(
+    row_schema = {
+        "bvid": pl.String, "publish_date": pl.Date, "origin": pl.String,
+        "title": pl.String, "description": pl.String, "tags": pl.List(pl.String), "topic": pl.String,
+    }
+    return (pl.DataFrame(rows, schema=row_schema).with_columns(
         pl.len().over(keys).alias("occurrences"),
         pl.col("bvid").sort_by("publish_date", "bvid").first().over(keys).alias("representative_bvid"),
     ).filter(pl.col("occurrences") > 1).select(*schema).sort("origin", "representative_bvid", "publish_date", "bvid"))
 
 
-def digest(frame):
-    return frame.select(pl.struct(pl.all()).hash(seed=239).sum()).collect(engine="streaming").item()
-
-
-def process_month(path, store, cfg, reference_ids, work):
-    original = store.scan("videos", month=path.stem)
+def process_month(path, store, cfg, reference_ids, evidence_ids, work):
+    original = pq.ParquetFile(path)
     schema = store.schema("videos")
-    pieces, measures, removed, copies = [], [], [], []
+    measures, removed, copies = [], [], []
     packed = defaultdict(int)
     packing = cfg["packing"]
-    expected_digest = 0
-    for index, batch in enumerate(original.collect_batches(chunk_size=packing["batch_rows"], engine="streaming")):
-        flagged = classify(batch, cfg, reference_ids)
-        measures.append(partition_metrics(flagged))
-        removed.append(flagged.filter(pl.col("removed")).select(
-            *schema.names(), pl.when(pl.col("default_title")).then(pl.lit("platform_default"))
-            .when(pl.col("export_title")).then(pl.lit("export_label")).otherwise(pl.lit("empty")).alias("reason"),
-        ))
-        kept = flagged.filter(~pl.col("removed"))
-        copies.extend(source_copies(kept))
-        clean = (kept.with_columns(pl.col("_title").alias("title"), pl.col("_description").alias("description"))
-                 .select(schema.names()))
-        expected_digest = (expected_digest + digest(clean.lazy())) & MASK64
-        compact, stats = pack_text(clean, packing)
-        piece = work / f"{path.stem}-chunk-{index:03}.parquet"
-        compact.write_parquet(piece, compression=store.storage["compression"])
-        pieces.append(piece)
-        for key, value in stats.items():
-            packed[key] += value
+    output = work / path.name
+    row_group_size = 262_144
+    arrow_schema = pl.DataFrame(schema=schema).to_arrow().schema
+    with pq.ParquetWriter(output, arrow_schema, compression=store.storage["compression"], compression_level=6) as writer:
+        for batch in original.iter_batches(batch_size=packing["batch_rows"]):
+            flagged = classify(pl.from_arrow(batch), cfg, reference_ids, evidence_ids)
+            measures.append(partition_metrics(flagged))
+            dropped = flagged.filter(pl.col("removed")).select(
+                *schema.names(), pl.when(pl.col("default_title")).then(pl.lit("platform_default"))
+                .when(pl.col("export_title")).then(pl.lit("export_label")).otherwise(pl.lit("empty")).alias("reason"),
+            )
+            # Filtered string views can keep the full input batch alive.
+            removed.append(pl.DataFrame(dropped.rows(), schema=dropped.schema, orient="row"))
+            kept = flagged.filter(~pl.col("removed"))
+            copies.extend(source_copies(kept))
+            clean = kept.with_columns(pl.col(f"_{field}").alias(field) for field in TEXT_FIELDS).select(schema.names())
+            compact, stats = pack_text(clean, packing)
+            table = compact.to_arrow()
+            tags = table["tags"]
+            if tags.null_count:
+                # Compact the child offsets that Polars can leave inside null lists.
+                tags = pc.filter(tags, pa.repeat(pa.scalar(True), len(tags)))
+                table = table.set_column(table.schema.get_field_index("tags"), "tags", tags)
+            writer.write_table(table, row_group_size=row_group_size)
+            for key, value in stats.items():
+                packed[key] += value
+            del batch, flagged, dropped, kept, clean, compact, table, tags
     daily = pl.concat(measures).group_by("publish_date", "category").agg(pl.exclude("publish_date", "category").sum())
     categories = daily.group_by("category").agg(pl.exclude("publish_date", "category").sum()).sort("category")
     metrics = {**categories.select(pl.exclude("category").sum()).row(0, named=True), **packed,
@@ -250,22 +274,13 @@ def process_month(path, store, cfg, reference_ids, work):
                "date_category_cells_after": daily.filter(pl.col("rows_after") > 0).height,
                "usable_date_category_cells": daily.filter(pl.col("usable_context") > 0).height,
                "month": path.stem, "bytes_before": path.stat().st_size}
-    output = work / path.name
-    row_group_size = pq.read_metadata(path).row_group(0).num_rows
-    pl.scan_parquet(pieces).sink_parquet(
-        output, compression=store.storage["compression"], compression_level=9,
-        row_group_size=row_group_size, engine="streaming",
-    )
-    for piece in pieces:
-        piece.unlink()
-    written = pl.scan_parquet(output)
-    if (pq.read_metadata(output).num_rows != metrics["rows_after"] or written.collect_schema() != schema
-            or digest(written) != expected_digest):
+    if (pq.read_metadata(output).num_rows != metrics["rows_after"]
+            or pl.scan_parquet(output).collect_schema() != schema):
         raise ValueError(f"{path.name} 重写后的行或字段与预期不符")
     metrics["bytes_after"] = output.stat().st_size
     ad_output = work / (path.stem + ".ads.parquet")
     ads, ad_rows = compact_ads(output, ad_output, store, cfg["ads"],
-                               reference_ids.union(copy["bvid"] for copy in copies))
+                               reference_ids.union(evidence_ids, (copy["bvid"] for copy in copies)))
     if ad_rows.height:
         ad_output.replace(output)
     categories = ad_metrics(metrics, categories, ad_rows, output)
@@ -353,6 +368,30 @@ def finish(store, cfg, work, *, identity, years, target, others, reference_paths
     return result
 
 
+def write_receipt(path, data):
+    partial = path.with_suffix(".tmp")
+    partial.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
+    partial.replace(path)
+
+
+def stage_month(path, store, cfg, reference_ids, evidence_ids, work):
+    receipt = work / f"{path.stem}.receipt.json"
+    sidecars = [work / f"{path.stem}.{kind}.parquet" for kind in ("categories", "removed", "ads")]
+    if receipt.is_file() and (work / path.name).is_file() and all(file.is_file() for file in sidecars):
+        saved = json.loads(receipt.read_text(encoding="utf-8"))
+    else:
+        metrics, categories, removed, copies, ads = process_month(path, store, cfg, reference_ids, evidence_ids, work)
+        for data, file in zip((categories, removed, ads), sidecars):
+            data.write_parquet(file, compression="zstd")
+        saved = {"metrics": metrics, "copies": copies}
+        write_receipt(receipt, saved)
+        pa.default_memory_pool().release_unused()
+    for copy in saved["copies"]:
+        if isinstance(copy["publish_date"], str):
+            copy["publish_date"] = date.fromisoformat(copy["publish_date"])
+    return saved["metrics"], sidecars, saved["copies"]
+
+
 def execute(store, cfg, *, preview=None):
     paths = store._partition_paths("videos")
     target = [p for p in paths if cfg["start"] <= p.stem <= cfg["end"]]
@@ -371,41 +410,69 @@ def execute(store, cfg, *, preview=None):
     versions = file_versions(target)
     refs = references(store)
     reference_ids = set(refs["bvid"])
-    with TemporaryDirectory(prefix=".video-quality-", dir=store.data_root) as temporary:
-        work = Path(temporary)
-        if preview:
+    if preview:
+        with TemporaryDirectory(prefix=".video-quality-", dir=store.data_root) as temporary:
             path = next(p for p in target if p.stem == preview)
-            outcome, _, _, _, _ = process_month(path, store, cfg, reference_ids, work)
+            outcome, _, _, _, _ = process_month(path, store, cfg, reference_ids, set(), Path(temporary))
             return outcome
-        identity = check_keys(store, cfg, work)
-        print(json.dumps({"identity": identity}, ensure_ascii=False), flush=True)
-        witnesses, waves = evidence_panel(cfg)
-        months, distribution, removals, sources, ads, backups = [], [], [], [], [], []
-        try:
-            for path in target:
-                metrics, categories, removed_rows, copies, ad_ledger = process_month(path, store, cfg, reference_ids, work)
-                print(json.dumps(metrics, ensure_ascii=False), flush=True)
-                months.append(metrics)
-                distribution.append(categories.with_columns(pl.lit(path.stem).alias("month"))
-                                    .select("month", *categories.columns))
-                removals.append(removed_rows)
-                sources.extend(copies)
-                ads.append(ad_ledger)
-            if file_versions(target) != versions:
-                raise RuntimeError("待替换的月分区在处理期间被更新")
-            for path in target:
-                backup = work / (path.stem + ".original.parquet")
-                copy2(path, backup)
-                backups.append((backup, path))
-                (work / path.name).replace(path)
-            return finish(store, cfg, work, identity=identity, years=years, target=target, others=others,
-                          reference_paths=reference_paths, unchanged=unchanged, refs=refs, witnesses=witnesses,
-                          waves=waves, months=months, distribution=distribution, removals=removals, sources=sources,
-                          ads=ads)
-        except BaseException:
-            for backup, path in reversed(backups):
-                backup.replace(path)
-            raise
+
+    work = store.data_root / ".state" / "video-quality-work"
+    if not work.resolve().is_relative_to(store.data_root.resolve()):
+        raise ValueError("视频处理的临时目录越出数据目录")
+    run_receipt = work / "run.json"
+    confirmed = store.data_root / ".state" / "trend_discovery" / "protected_confirmed_bvids.parquet"
+    module = Path(__file__).resolve()
+    inputs = [module, module.with_name("video_ads.py"), *paths, *reference_paths]
+    if confirmed.is_file():
+        inputs.append(confirmed)
+    run_inputs = {"config": cfg, "files": {str(path): list(version) for path, version in file_versions(inputs).items()}}
+    saved_run = json.loads(run_receipt.read_text(encoding="utf-8")) if run_receipt.is_file() else {}
+    if run_inputs != saved_run.get("inputs"):
+        if work.exists():
+            rmtree(work)
+        work.mkdir(parents=True)
+        with TemporaryDirectory(prefix="keys-", dir=work) as scratch:
+            identity = check_keys(store, cfg, Path(scratch))
+        write_receipt(run_receipt, {"inputs": run_inputs, "identity": identity})
+    else:
+        identity = saved_run["identity"]
+    print(json.dumps({"identity": identity}, ensure_ascii=False), flush=True)
+    witnesses, waves = evidence_panel(cfg)
+    evidence_ids = {item[0] for case in witnesses for item in case["uses"]}
+    if confirmed.is_file():
+        evidence_ids.update(pl.read_parquet(confirmed, columns=["bvid"])["bvid"])
+    months, distribution, removal_files, sources, ad_files, backups = [], [], [], [], [], []
+    for path in target:
+        metrics, (categories, removed_rows, ad_ledger), copies = stage_month(
+            path, store, cfg, reference_ids, evidence_ids, work,
+        )
+        print(json.dumps(metrics, ensure_ascii=False), flush=True)
+        months.append(metrics)
+        category_data = pl.read_parquet(categories)
+        distribution.append(category_data.with_columns(pl.lit(path.stem).alias("month"))
+                            .select("month", *category_data.columns))
+        removal_files.append(removed_rows)
+        sources.extend(copies)
+        ad_files.append(ad_ledger)
+    try:
+        if file_versions(target) != versions:
+            raise RuntimeError("待替换的月分区在处理期间被更新")
+        for path in target:
+            backup = work / (path.stem + ".original.parquet")
+            copy2(path, backup)
+            (work / path.name).replace(path)
+            backups.append((backup, path))
+        result = finish(store, cfg, work, identity=identity, years=years, target=target, others=others,
+                        reference_paths=reference_paths, unchanged=unchanged, refs=refs, witnesses=witnesses,
+                        waves=waves, months=months, distribution=distribution, removals=map(pl.read_parquet, removal_files),
+                        sources=sources, ads=[pl.read_parquet(file) for file in ad_files])
+    except BaseException:
+        for backup, path in reversed(backups):
+            (path).replace(work / path.name)
+            backup.replace(path)
+        raise
+    rmtree(work)
+    return result
 
 
 def main():

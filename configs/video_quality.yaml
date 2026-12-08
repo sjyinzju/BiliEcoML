@@ -1,4 +1,4 @@
-start: '2025-01'
+start: '2020-01'
 end: '2026-08'
 
 # Complete platform placeholders observed across unrelated categories, in the
@@ -14,6 +14,9 @@ default_titles:
   - Up主探索中，欢迎收看求三连！
   - 更新了一条视频，快来围观！
   - UP主初体验，欢迎大家围观！
+  - 最新视频上线，求关注！
+  - 视频加载中，速速查收惊喜！
+  - 已失效视频
   - 分享动态
   - 请输入文本
   - 请输入文本。
@@ -39,6 +42,19 @@ export_labels:
   - '(?i)art_video_[0-9]+_[0-9]{4}_[0-9]{4}(?:\.mp4)?'
   - '(?i)(?:img|vid|dsc|mov)[_-](?:20[0-9]{6}[_-][0-9]{6}|[0-9]{4,})(?:\.mp4)?'
   - '(?i)lv_0_[0-9]{14}(?:\.mp4)?'
+  - '(?i)art_video_[0-9]+(?:\.mp[0-9]+)?'
+  - '(?i)(?:output[-_]|file)[0-9]+(?:\.(?:mp[0-9]+|mov))?'
+  - '(?:大盘爆量素材|历史爆量素材|爆量衍生素材|扒改素材)[-_ ]*[0-9]+(?:[-_][0-9]+)*(?:\.mp4)?'
 
-packing: {batch_rows: 1500000, min_occurrences: 48, title_chars: 64, description_chars: 42}
+# Whole-field promotional boilerplate. Product names and review text are kept.
+boilerplate_descriptions:
+  - 精选好物分享
+
+# Fixed clip-export labels and a repeated contact footer seen in metadata.
+# Only the template is removed; any hashtags or other text remain.
+description_templates:
+  - '(?i)^(?:无畏时刻|英雄时刻|cf时刻)精彩视频(?:\s+|$)'
+  - '(?i)\n\s*需无干扰MP3或者wav格式伴奏\s+请\+Vx：\s*hupoyinyue 没嗵過可咑电化\s+备用VX：wowoyinyue 没嗵過可咑电化\s+QQ：838000979、备用Q?：158489477(?:、424732192)?\s*$'
+
+packing: {batch_rows: 262144, min_occurrences: 48, title_chars: 64, description_chars: 42}
 ads: {min_copies: 6, min_game_copies: 16}
