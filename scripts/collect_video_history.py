@@ -52,14 +52,19 @@ REGION_ARCHIVE_ROUTES = {LEGACY_REGION_ROUTE, RANKING_V2_ROUTE}
 CREATOR_ARCHIVE_ROUTES = {"/x/space/arc/search", "/x/space/wbi/arc/search"}
 SEARCH_ARCHIVE_ROUTES = {"/x/web-interface/search/type", "/x/web-interface/wbi/search/type"}
 FAVORITES_ARCHIVE_ROUTE = "/x/v3/fav/resource/list"
+HOME_FEED_ARCHIVE_ROUTE = "/x/web-interface/wbi/index/top/feed/rcmd"
 ARCHIVE_LIST_KEYS = {
+    "/x/web-interface/newlist": "archives",
+    "/x/web-interface/dynamic/region": "archives",
+    HOME_FEED_ARCHIVE_ROUTE: "item",
     "/x/polymer/web-space/seasons_archives_list": "archives",
     "/x/polymer/space/seasons_archives_list": "archives",
     "/x/series/archives": "archives",
     FAVORITES_ARCHIVE_ROUTE: "medias",
 }
 LIST_ARCHIVE_ROUTES = CREATOR_ARCHIVE_ROUTES | SEARCH_ARCHIVE_ROUTES | set(ARCHIVE_LIST_KEYS) | {
-    RANK_ROUTE, RELATED_ROUTE, "/x/web-interface/popular/series/one", "/x/web-interface/popular/precious",
+    RANK_ROUTE, RELATED_ROUTE, "/x/web-interface/popular",
+    "/x/web-interface/popular/series/one", "/x/web-interface/popular/precious",
 }
 SEARCH_HIGHLIGHT = re.compile(r"""</em>|<em class=["']keyword["']>""")
 LINEAGE = {
@@ -632,9 +637,10 @@ def archive_candidates(index):
         if not stamp.isdecimal() or not str(length).isdecimal():
             continue
         parsed = urlsplit(url)
-        if parsed.hostname != "api.bilibili.com" or parsed.path not in REGION_ARCHIVE_ROUTES | LIST_ARCHIVE_ROUTES:
+        route = parsed.path.rstrip("/")
+        if parsed.hostname != "api.bilibili.com" or route not in REGION_ARCHIVE_ROUTES | LIST_ARCHIVE_ROUTES:
             continue
-        regional = parsed.path in REGION_ARCHIVE_ROUTES
+        regional = route in REGION_ARCHIVE_ROUTES
         query = parse_qs(parsed.query)
         rid = query.get("rid" if regional else "cate_id", ["-1"])[0]
         rid = int(rid) if rid.isdecimal() else -1
@@ -688,6 +694,7 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
         return
     creator_list = route in CREATOR_ARCHIVE_ROUTES
     favorites = route == FAVORITES_ARCHIVE_ROUTE
+    homepage = route == HOME_FEED_ARCHIVE_ROUTE
     if creator_list and isinstance(body, dict):
         videos = (body.get("list") or {}).get("vlist") or ()
     elif isinstance(body, dict):
@@ -710,14 +717,18 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
     for video in videos:
         if not isinstance(video, dict):
             continue
+        if homepage and (video.get("goto") != "av" or video.get("business_info")):
+            continue
         bvid = video.get("bvid") or video.get("bv_id")
-        aid = video.get("id" if favorites else "aid")
+        aid = video.get("id" if favorites or homepage else "aid")
         day = epoch_day(video.get(date_field))
         if not BVID.fullmatch(bvid or "") or type(aid) is not int or aid_to_bvid(aid) != bvid:
             continue
         if day is None or not start <= day <= last:
             continue
-        row = video_fields({**video, "bvid": bvid, "aid": aid} if favorites else video, None, day, [])
+        if favorites or homepage:
+            video = {**video, "bvid": bvid, "aid": aid}
+        row = video_fields(video, None, day, [])
         views = (video.get("stat") or {}).get("view")
         if favorites:
             row["description"] = text_or_null(video.get("intro"))
@@ -769,7 +780,7 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
             except (httpx.TransportError, ValueError):
                 return
             observed = point.astimezone(CHINA_TIME)
-            rows = list(archived_ranking_rows(data, rid, zones, artifact, observed, start, urlsplit(url).path))
+            rows = list(archived_ranking_rows(data, rid, zones, artifact, observed, start, urlsplit(url).path.rstrip("/")))
             stage_rows(store, rows, output)
 
         pending = [job for job in jobs if not destination(job).is_file()]
