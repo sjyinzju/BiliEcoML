@@ -582,7 +582,11 @@ def stage_ia_projections(store, work, source, files, start_year):
     target = work / source
     target.mkdir(parents=True, exist_ok=True)
     first = date(start_year, 1, 1)
-    parts = {"archive_main": "#View", "archive_related": "#Related"}
+    parts = {
+        "archive_main": "#View",
+        "archive_related": "#Related",
+        "archive_collection": "#View.ugc_season",
+    }
     for path in files:
         retrieved = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
         rows = []
@@ -687,6 +691,23 @@ def read_archive(client, stamp, url, point):
     return decode_json_payload(response.content), artifact
 
 
+def archived_collection_videos(view):
+    season = view.get("ugc_season") if isinstance(view, dict) else None
+    if not isinstance(season, dict):
+        return
+    for section in season.get("sections") or ():
+        if not isinstance(section, dict):
+            continue
+        for episode in section.get("episodes") or ():
+            archive = episode.get("arc") if isinstance(episode, dict) else None
+            if not isinstance(archive, dict):
+                continue
+            aid = archive.get("aid")
+            bvid = episode.get("bvid")
+            if type(aid) is int and isinstance(bvid, str) and BVID.fullmatch(bvid) and aid_to_bvid(aid) == bvid:
+                yield {**archive, "bvid": bvid, "tname": archive.get("tname") or archive.get("type_name")}
+
+
 def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RANKING_V2_ROUTE):
     if not isinstance(data, dict) or data.get("code", 0) != 0:
         return
@@ -705,6 +726,8 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
     if route == DETAIL_ARCHIVE_ROUTE and isinstance(body, dict):
         primary = body.get("View")
         videos = [primary, *(body.get("Related") or ())]
+        collection_start = len(videos)
+        videos.extend(archived_collection_videos(primary))
     elif creator_list and isinstance(body, dict):
         videos = (body.get("list") or {}).get("vlist") or ()
     elif isinstance(body, dict):
@@ -724,7 +747,8 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
         date_field = "created"
     elif favorites:
         date_field = "pubtime"
-    for video in videos:
+    observed_bvids = set()
+    for index, video in enumerate(videos):
         if not isinstance(video, dict):
             continue
         if homepage and (video.get("goto") != "av" or video.get("business_info")):
@@ -751,7 +775,13 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
             views = int(play) if play.isdecimal() else None
         origin = artifact
         if route == DETAIL_ARCHIVE_ROUTE:
-            origin += "#View" if video is primary else "#Related"
+            if index >= collection_start:
+                if bvid in observed_bvids:
+                    continue
+                origin += "#View.ugc_season"
+            else:
+                origin += "#View" if video is primary else "#Related"
+            observed_bvids.add(bvid)
         yield dict(
             row, publish_date=day, artifact=origin, observed_at=observed.isoformat(), retrieved_at=retrieved,
             reported_views=views if type(views) is int and views >= 0 else None,
@@ -832,33 +862,43 @@ def video_id(url):
         return aid_to_bvid(int(value[2:])) if value.startswith("av") else value
 
 
-def archived_video_metadata(body, bvid, observed, artifact):
+def archived_video_rows(body, bvid, observed, artifact, *, include_collections=False):
     page = body.decode("utf-8", errors="replace")
     marker = INITIAL_STATE.search(page)
     if not marker:
-        return None
+        return
     document, _ = json.JSONDecoder().raw_decode(page[marker.end():])
     view = document.get("videoData") or {}
     if view.get("bvid") != bvid and (
         view.get("bvid") or not isinstance(view.get("aid"), int) or aid_to_bvid(view["aid"]) != bvid
     ):
-        return None
-    stamp = view.get("pubdate")
-    if not isinstance(stamp, int) or stamp <= 0:
-        return None
-    date_published = datetime.fromtimestamp(stamp, CHINA_TIME).date()
-    if not START <= date_published <= min(END, observed.astimezone(CHINA_TIME).date()):
-        return None
-    tags = document.get("tags") or []
-    row = video_fields({**view, "bvid": bvid}, tags, date_published, [])
-    row["publish_date"] = date_published
-    views = (view.get("stat") or {}).get("view")
-    row.update(
-        artifact=artifact,
-        observed_at=observed.isoformat(), retrieved_at=timestamp(),
-        reported_views=views if type(views) is int and views >= 0 else None,
-    )
-    return row
+        return
+    records = [(view, bvid, document.get("tags") or [], artifact)]
+    if include_collections:
+        records.extend(
+            (episode, episode["bvid"], [], artifact + "#View.ugc_season")
+            for episode in archived_collection_videos(view)
+            if episode["bvid"] != bvid
+        )
+    last = min(END, observed.astimezone(CHINA_TIME).date())
+    retrieved = timestamp()
+    for video, video_bvid, tags, origin in records:
+        stamp = video.get("pubdate")
+        if not isinstance(stamp, int) or stamp <= 0:
+            continue
+        published = datetime.fromtimestamp(stamp, CHINA_TIME)
+        if not START <= published.date() <= last or (video is not view and published > observed):
+            continue
+        row = video_fields({**video, "bvid": video_bvid}, tags, published.date(), [])
+        views = (video.get("stat") or {}).get("view")
+        yield dict(
+            row, publish_date=published.date(), artifact=origin, observed_at=observed.isoformat(),
+            retrieved_at=retrieved, reported_views=views if type(views) is int and views >= 0 else None,
+        )
+
+
+def archived_video_metadata(body, bvid, observed, artifact):
+    return next(archived_video_rows(body, bvid, observed, artifact), None)
 
 
 def archived_bvids_needing_metadata(store, bvids, start):
@@ -928,14 +968,18 @@ def collect_archive_pages(store, work, entries, start_year, source, replay, *, w
                     return 0
                 if response.status_code >= 500:
                     return 0
-                row = None
+                rows = []
                 if response.status_code == 200:
                     memento = response.headers.get("Memento-Datetime")
                     if not memento or parsedate_to_datetime(memento) == observed:
-                        row = archived_video_metadata(response.content, bvid, observed, url)
+                        rows = [
+                            row for row in archived_video_rows(
+                                response.content, bvid, observed, url, include_collections=True,
+                            )
+                            if row["publish_date"] >= start
+                        ]
             except (httpx.TransportError, ValueError, OverflowError):
                 return 0
-            rows = [row] if row and row["publish_date"] >= start else []
             stage_rows(store, rows, target / f"{bvid}.parquet")
             return len(rows)
 
