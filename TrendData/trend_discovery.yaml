@@ -33,7 +33,7 @@ output: TrendData/trends.parquet
 observation:
   strata: [date, region, channel]
   unit: distinct_bvid_with_usable_text
-  deduplicate_video_context_from: '2025-01'
+  deduplicate_video_context_from: '2020-01'
   unknown_region: "（分区缺失）"
   interaction_link: known_bvid_and_event_date_on_or_after_publish_date
   empty_stratum: missing

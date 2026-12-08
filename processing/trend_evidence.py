@@ -1736,13 +1736,14 @@ def replay_revision(frozen, classifier):
     return hashlib.sha256(json.dumps([REPLAY_REVISION, frozen, classifier], sort_keys=True).encode()).hexdigest()
 
 
-def start_replay_worker(model, records, community):
+def start_replay_worker(model, records, community, work):
     from processing.trend_semantic import load_community
 
     global REPLAY_WORKER
     run = Run("full")
     if community:
         model.features.community = load_community(run)
+    run.work = work
     REPLAY_WORKER = run, Rules(records, run.cfg["discovery"]["evidence"]["context_chars"]), model
 
 
@@ -1773,7 +1774,7 @@ def replay_months(run, months, matcher, model):
         os.environ["OMP_NUM_THREADS"] = "1"
         with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"),
                                  initializer=start_replay_worker,
-                                 initargs=(worker, matcher.records, community)) as pool:
+                                 initargs=(worker, matcher.records, community, run.work)) as pool:
             for future in as_completed([pool.submit(replay_worker, month) for month in months]):
                 yield future.result()
         return

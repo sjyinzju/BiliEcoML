@@ -15,7 +15,8 @@ from scipy.special import gammaln, xlogy
 from scipy.stats import beta, binom, false_discovery_control, nbinom, poisson
 
 from processing.trend_corpus import (
-    DEPTH_STRATUM, ROOT, Run, exposures, normalized_title, read_json, title_shingles, write_json, write_parquet,
+    DEPTH_STRATUM, ROOT, Run, exposures, normalized_title, prepare, read_json, title_shingles, write_json,
+    write_parquet,
 )
 from processing.trend_semantic import normalized
 
@@ -1132,6 +1133,79 @@ def formal_keywords(record):
                               for terms in branches))
 
 
+def write_propagation(run, active):
+    base = exposures(run).with_columns(regime_column(run)).collect(engine="streaming")
+    active = (active.join(base.lazy(), on=DEPTH_STRATUM, how="left", validate="m:1")
+              .collect(engine="streaming"))
+    if active.filter(pl.col("n").is_null() | (pl.col("independent_c") > pl.col("c")) | (pl.col("c") > pl.col("n"))).height:
+        raise ValueError("Adoption or attention exceeds its observed BV population")
+    write_parquet(ROOT / run.runtime["permanent_propagation"], pl.concat([active, base], how="diagonal_relaxed"))
+    return base, active
+
+
+def refresh_observation(run):
+    """Replay existing approved definitions on the current observation population."""
+    from processing.trend_association import fit_use_model
+    from processing.trend_evidence import Rules, replay_months, replay_revision
+
+    if run.preset != "full":
+        raise ValueError("The pilot cannot replace the official observations")
+    prepare(run)
+    path = ROOT / run.runtime["permanent_evidence"]
+    publication = read_json(path)
+    if publication["months"] != run.months:
+        raise ValueError("The published definitions must cover the current research months")
+    mapping, rules = {}, []
+    fields = ("key", "status", "witnesses", "channels", "classification_fraction", "cross_field",
+              "original_attention_title")
+    for item in publication["confirmed"]:
+        rule = item["rule"]
+        mapping[rule["key"]] = item["trend_id"]
+        approved = item["branches"]
+        selected = {field: rule[field] for field in fields if field in rule}
+        selected["branches"] = [branch["terms"] for branch in approved]
+        if "branch_channels" in rule:
+            selected["branch_channels"] = [rule["branch_channels"][branch["branch_index"]] for branch in approved]
+        rules.append(selected)
+    del publication
+
+    print(f"Fitting use classifier for {len(rules):,} published rules on the refreshed corpus", flush=True)
+    # Historical replay uses sparse features in its monthly workers.
+    model = fit_use_model(run, use_dense=False)
+    stamp = replay_revision([run.signature, rules], model.audit)
+    run.work /= "catalog_replay"
+    marker = run.work / "matched" / "signature.json"
+    previous = read_json(marker) if marker.is_file() else {}
+    done = set(previous["months"]) if previous.get("signature") == stamp else set()
+    matcher = Rules(rules, run.cfg["discovery"]["evidence"]["context_chars"])
+    for month in replay_months(run, [month for month in run.months if month not in done], matcher, model):
+        done.add(month)
+        write_json(marker, {"signature": stamp, "months": sorted(done)})
+    counts, _, _ = replay_counts(run)
+    counts = counts.with_columns(
+        pl.lit(False).alias("attention_sampled"),
+        pl.col("key").replace_strict(mapping, return_dtype=pl.String).alias("trend_id"),
+    )
+    base, active = write_propagation(run, counts)
+    publication = read_json(path)
+    result = {
+        "input_signature": run.signature, "replay_signature": stamp, "catalog_rules": len(rules),
+        "classifier": model.audit, "active_rows": active.height, "denominator_rows": base.height,
+        "observation_n": dict(base.group_by("channel").agg(pl.col("n").sum()).iter_rows()),
+        "observation_n_by_year": base.group_by(pl.col("date").dt.year().alias("year"), "channel")
+        .agg(pl.col("n").sum()).sort("year", "channel").to_dicts(),
+        "refreshed_at": datetime.now(ZoneInfo(run.study["timezone"])).isoformat(timespec="seconds"),
+    }
+    publication["observation_refresh"] = result
+    write_json(path, publication, compact=True)
+    for item in marker.parent.iterdir():
+        item.unlink()
+    marker.parent.rmdir()
+    run.work.rmdir()
+    print(f"Refreshed {len(rules):,} existing rules, {active.height:,} activity rows and "
+          f"{base.height:,} denominator rows: {result['observation_n']}", flush=True)
+
+
 def publish(run):
     if run.preset != "full":
         raise ValueError("The pilot cannot replace the official table")
@@ -1214,12 +1288,7 @@ def publish(run):
             prior_counts = prior_counts.with_columns(pl.lit(False).alias("attention_sampled"))
         prior_counts = prior_counts.filter(pl.col("trend_id").is_in(carried_ids)).select(active.collect_schema().names())
         active = pl.concat([active, prior_counts], how="vertical_relaxed")
-    active = (active.join(exposures(run), on=DEPTH_STRATUM, how="left", validate="m:1")
-              .with_columns(regime_column(run)).collect(engine="streaming"))
-    if active.filter(pl.col("n").is_null() | (pl.col("independent_c") > pl.col("c")) | (pl.col("c") > pl.col("n"))).height:
-        raise ValueError("Adoption or attention exceeds its observed BV population")
-    base = exposures(run).with_columns(regime_column(run)).collect(engine="streaming")
-    write_parquet(ROOT / run.runtime["permanent_propagation"], pl.concat([active, base], how="diagonal_relaxed"))
+    write_propagation(run, active)
     write_parquet(official, table)
     readback = pl.read_parquet(official)
     if not readback.equals(table) or readback.schema != table.schema:
@@ -1231,7 +1300,8 @@ def publish(run):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("build", "adjudicate", "publish"))
+    parser.add_argument("stage", choices=("build", "adjudicate", "publish", "refresh-observation"))
     parser.add_argument("--preset", choices=("pilot", "full"), default="full")
     args = parser.parse_args()
-    {"build": build, "adjudicate": adjudicate, "publish": publish}[args.stage](Run(args.preset))
+    {"build": build, "adjudicate": adjudicate, "publish": publish,
+     "refresh-observation": refresh_observation}[args.stage](Run(args.preset))

@@ -284,6 +284,13 @@ def build_use_training(run):
     reserved.update(_identity(row["candidate"]) for row in gold)
     reserved_bvs.update(row["bvid"] for row in gold)
     reserved_families = {row["source_group"] for row in gold}
+    archive = run.store.data_root / "processed" / "video_quality" / "partition_removals" / "videos"
+    archived = sorted(archive.glob("*.parquet"))
+    if archived:
+        gold_bvids = pl.Series([row["bvid"] for row in gold], dtype=pl.String).implode()
+        excluded = set(pl.scan_parquet(archived).select("bvid").filter(pl.col("bvid").is_in(gold_bvids))
+                       .collect(engine="streaming")["bvid"])
+        gold = [row for row in gold if row["bvid"] not in excluded]
     groups = defaultdict(list)
     seen = set()
     clip_sample = r"转载|搬运|切片|官方原版|官方首发|原片首发"
@@ -529,7 +536,7 @@ def heldout_predictions(features, labels, weights, groups, reviewed_features, do
     return scores, behavior
 
 
-def fit_use_model(run=None, *, dense_encoder=None, community_model=None):
+def fit_use_model(run=None, *, dense_encoder=None, community_model=None, use_dense=True):
     """Train with weak supervision and calibrate against raw, reviewed judgments."""
     data = build_use_training(run) if run is not None else {"gold": _curated_examples(), "weak": []}
     if run is not None:
@@ -540,7 +547,7 @@ def fit_use_model(run=None, *, dense_encoder=None, community_model=None):
             community_model = load_community(run)
         semantic = run.cfg["discovery"]["semantic"]
         model_dir = run.base / "model"
-        if (dense_encoder is None and semantic.get("cpu_weights") and
+        if (use_dense and dense_encoder is None and semantic.get("cpu_weights") and
                 (model_dir / "tokenizer.json").is_file() and (model_dir / semantic["cpu_weights"]).is_file()):
             from processing.trend_semantic import load_encoder
 

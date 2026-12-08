@@ -19,6 +19,16 @@ ACTIVE_USE = {"reuse", "participate"}
 EXPLICIT = re.compile("二创|模仿|挑战|复刻|翻跳|改编|改唱|翻唱|混剪|还原")
 
 
+def archived_witness_rows(run, table, ids_by_month):
+    archive = run.store.data_root / "processed" / "video_quality" / "partition_removals" / table
+    frames = [
+        pl.scan_parquet(path).filter(pl.col("bvid").is_in(ids))
+        for month, ids in sorted(ids_by_month.items())
+        if (path := archive / f"{month}.parquet").is_file()
+    ]
+    return pl.concat(frames) if frames else pl.DataFrame(schema=run.store.schema(table)).lazy()
+
+
 def load_cases(run, *, regression=False):
     stored = read_json(CASES)
     panel = {"method": stored["method"], "pairs": stored["pairs"] if regression else {},
@@ -31,12 +41,25 @@ def load_cases(run, *, regression=False):
         for month in host_months
     ]).with_columns(run.reference()).collect(engine="streaming")
     hosts = {row["bvid"]: row for row in videos.iter_rows(named=True)}
+    missing_by_month = defaultdict(set)
+    for doc in witnesses:
+        if doc["bvid"] not in hosts:
+            missing_by_month[doc.get("published_date", doc["date"])[:7]].add(doc["bvid"])
+    archived_videos = (archived_witness_rows(run, "videos", missing_by_month)
+                       .with_columns(run.reference()).collect(engine="streaming"))
+    archived_hosts = {row["bvid"]: row for row in archived_videos.iter_rows(named=True)}
+    hosts.update(archived_hosts)
     interaction_months = sorted({doc["date"][:7] for doc in witnesses if doc["channel"] != "video"})
     messages = defaultdict(list)
     if interaction_months:
+        archived_interaction_ids = defaultdict(set)
+        for doc in witnesses:
+            if doc["channel"] != "video" and doc["bvid"] in archived_hosts:
+                archived_interaction_ids[doc["date"][:7]].add(doc["bvid"])
         interactions = pl.concat([
-            run.store.scan("interactions", month=month).filter(pl.col("bvid").is_in(ids))
-            for month in interaction_months
+            *(run.store.scan("interactions", month=month).filter(pl.col("bvid").is_in(ids))
+              for month in interaction_months),
+            archived_witness_rows(run, "interactions", archived_interaction_ids),
         ]).collect(engine="streaming")
         for bvid, channel, text, day in interactions.iter_rows():
             if text:
@@ -65,7 +88,8 @@ def load_cases(run, *, regression=False):
             if text is None:
                 raise ValueError(f"原始记录与保留引用不符：{doc['bvid']} {doc['date']} {doc['quote']}")
             doc.update({field: host[field] for field in ("title", "description", "tags", "publish_date")})
-            doc.update(text=text, region=host["category"], candidate=case["candidate"])
+            doc.update(text=text, region=host["category"], candidate=case["candidate"],
+                       archive_only=doc["bvid"] in archived_hosts)
     for pair, phrase in panel["pairs"].items():
         month = next(case["month"] for case in panel["cases"] if case.get("pair") == pair)
         n_titles = run.store.scan("videos", month=month).filter(
