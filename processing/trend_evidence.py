@@ -35,7 +35,7 @@ REPLAY_URL = r"https?://[^\s\u3400-\u9fff，。；！？、）】]+"
 def rows_for_run(run, month, interaction=None):
     videos = run.videos(month, context=True)
     for batch in videos.collect_batches(chunk_size=run.runtime["batch_rows"], maintain_order=False, engine="streaming"):
-        yield usable(batch).with_columns(run.split(), run.reference()), "video"
+        yield usable(batch, video=True).with_columns(run.split(), run.reference()), "video"
     if interaction is None:
         interaction, _ = run.interaction_month(month)
     for channel in CHANNELS[1:]:

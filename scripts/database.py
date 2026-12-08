@@ -14,6 +14,9 @@ from filelock import FileLock
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE_DIRS = {"raw": "raw", "derived": "processed"}
+_SPACE_OR_CONTROL = r"\p{Z}\p{Cc}\p{Cf}"
+EMPTY_TEXT = rf"^[{_SPACE_OR_CONTROL}]*$"
+VIDEO_EMPTY_TEXT = rf"^[{_SPACE_OR_CONTROL}._\-…—–·。]*$"
 COLUMN_TYPES = {
     "string": (pl.String, "VARCHAR"),
     "list[string]": (pl.List(pl.String), "VARCHAR[]"),

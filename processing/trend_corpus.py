@@ -16,14 +16,13 @@ import numpy as np
 import polars as pl
 import yaml
 
-from scripts.database import COLUMN_TYPES, ROOT, ParquetStore
+from scripts.database import COLUMN_TYPES, EMPTY_TEXT, ROOT, VIDEO_EMPTY_TEXT, ParquetStore
 
 CONFIG = ROOT / "TrendData" / "trend_discovery.yaml"
 STRATUM = ["date", "region", "channel", "holdout"]
 DEPTH_STRATUM = [*STRATUM, "depth"]
 DOC = ["bvid", *STRATUM, "text"]
-CORPUS_FORMAT = 3
-EMPTY_TEXT = r"^[\p{Z}\p{Cc}\p{Cf}]*$"
+CORPUS_FORMAT = 4
 DELIMITERS = r"""[\r\n，,。！？!?；;：:、/|\[\]【】《》「」『』〈〉（）()“”"<>]+"""
 REPLY_PREFIX = r"^\s*回复\s*@[^:\n]{1,80}\s*[:：]\s*"
 
@@ -387,8 +386,9 @@ def group_sources(rows):
     return sources
 
 
-def usable(frame):
-    return frame.filter(pl.col("text").is_not_null() & ~pl.col("text").str.contains(EMPTY_TEXT))
+def usable(frame, *, video=False):
+    empty = VIDEO_EMPTY_TEXT if video else EMPTY_TEXT
+    return frame.filter(pl.col("text").is_not_null() & ~pl.col("text").str.contains(empty))
 
 
 def normalize(expr):
@@ -561,7 +561,7 @@ def prepare_month(run, month):
     raw_videos = usable_videos = 0
     for batch in run.video_batches(month):
         raw_videos += batch.height
-        observed = usable(batch).with_columns(run.split(), run.reference())
+        observed = usable(batch, video=True).with_columns(run.split(), run.reference())
         usable_videos += observed.height
         active = observed.filter(~pl.col("reference"))
         measures.append(active.group_by(STRATUM).len(name="n").with_columns(

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 
-from database import ParquetStore
+from database import EMPTY_TEXT, VIDEO_EMPTY_TEXT, ParquetStore
 
 
 BV = "coalesce(regexp_full_match(bvid, 'BV[0-9A-Za-z]{10}'), false)"
@@ -185,7 +185,47 @@ def clean(store):
     return summary
 
 
-def compact_videos(store, years):
+def referenced_videos(store):
+    from mmap import ACCESS_READ, mmap
+    import re
+
+    import polars as pl
+    import yaml
+
+    trend_dir = store.root / "TrendData"
+    cfg = yaml.safe_load((trend_dir / "trend_discovery.yaml").read_text(encoding="utf-8"))["runtime"]
+    study_work = store.root / cfg["work_dir"]
+    witnesses = (
+        store.root / cfg["permanent_evidence"],
+        store.root / "processing" / "trend_audit_cases.json",
+        *study_work.glob("*/release_witnesses.json"),
+    )
+    ids = set()
+    pattern = re.compile(rb"(?<![A-Za-z0-9])BV[A-Za-z0-9]{10}(?![A-Za-z0-9])")
+    for artifact in witnesses:
+        if artifact.is_file() and artifact.stat().st_size:
+            with artifact.open("rb") as stream, mmap(stream.fileno(), 0, access=ACCESS_READ) as data:
+                ids.update(match.group().decode("ascii") for match in pattern.finditer(data))
+
+    relations = [store.scan(table).select("bvid") for table in ("interactions", "stats", "video_semantics")]
+    links = trend_dir / "trend_links.parquet"
+    if links.is_file():
+        relations.append(pl.scan_parquet(links).select(pl.col("entity_id").alias("bvid")))
+    relations.append(pl.LazyFrame({"bvid": list(ids)}, schema={"bvid": pl.String}))
+    return pl.concat(relations).unique().collect(engine="streaming").lazy()
+
+
+def empty_video_metadata(frame):
+    import polars as pl
+
+    return frame.filter(
+        pl.all_horizontal(pl.col("title", "description").fill_null("").str.contains(VIDEO_EMPTY_TEXT))
+        & (pl.col("tags").list.len().fill_null(0) == 0)
+        & pl.col("topic").fill_null("").str.contains(EMPTY_TEXT)
+    )
+
+
+def compact_videos(store, years, *, prune_empty=False):
     from shutil import disk_usage
 
     import polars as pl
@@ -194,6 +234,7 @@ def compact_videos(store, years):
 
     results = []
     with FileLock(store.data_root / ".state" / "videos.lock"):
+        references = referenced_videos(store) if prune_empty else None
         for path in store._partition_paths("videos"):
             if int(path.stem[:4]) not in years:
                 continue
@@ -201,34 +242,53 @@ def compact_videos(store, years):
             if not original.num_rows:
                 continue
             old_size = path.stat().st_size
-            if disk_usage(path.parent).free < old_size:
-                raise RuntimeError(f"{path.stem} 的逐月压缩需要至少 {old_size:,} 字节可用空间")
             frame = pl.scan_parquet(path)
+            removed = 0
+            protected = 0
+            if references is not None:
+                candidates = empty_video_metadata(frame).select("bvid").collect(engine="streaming")
+                removable = candidates.lazy().join(references, on="bvid", how="anti").collect()
+                removed = removable.height
+                protected = candidates.height - removed
+                if not removed:
+                    results.append({"month": path.stem, "rows": original.num_rows, "removed_rows": 0,
+                                    "protected_rows": protected, "old_bytes": old_size, "new_bytes": old_size})
+                    continue
+                frame = frame.join(removable.lazy(), on="bvid", how="anti", maintain_order="left")
+            if disk_usage(path.parent).free < old_size:
+                raise RuntimeError(f"{path.stem} 的逐月重写需要至少 {old_size:,} 字节可用空间")
             scratch = path.with_suffix(".parquet.tmp")
             try:
                 frame.sink_parquet(
                     scratch, compression=store.storage["compression"], compression_level=9,
                     row_group_size=original.row_group(0).num_rows, maintain_order=True, engine="streaming",
                 )
-                if (pq.read_metadata(scratch).num_rows != original.num_rows or
+                expected_rows = original.num_rows - removed
+                if (pq.read_metadata(scratch).num_rows != expected_rows or
                         pl.scan_parquet(scratch).collect_schema() != frame.collect_schema()):
-                    raise ValueError(f"{path.stem} 重写后的行数或字段发生变化")
-                if scratch.stat().st_size < old_size:
+                    raise ValueError(f"{path.stem} 重写后的行数或字段与预期不符")
+                if removed or scratch.stat().st_size < old_size:
                     scratch.replace(path)
             finally:
                 scratch.unlink(missing_ok=True)
-            result = {"month": path.stem, "rows": original.num_rows,
+            result = {"month": path.stem, "rows": expected_rows,
                       "old_bytes": old_size, "new_bytes": path.stat().st_size}
+            if prune_empty:
+                result.update(removed_rows=removed, protected_rows=protected)
             results.append(result)
             print(json.dumps(result, ensure_ascii=False), flush=True)
-    return {"video_compaction": results}
+    return {"video_cleanup" if prune_empty else "video_compaction": results}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--compact-video-years", type=int, nargs="+", metavar="YEAR",
-                        help="只无损重压指定年份的视频月分区")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compact-video-years", type=int, nargs="+", metavar="YEAR",
+                      help="只无损重压指定年份的视频月分区")
+    mode.add_argument("--prune-empty-video-years", type=int, nargs="+", metavar="YEAR",
+                      help="移除指定年份无文本且无下游关联的视频记录")
     args = parser.parse_args()
     store = ParquetStore()
-    result = compact_videos(store, set(args.compact_video_years)) if args.compact_video_years else clean(store)
+    years = args.compact_video_years or args.prune_empty_video_years
+    result = compact_videos(store, set(years), prune_empty=bool(args.prune_empty_video_years)) if years else clean(store)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
