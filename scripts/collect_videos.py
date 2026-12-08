@@ -100,7 +100,15 @@ def merge_month(
         source.select(columns).sink_parquet(
             scratch, compression=store.storage["compression"], engine="streaming"
         )
-        scratch.replace(output)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                scratch.replace(output)
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
     finally:
         scratch.unlink(missing_ok=True)
 
