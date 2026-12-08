@@ -393,7 +393,7 @@ def facts(panel, dataset, path, months, ids, attributes=None, roster=None, fixed
     dynamic = not attributes
     scope.extend(flag_filters(fixed_flags))
     if dataset == "douyin":
-        limit = 100
+        limit = 40
         fields = BASE_DIMS + ["volume", "sales", "seller_id", "category_l1_id", "category_l2_id", "category_l3_id"]
         if dynamic:
             fields += ["title", "brand", "shop"]

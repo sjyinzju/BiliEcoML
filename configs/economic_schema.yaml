@@ -92,7 +92,7 @@ tables:
       kleardata_douyin:
         enabled: true
         dataset: douyin
-        panel: {start: '2026-01', weight: 15, facts_max_credits: 54}
+        panel: {start: '2026-01', weight: 15, facts_max_credits: 25}
         url: https://docs.kleardata.ai/capabilities/dataset%3Adouyin
         note: 抖音大陆自然月监测销售。使用来源销量 volume 和销售额 sales，保留口径、重复处理和认证状态。
       kleardata_pdd:
