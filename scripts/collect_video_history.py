@@ -804,10 +804,19 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
         pending = [job for job in jobs if not destination(job).is_file()]
         print(f"Wayback 归档列表共 {len(jobs):,} 份，待处理 {len(pending):,} 份", flush=True)
         outcomes = Counter()
+        transient_errors = {
+            "ConnectError", "ConnectTimeout", "ReadError", "ReadTimeout", "ProxyError", "RemoteProtocolError",
+            "HTTP 502", "HTTP 503", "HTTP 504",
+        }
+        consecutive_failures = 0
         with ThreadPoolExecutor(max_workers=3) as threads:
             for index, outcome in enumerate(threads.map(fetch, pending[:limit]), 1):
                 if outcome:
                     outcomes[outcome] += 1
+                consecutive_failures = consecutive_failures + 1 if outcome in transient_errors else 0
+                if consecutive_failures == 12:
+                    paused.set()
+                    print("Wayback 连续 12 次连接或网关错误，保留断点等候恢复。", flush=True)
                 if index % 50 == 0 and not paused.is_set():
                     print(f"Wayback 本批已处理 {index:,} 个请求，写入 {outcomes['written']:,} 份快照", flush=True)
         failures = {name: count for name, count in outcomes.items() if name != "written"}
