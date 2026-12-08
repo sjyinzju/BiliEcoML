@@ -11,7 +11,7 @@ import os
 import re
 import time
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -788,22 +788,31 @@ def collect_wayback(store, work, index, zone_file, limit, start_year, batch="way
             try:
                 data, artifact = read_archive(client, stamp, url, point)
             except httpx.HTTPStatusError as error:
-                if error.response.status_code == 429:
+                status = error.response.status_code
+                retry_after = error.response.headers.get("Retry-After")
+                if status == 429 or (status == 503 and retry_after):
                     paused.set()
-                    print("Internet Archive 返回 429，保留已读取快照。", flush=True)
-                return
-            except (httpx.TransportError, ValueError):
-                return
+                    print(f"Wayback 返回 {status}，保留已读取快照。Retry-After {retry_after or '未提供'}", flush=True)
+                return f"HTTP {status}"
+            except (httpx.TransportError, ValueError) as error:
+                return type(error).__name__
             observed = point.astimezone(CHINA_TIME)
             rows = list(archived_ranking_rows(data, rid, zones, artifact, observed, start, urlsplit(url).path.rstrip("/")))
             stage_rows(store, rows, output)
+            return "written"
 
         pending = [job for job in jobs if not destination(job).is_file()]
         print(f"Wayback 归档列表共 {len(jobs):,} 份，待处理 {len(pending):,} 份", flush=True)
+        outcomes = Counter()
         with ThreadPoolExecutor(max_workers=3) as threads:
-            for index, _ in enumerate(threads.map(fetch, pending[:limit]), 1):
+            for index, outcome in enumerate(threads.map(fetch, pending[:limit]), 1):
+                if outcome:
+                    outcomes[outcome] += 1
                 if index % 50 == 0 and not paused.is_set():
-                    print(f"Wayback 本批已处理 {index:,} 个快照请求", flush=True)
+                    print(f"Wayback 本批已处理 {index:,} 个请求，写入 {outcomes['written']:,} 份快照", flush=True)
+        failures = {name: count for name, count in outcomes.items() if name != "written"}
+        if failures:
+            print(f"Wayback 本批待重试 {json.dumps(failures, ensure_ascii=False)}", flush=True)
     return not paused.is_set()
 
 
@@ -1160,8 +1169,10 @@ def main():
             parser.error("B 站公开请求的间隔至少为 1 秒")
         asyncio.run(collect_site(store, args.work, args))
     if args.wayback:
-        collect_wayback(store, args.work, *(Path(value) for value in args.wayback), args.archive_batch,
-                        args.start_year, args.batch or "wayback_region")
+        batch = args.batch or "wayback_region"
+        if not collect_wayback(store, args.work, *(Path(value) for value in args.wayback),
+                               args.archive_batch, args.start_year, batch):
+            args.apply = [source for source in args.apply if source != batch]
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
