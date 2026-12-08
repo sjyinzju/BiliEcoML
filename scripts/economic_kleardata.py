@@ -165,6 +165,11 @@ def rows_for_store(record, contract, start, end):
         if volume is None and amount is None:
             issues["missing_demand"] += 1
             continue
+        if selection.get("stage") == "facts_bulk":
+            if not name or volume is None or amount is None:
+                issues["incomplete_product_month"] += 1
+                continue
+            raw = {**raw, "gmv_recovery": "direct"}
         reported_price = measure(raw.get("asp"), issues)
         computed_price = amount / volume if amount is not None and volume else None
         if reported_price is not None and computed_price is not None and not math.isclose(
@@ -250,6 +255,10 @@ class CreditsRequired(Exception):
     pass
 
 
+class RequestsReserved(Exception):
+    pass
+
+
 class KlearCollector:
     def __init__(self, store, client=None):
         self.store = store
@@ -261,6 +270,8 @@ class KlearCollector:
         self.contracts = {}
         self.months = {}
         self.balance = None
+        self.requests_left = None
+        self.reserve_requests = 0
 
     def get_balance(self):
         reply = self.request("GET", "/v1/usage")
@@ -271,6 +282,7 @@ class KlearCollector:
             self.balance = document["balance"]
         credits = document.get("credits") or {}
         usage = document.get("usage") or {}
+        self.requests_left = (usage.get("daily") or {}).get("remaining")
         print(encode({"stage": "usage", "balance": self.balance, "reserved": credits.get("daily_reserved_credits"),
                       "daily_charged_credits": credits.get("daily_charged_credits"),
                       "daily_requests": usage.get("daily")}), flush=True)
@@ -287,6 +299,8 @@ class KlearCollector:
             time.sleep(max(6.2, int(retry_after)))
             self.last_request = time.monotonic()
             reply = self.client.request(method, path, **kwargs)
+        if self.requests_left is not None and reply.status_code != 429:
+            self.requests_left = max(0, self.requests_left - 1)
         return reply
 
     def remember_contract(self, dataset, status, request_id, document):
@@ -456,16 +470,20 @@ class KlearCollector:
         if prior and prior[0] not in {0, 402, 429, 502, 503, 504}:
             status, stored = prior
             return json.loads(stored)
+        if self.reserve_requests and self.requests_left is not None and self.requests_left <= self.reserve_requests:
+            raise RequestsReserved
         if self.balance is not None:
             if self.balance <= 0:
                 raise CreditsRequired("账户可用 Credits 已用完")
             cap = min(cap, self.balance)
         digest = None
         if preview:
+            quote_ceiling = cap if selection["stage"] == "facts_bulk" else 1
+            quoted_input = {**inputs, "dry_run": True, "max_credits": quote_ceiling}
             quote = self.request("POST", "/v1/agent/run", json={
-                "operation": operation, "input": {**inputs, "dry_run": True, "max_credits": 1},
-                "idempotency_key": request_key(operation, {**inputs, "dry_run": True}),
-                "wait_seconds": 0, "max_credits": 1,
+                "operation": operation, "input": quoted_input,
+                "idempotency_key": request_key(operation, quoted_input),
+                "wait_seconds": 0, "max_credits": quote_ceiling,
             })
             if quote.status_code == 429:
                 quote.raise_for_status()
@@ -486,7 +504,11 @@ class KlearCollector:
                               "quote_credits": price, "batch_ceiling": cap,
                               "quote_keys": sorted(report)}), flush=True)
                 return {}
-            digest = report.get("plan_digest") or meta.get("plan_digest") or plan.get("plan_digest")
+            control = report.get("control") or {}
+            digest = report.get("plan_digest") or meta.get("plan_digest") or plan.get("plan_digest") or control.get("plan_digest")
+            if selection["stage"] == "facts_bulk" and price >= 300 and not digest:
+                print(encode({"stage": "facts_bulk", "quote_credits": price, "status": "缺少官方计划摘要"}), flush=True)
+                return {}
             cap = price
         status, evidence = self.submit(operation, inputs, selection, cap=cap, plan_digest=digest)
         if status == 429:
