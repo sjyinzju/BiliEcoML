@@ -78,15 +78,17 @@ $py = '.\.venv\Scripts\python.exe'
 
 独立验收使用预留 BV 的原文，新面板和历轮回归面板分别报告。发布后逐条读回 `TrendData/trends.parquet` 的六个正式字段。代表 BV、条件关键词、同源判断、独立采用、传播窗口及候选去向保存在配置指定的 `evidence.json` 和 `propagation.parquet`。
 
-## 近期视频降噪
+## 全期视频清理
 
-在项目根目录运行下列命令。使用 `--preview YYYY-MM` 可在临时分区验证单月。正式执行逐月保留原分区，整体验收后释放备份。 [清理范围及规则](configs/video_quality.yaml)
+在项目根目录依次运行下列命令。第一步清理 2020-01 至 2026-08 的视频文本和重复广告，可加 `--preview YYYY-MM` 验证单月。第二步删除指定分区及已确认历史标签下的视频，并按 BV 同步清理各月的关联数据。第三步刷新机器学习语料和已确认潮流的传播统计。 [文本清理规则](configs/video_quality.yaml) · [分区清理范围](processing/video_partition_cleanup.py)
 
-~~~powershell
+```powershell
 .\.venv\Scripts\python.exe -X utf8 -B -m processing.video_quality
-~~~
+.\.venv\Scripts\python.exe -X utf8 -B -m processing.video_partition_cleanup
+.\.venv\Scripts\python.exe -X utf8 -B -m processing.trend_propagation refresh-observation
+```
 
-视频仍从原月分区查询。重复广告按同日同分区保留代表视频，原 BV、日期和出现次数写入 `ad_repetitions.parquet`。同源作品映射、移除记录和运行汇总也保存在 `BilibiliData/processed/video_quality`。2025 年起词项和语义提名在现有周分层内复用一致语境，传播统计继续逐 BV 汇总。 [验收报告](reports/video_denoise_2026-12-08.md)
+视频和关联表沿用原有月分区与字段。恢复记录、广告代表 BV、同源映射及逐月执行汇总保存在 `BilibiliData/processed/video_quality`。词项和语义提名复用同一周、分区和载体中完全一致的语境，传播统计按有效 BV 汇总。 [全期验收报告](reports/video_cleanup_2026-12-08.md)
 
 ## 本地查询
 
