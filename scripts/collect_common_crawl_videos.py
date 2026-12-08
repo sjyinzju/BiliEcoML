@@ -19,7 +19,10 @@ import polars as pl
 import yaml
 
 from collect_everyday import bvid_to_aid
-from collect_video_history import START, END, archived_bvids_needing_metadata, archived_video_metadata, stage_rows, video_id
+from collect_video_history import (
+    START, END, archived_bvids_needing_metadata, archived_video_metadata, archived_video_rows,
+    stage_rows, video_id,
+)
 from database import ParquetStore
 
 
@@ -93,10 +96,10 @@ def lookup(crawl, work):
         print(crawl, "index blocks", len(blocks), "available captures", len(captures), flush=True)
 
 
-def metadata(record, origin, bvid):
+def metadata(record, origin, bvid, *, include_collections=False):
     warc_headers, _, response = gzip.decompress(record).partition(b"\r\n\r\n")
     if b"warc-type: response" not in warc_headers.lower():
-        return None
+        return [] if include_collections else None
     headers, _, body = response.partition(b"\r\n\r\n")
     coding = re.search(rb"(?im)^content-encoding:\s*([^\r\n]+)", headers)
     if coding:
@@ -109,10 +112,22 @@ def metadata(record, origin, bvid):
             body = zlib.decompress(body)
     observed = datetime.strptime(origin["timestamp"], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
     artifact = f"{BASE}/{origin['filename']}#bytes={origin['offset']},{origin['length']}"
+    if include_collections:
+        return [
+            row for row in archived_video_rows(body, bvid, observed, artifact, include_collections=True)
+            if row["bvid"] != bvid and row["publish_date"].year == END.year
+        ]
     return archived_video_metadata(body, bvid, observed, artifact)
 
-def fetch_archive(store, work, aid_floor, limit, priority, start_year, collections):
-    target = work / "common_crawl"
+
+def collection_capture_priority(record):
+    query = urlsplit(record["url"]).query.lower()
+    collection_link = any(key in query for key in ("collection", "ugc_season", "season_id", "series_id"))
+    return collection_link, int(record["length"])
+
+
+def fetch_archive(store, work, aid_floor, limit, priority, start_year, collections, *, include_collections=False):
+    target = work / ("common_crawl_collections" if include_collections else "common_crawl")
     target.mkdir(parents=True, exist_ok=True)
     records = {}
     for collection in sorted(collections, reverse=True):
@@ -121,16 +136,22 @@ def fetch_archive(store, work, aid_floor, limit, priority, start_year, collectio
             continue
         for rec in json.loads(catalog.read_text(encoding="utf-8")):
             if bvid := video_id(rec["url"]):
-                records.setdefault(bvid, rec)
+                current = records.setdefault(bvid, rec)
+                if include_collections and collection_capture_priority(rec) > collection_capture_priority(current):
+                    records[bvid] = rec
     pending = [(bvid, rec) for bvid, rec in records.items()
-               if (bvid_to_aid(bvid) or 0) >= aid_floor and not (target / f"{bvid}.parquet").is_file()]
+               if (include_collections or (bvid_to_aid(bvid) or 0) >= aid_floor)
+               and not (target / f"{bvid}.parquet").is_file()]
     start = START.replace(year=start_year)
-    if pending:
+    if pending and not include_collections:
         needed = archived_bvids_needing_metadata(store, [bvid for bvid, _ in pending], start)
         pending = [(bvid, rec) for bvid, rec in pending if bvid in needed]
     months = defaultdict(list)
     for pair in sorted(pending):
         months[pair[1]["timestamp"][:6]].append(pair)
+    if include_collections:
+        for captures in months.values():
+            captures.sort(key=lambda pair: collection_capture_priority(pair[1]), reverse=True)
     pending = [pair for wave in zip_longest(*months.values()) for pair in wave if pair]
     pending.sort(key=lambda pair: pair[0] not in priority)
     print(f"Common Crawl: {len(records):,} indexed BV, {len(pending):,} prioritized BV", flush=True)
@@ -142,17 +163,19 @@ def fetch_archive(store, work, aid_floor, limit, priority, start_year, collectio
             bvid, rec = pair
             try:
                 data, _ = ranged(client, f"{BASE}/{rec['filename']}", int(rec["offset"]), int(rec["length"]))
-                row = metadata(data, rec, bvid)
-                if row and row["publish_date"] < start:
-                    row = None
+                if include_collections:
+                    rows = metadata(data, rec, bvid, include_collections=True)
+                else:
+                    row = metadata(data, rec, bvid)
+                    rows = [row] if row and row["publish_date"] >= start else []
             except httpx.HTTPStatusError as error:
                 if error.response.status_code == 429:
                     paused.set()
                 return 0
             except (httpx.TransportError, RuntimeError, ValueError, OSError, EOFError, brotli.error, zlib.error):
                 return 0
-            stage_rows(store, [row] if row else [], target / f"{bvid}.parquet")
-            return int(row is not None)
+            stage_rows(store, rows, target / f"{bvid}.parquet")
+            return len(rows)
 
         with ThreadPoolExecutor(max_workers=16) as pool:
             total = 0
@@ -170,6 +193,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--index-only", action="store_true")
+    parser.add_argument("--include-collections", action="store_true", help="补采合集内于 2024 年投稿的成员")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--start-year", type=int, default=START.year, choices=range(START.year, END.year + 1))
     parser.add_argument("--collections", nargs="+", metavar="CC-MAIN-YYYY-WW")
@@ -189,7 +213,10 @@ def main():
                 print(crawl, type(error).__name__, str(error)[:150], flush=True)
     if not args.index_only:
         priority = set(pl.read_parquet(args.prioritize, columns=["bvid"])["bvid"]) if args.prioritize else set()
-        fetch_archive(store, args.work, source["aid_priority_floor"], args.limit, priority, args.start_year, collections)
+        fetch_archive(
+            store, args.work, source["aid_priority_floor"], args.limit, priority, args.start_year, collections,
+            include_collections=args.include_collections,
+        )
 
 
 if __name__ == "__main__":
