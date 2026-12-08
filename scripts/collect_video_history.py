@@ -53,6 +53,7 @@ CREATOR_ARCHIVE_ROUTES = {"/x/space/arc/search", "/x/space/wbi/arc/search"}
 SEARCH_ARCHIVE_ROUTES = {"/x/web-interface/search/type", "/x/web-interface/wbi/search/type"}
 FAVORITES_ARCHIVE_ROUTE = "/x/v3/fav/resource/list"
 HOME_FEED_ARCHIVE_ROUTE = "/x/web-interface/wbi/index/top/feed/rcmd"
+DETAIL_ARCHIVE_ROUTE = "/x/web-interface/view/detail"
 ARCHIVE_LIST_KEYS = {
     "/x/web-interface/newlist": "archives",
     "/x/web-interface/dynamic/region": "archives",
@@ -63,7 +64,7 @@ ARCHIVE_LIST_KEYS = {
     FAVORITES_ARCHIVE_ROUTE: "medias",
 }
 LIST_ARCHIVE_ROUTES = CREATOR_ARCHIVE_ROUTES | SEARCH_ARCHIVE_ROUTES | set(ARCHIVE_LIST_KEYS) | {
-    RANK_ROUTE, RELATED_ROUTE, "/x/web-interface/popular",
+    RANK_ROUTE, RELATED_ROUTE, DETAIL_ARCHIVE_ROUTE, "/x/web-interface/popular",
     "/x/web-interface/popular/series/one", "/x/web-interface/popular/precious",
 }
 SEARCH_HIGHLIGHT = re.compile(r"""</em>|<em class=["']keyword["']>""")
@@ -222,7 +223,12 @@ def tags_from_csv(value):
 
 
 def rank_rows(data, category, artifact, observed, first, last, *, search=False):
-    for row in data.get("result") or ():
+    results = data.get("result")
+    if not isinstance(results, list):
+        return
+    for row in results:
+        if not isinstance(row, dict):
+            continue
         bvid = row.get("bvid")
         if not BVID.fullmatch(bvid or ""):
             continue
@@ -648,7 +654,7 @@ def archive_candidates(index):
             continue
         point = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
         day = point.astimezone(CHINA_TIME).date()
-        if not START <= day <= END:
+        if day < START or (regional and day > END):
             continue
         key = (day, rid, "" if regional else url)
         month = day.strftime("%Y-%m")
@@ -695,7 +701,11 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
     creator_list = route in CREATOR_ARCHIVE_ROUTES
     favorites = route == FAVORITES_ARCHIVE_ROUTE
     homepage = route == HOME_FEED_ARCHIVE_ROUTE
-    if creator_list and isinstance(body, dict):
+    primary = None
+    if route == DETAIL_ARCHIVE_ROUTE and isinstance(body, dict):
+        primary = body.get("View")
+        videos = [primary, *(body.get("Related") or ())]
+    elif creator_list and isinstance(body, dict):
         videos = (body.get("list") or {}).get("vlist") or ()
     elif isinstance(body, dict):
         videos = body.get(ARCHIVE_LIST_KEYS.get(route, "list")) or ()
@@ -728,7 +738,8 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
             continue
         if favorites or homepage:
             video = {**video, "bvid": bvid, "aid": aid}
-        row = video_fields(video, None, day, [])
+        tags = body.get("Tags") if video is primary else None
+        row = video_fields(video, tags, day, [])
         views = (video.get("stat") or {}).get("view")
         if favorites:
             row["description"] = text_or_null(video.get("intro"))
@@ -738,10 +749,14 @@ def archived_ranking_rows(data, rid, zones, artifact, observed, start, route=RAN
             row["category"] = zones.get(video.get("typeid"))
             play = str(video.get("play"))
             views = int(play) if play.isdecimal() else None
+        origin = artifact
+        if route == DETAIL_ARCHIVE_ROUTE:
+            origin += "#View" if video is primary else "#Related"
         yield dict(
-            row, publish_date=day, artifact=artifact, observed_at=observed.isoformat(), retrieved_at=retrieved,
+            row, publish_date=day, artifact=origin, observed_at=observed.isoformat(), retrieved_at=retrieved,
             reported_views=views if type(views) is int and views >= 0 else None,
         )
+
 
 def collect_wayback(store, work, index, zone_file, limit, start_year, batch="wayback_region"):
     target = work / batch
