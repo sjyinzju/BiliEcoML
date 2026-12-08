@@ -49,6 +49,10 @@ LINEAGE = {
     "retrieved_at": pl.String, "reported_views": pl.Int64,
 }
 VIDEO_FIELDS = ("title", "description", "tags", "category", "topic")
+ADVERTISEMENT = r"^\s*(?:【(?:广告|商业推广|商业广告|付费推广|广告投放)】|\[(?:广告|商业推广|商业广告|付费推广|广告投放)\]|(?:纯广告|本视频为广告|本视频为付费推广|广告投放)\s*[：:])"
+PROMOTION = r"招商加盟|诚招代理|招代理商|招经销商|团购招募|广告投放|付费推广"
+SALES_ACTION = r"联系招商|诚招代理|拨打\s*[\d -]{6,}|私信.{0,8}(?:下单|加盟|报价|拿货)|扫码.{0,8}(?:下单|领券|加盟)|加盟热线"
+CREATIVE_USE = r"玩梗|广告梗|恶搞|吐槽|鬼畜|广告赏析|二创|模仿|考古"
 
 
 def timestamp() -> str:
@@ -372,6 +376,36 @@ def epoch_day(value):
     return datetime.fromtimestamp(int(value), CHINA_TIME).date() if str(value).isdecimal() and int(value) > 0 else None
 
 
+def mlp_rows(path):
+    base = ("https://github.com/LUMOXu/Bilibili_MLP_Community_Dataset_241031/blob/"
+            "f46e6bdb54c9fbd42fff3a36316979de5f33c504/1_video")
+    members = {
+        int(member.stem.split("_")[-2]): member for member in (path.parent / "tags").glob("data_*.json")
+    }
+    artifact = f"{base}/video_data.csv" + (f" | {base}/tags.7z" if members else "")
+    active, tagged = None, []
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for view in csv.DictReader(stream):
+            day = epoch_day(view["pubdate"])
+            aid = view["aid"].removesuffix(".0")  # The CSV stores integral AV IDs as decimals.
+            if day is None or not START <= day <= END or not aid.isdecimal():
+                continue
+            if aid_to_bvid(int(aid)) != view["bvid"]:
+                continue
+            index = int(view["idx"])
+            first = index - index % 1000
+            if first != active:
+                member = members.get(first)
+                tagged = json.loads(member.read_text(encoding="utf-8-sig")) if member else []
+                active = first
+            tags = tagged[index - first] if index - first < len(tagged) else None
+            row = video_fields(view, tags if isinstance(tags, list) else None, day, [])
+            yield (
+                row["bvid"], day, row["title"], row["description"], row["tags"],
+                row["category"], row["topic"], artifact, "2024-11",
+            )
+
+
 def local_rows(store, source, path):
     if source in {"kaggle_computer", "hf_computer_other"}:
         artifact = {
@@ -442,6 +476,9 @@ def local_rows(store, source, path):
                 except ValueError:
                     continue
                 yield bvid, day, row["title"], None, None, None, None, artifact, None
+
+    elif source == "github_mlp_2024":
+        yield from mlp_rows(path)
 
     elif source == "hf_masterpieces":
         artifact = "wencan2024/bilibili-masterpieces@b852a10364a498bdedba78efb4e44cf013b8310c/bilibili-masterpieces-v0.jsonl"
@@ -615,7 +652,23 @@ def valid_metadata(frame, *, include_category=False):
     )
 
 
-def plan_changes(store, files, *, month=None, identities=None, enrich_only=False):
+def research_quality(frame):
+    title = pl.col("title").fill_null("")
+    description = pl.col("description").fill_null("")
+    original = pl.any_horizontal(
+        pl.col("title", "description", "topic").str.contains(r"[\p{L}\p{N}]").fill_null(False),
+        pl.col("tags").list.eval(pl.element().str.contains(r"[\p{L}\p{N}]")).list.any().fill_null(False),
+    )
+    explicit_region = pl.col("category").str.strip_chars().is_in(
+        ["广告", "商业广告", "商业推广", "广告营销"]
+    ).fill_null(False)
+    declared = title.str.contains(ADVERTISEMENT) | description.str.contains(ADVERTISEMENT)
+    solicits = title.str.contains(PROMOTION) & description.str.contains(SALES_ACTION)
+    promotional = explicit_region | ((declared | solicits) & ~title.str.contains(CREATIVE_USE))
+    return frame.with_columns(original.alias("substantive_text"), promotional.alias("promotion"))
+
+
+def plan_changes(store, files, *, month=None, identities=None, enrich_only=False, research_only=False):
     staged = pl.scan_parquet(files)
     if month is not None:
         first = date.fromisoformat(f"{month}-01")
@@ -623,6 +676,14 @@ def plan_changes(store, files, *, month=None, identities=None, enrich_only=False
         staged = staged.filter(pl.col("publish_date").is_between(first, last))
     raw = staged.collect(engine="streaming")
     valid = valid_metadata(raw, include_category=enrich_only)
+    exclusions = {}
+    if research_only:
+        checks = research_quality(valid)
+        exclusions = checks.select(
+            (~pl.col("substantive_text")).sum().alias("without_substantive_text"),
+            (pl.col("substantive_text") & pl.col("promotion")).sum().alias("explicit_promotion"),
+        ).row(0, named=True)
+        valid = checks.filter(pl.col("substantive_text") & ~pl.col("promotion")).drop("substantive_text", "promotion")
     if identities is None:
         date_conflicts = valid.group_by("bvid").agg(pl.col("publish_date").n_unique().alias("dates")).filter(pl.col("dates") > 1)
     else:
@@ -686,7 +747,7 @@ def plan_changes(store, files, *, month=None, identities=None, enrich_only=False
         },
         "new_by_year": {str(year): count for year, count in new.group_by(pl.col("publish_date").dt.year()).len().iter_rows()},
     }
-    return changes, summary
+    return changes, {**summary, **exclusions}
 
 
 def write_json(path, value):
@@ -713,7 +774,8 @@ def save_site_checkpoints(state, work, source, staged):
     scratch.replace(checkpoint)
 
 
-def apply_source(store, work, source, *, files=None, month=None, identities=None, lock=None, enrich_only=False):
+def apply_source(store, work, source, *, files=None, month=None, identities=None, lock=None,
+                 enrich_only=False, research_only=False):
     state = store.data_root / ".state" / "video_history"
     state.mkdir(parents=True, exist_ok=True)
     final_summary = state / f"{source}.json"
@@ -731,7 +793,7 @@ def apply_source(store, work, source, *, files=None, month=None, identities=None
             summary = json.loads(report.read_text(encoding="utf-8"))
         else:
             changes, summary = plan_changes(
-                store, files, month=month, identities=identities, enrich_only=enrich_only,
+                store, files, month=month, identities=identities, enrich_only=enrich_only, research_only=research_only,
             )
             changes.write_parquet(plan, compression=store.storage["compression"])
             summary["staged_files"] = len(files)
@@ -786,6 +848,7 @@ def main():
     parser.add_argument("--delay", type=float, default=1.3)
     parser.add_argument("--local", nargs=2, action="append", metavar=("SOURCE", "FILE"), default=[])
     parser.add_argument("--apply", nargs="+", metavar="SOURCE", default=[])
+    parser.add_argument("--research-quality", action="store_true", help="排除无有效原文和明确的商业推广")
     args = parser.parse_args()
     if any(value and not re.fullmatch(r"[a-z0-9_]+", value) for value in [*args.apply, args.batch]):
         parser.error("来源和批次名须使用小写字母、数字或下划线")
@@ -804,11 +867,11 @@ def main():
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
-        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces", "hf_computer_other"}:
+        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces", "hf_computer_other", "github_mlp_2024"}:
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path), args.start_year)
     for source in args.apply:
-        apply_source(store, args.work, source)
+        apply_source(store, args.work, source, research_only=args.research_quality)
 
 
 if __name__ == "__main__":
