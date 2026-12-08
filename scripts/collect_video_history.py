@@ -477,6 +477,20 @@ def local_rows(store, source, path):
                     continue
                 yield bvid, day, row["title"], None, None, None, None, artifact, None
 
+    elif source == "harvard_bilipicks_v1":
+        artifact = "https://dataverse.harvard.edu/api/access/datafile/14379035"
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                aid, bvid = row["aid"], row["bvid"]
+                if not aid.isdecimal() or aid_to_bvid(int(aid)) != bvid:
+                    continue
+                collected = row["collected_at"]
+                observed = datetime.fromtimestamp(int(collected), timezone.utc).isoformat() if collected.isdecimal() else None
+                yield (
+                    bvid, epoch_day(row["publication_timestamp_unix"]), row["title"], row["description"],
+                    None, row["category"], None, artifact, observed,
+                )
+
     elif source == "github_mlp_2024":
         yield from mlp_rows(path)
 
@@ -894,7 +908,10 @@ def main():
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
-        if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces", "hf_computer_other", "github_mlp_2024"}:
+        if source not in {
+            "kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp",
+            "hf_masterpieces", "hf_computer_other", "github_mlp_2024", "harvard_bilipicks_v1",
+        }:
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path), args.start_year)
     if args.ia_projection:
