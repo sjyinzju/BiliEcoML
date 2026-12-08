@@ -18,10 +18,8 @@ import httpx
 import polars as pl
 import yaml
 
-from collect_archive_video_pages import INITIAL_STATE
-from collect_everyday import aid_to_bvid, bvid_to_aid
-from collect_interactions import video_fields
-from collect_video_history import CHINA_TIME, START, END, nonempty, stage_rows, timestamp
+from collect_everyday import bvid_to_aid
+from collect_video_history import START, END, archived_bvids_needing_metadata, archived_video_metadata, stage_rows, video_id
 from database import ParquetStore
 
 
@@ -95,13 +93,6 @@ def lookup(crawl, work):
         print(crawl, "index blocks", len(blocks), "available captures", len(captures), flush=True)
 
 
-def video_id(url):
-    match = re.fullmatch(r"/video/(BV[A-Za-z0-9]{10}|av[0-9]+)/?", urlsplit(url).path)
-    if match:
-        value = match[1]
-        return aid_to_bvid(int(value[2:])) if value.startswith("av") else value
-
-
 def metadata(record, origin, bvid):
     warc_headers, _, response = gzip.decompress(record).partition(b"\r\n\r\n")
     if b"warc-type: response" not in warc_headers.lower():
@@ -116,34 +107,9 @@ def metadata(record, origin, bvid):
             body = brotli.decompress(body)
         elif value == b"deflate":
             body = zlib.decompress(body)
-    page = body.decode("utf-8", errors="replace")
-    marker = INITIAL_STATE.search(page)
-    if not marker:
-        return None
-    document, _ = json.JSONDecoder().raw_decode(page[marker.end():])
-    view = document.get("videoData") or {}
-    if view.get("bvid") != bvid and (
-        view.get("bvid") or not isinstance(view.get("aid"), int) or aid_to_bvid(view["aid"]) != bvid
-    ):
-        return None
-    stamp = view.get("pubdate")
-    if not isinstance(stamp, int) or stamp <= 0:
-        return None
-    date_published = datetime.fromtimestamp(stamp, CHINA_TIME).date()
     observed = datetime.strptime(origin["timestamp"], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
-    if not START <= date_published <= min(END, observed.astimezone(CHINA_TIME).date()):
-        return None
-    tags = document.get("tags") or []
-    row = video_fields({**view, "bvid": bvid}, tags, date_published, [])
-    row["publish_date"] = date_published
-    views = (view.get("stat") or {}).get("view")
-    row.update(
-        artifact=f"{BASE}/{origin['filename']}#bytes={origin['offset']},{origin['length']}",
-        observed_at=observed.isoformat(), retrieved_at=timestamp(),
-        reported_views=views if type(views) is int and views >= 0 else None,
-    )
-    return row
-
+    artifact = f"{BASE}/{origin['filename']}#bytes={origin['offset']},{origin['length']}"
+    return archived_video_metadata(body, bvid, observed, artifact)
 
 def fetch_archive(store, work, aid_floor, limit, priority, start_year, collections):
     target = work / "common_crawl"
@@ -160,18 +126,8 @@ def fetch_archive(store, work, aid_floor, limit, priority, start_year, collectio
                if (bvid_to_aid(bvid) or 0) >= aid_floor and not (target / f"{bvid}.parquet").is_file()]
     start = START.replace(year=start_year)
     if pending:
-        candidates = pl.LazyFrame({"bvid": [bvid for bvid, _ in pending]})
-        fields = ("title", "description", "tags", "category")
-        skipped = set(
-            store.scan("videos").select("bvid", "publish_date", *fields)
-            .join(candidates, on="bvid", how="semi")
-            .filter(
-                ~pl.col("publish_date").is_between(start, END)
-                | pl.all_horizontal(nonempty(field, field) for field in fields)
-            )
-            .select("bvid").collect(engine="streaming")["bvid"]
-        )
-        pending = [(bvid, rec) for bvid, rec in pending if bvid not in skipped]
+        needed = archived_bvids_needing_metadata(store, [bvid for bvid, _ in pending], start)
+        pending = [(bvid, rec) for bvid, rec in pending if bvid in needed]
     months = defaultdict(list)
     for pair in sorted(pending):
         months[pair[1]["timestamp"][:6]].append(pair)

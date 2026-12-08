@@ -29,6 +29,7 @@ from bpi.errors import ApiError, BpiError
 from filelock import FileLock
 from huggingface_hub import HfApi, hf_hub_url
 
+from collect_archive_video_pages import INITIAL_STATE
 from collect_video_details import text_or_null
 from collect_archive_region_stats import ROUTE as LEGACY_REGION_ROUTE, observations as archived_observations
 from collect_everyday import aid_to_bvid
@@ -676,6 +677,109 @@ def collect_wayback(store, work, index, zone_file, limit, start_year):
                     print(f"Wayback 本批已处理 {index:,} 个快照请求", flush=True)
 
 
+def video_id(url):
+    match = re.fullmatch(r"/video/(BV[A-Za-z0-9]{10}|av[0-9]+)/?", urlsplit(url).path)
+    if match:
+        value = match[1]
+        return aid_to_bvid(int(value[2:])) if value.startswith("av") else value
+
+
+def archived_video_metadata(body, bvid, observed, artifact):
+    page = body.decode("utf-8", errors="replace")
+    marker = INITIAL_STATE.search(page)
+    if not marker:
+        return None
+    document, _ = json.JSONDecoder().raw_decode(page[marker.end():])
+    view = document.get("videoData") or {}
+    if view.get("bvid") != bvid and (
+        view.get("bvid") or not isinstance(view.get("aid"), int) or aid_to_bvid(view["aid"]) != bvid
+    ):
+        return None
+    stamp = view.get("pubdate")
+    if not isinstance(stamp, int) or stamp <= 0:
+        return None
+    date_published = datetime.fromtimestamp(stamp, CHINA_TIME).date()
+    if not START <= date_published <= min(END, observed.astimezone(CHINA_TIME).date()):
+        return None
+    tags = document.get("tags") or []
+    row = video_fields({**view, "bvid": bvid}, tags, date_published, [])
+    row["publish_date"] = date_published
+    views = (view.get("stat") or {}).get("view")
+    row.update(
+        artifact=artifact,
+        observed_at=observed.isoformat(), retrieved_at=timestamp(),
+        reported_views=views if type(views) is int and views >= 0 else None,
+    )
+    return row
+
+
+def archived_bvids_needing_metadata(store, bvids, start):
+    fields = ("title", "description", "tags", "category")
+    complete = store.scan("videos").select("bvid", "publish_date", *fields).join(
+        pl.LazyFrame({"bvid": bvids}), on="bvid", how="semi",
+    ).filter(
+        ~pl.col("publish_date").is_between(start, END)
+        | pl.all_horizontal(nonempty(field, field) for field in fields)
+    ).select("bvid").collect(engine="streaming")["bvid"]
+    return set(bvids).difference(complete)
+
+
+def collect_arquivo(store, work, index, start_year):
+    target = work / "arquivo_video_history"
+    target.mkdir(parents=True, exist_ok=True)
+    captures = {}
+    with index.open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            bvid = video_id(row["url"])
+            if bvid is None or row["mime"] != "text/html" or row["status"] != "200":
+                continue
+            previous = captures.get(bvid)
+            if previous is None or int(row["length"]) > int(previous["length"]):
+                captures[bvid] = row
+
+    start = START.replace(year=start_year)
+    pending = [bvid for bvid in captures if not (target / f"{bvid}.parquet").is_file()]
+    if pending:
+        pending = sorted(archived_bvids_needing_metadata(store, pending, start))
+    print(f"Arquivo.pt: {len(captures):,} indexed BV, {len(pending):,} to read", flush=True)
+    paused = Event()
+
+    with httpx.Client(timeout=24, headers=HEADERS, follow_redirects=False) as client:
+        def fetch(bvid):
+            if paused.is_set():
+                return 0
+            record = captures[bvid]
+            stamp = record["timestamp"]
+            observed = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            url = f"https://arquivo.pt/noFrame/replay/{stamp}id_/{record['url']}"
+            try:
+                response = client.get(url)
+                if response.status_code == 429:
+                    paused.set()
+                    print("Arquivo.pt 返回 429，保留已读取快照。", flush=True)
+                    return 0
+                if response.status_code >= 500:
+                    return 0
+                row = None
+                if response.status_code == 200:
+                    memento = response.headers.get("Memento-Datetime")
+                    if not memento or parsedate_to_datetime(memento) == observed:
+                        row = archived_video_metadata(response.content, bvid, observed, url)
+            except (httpx.TransportError, ValueError, OverflowError):
+                return 0
+            rows = [row] if row and row["publish_date"] >= start else []
+            stage_rows(store, rows, target / f"{bvid}.parquet")
+            return len(rows)
+
+        count = 0
+        with ThreadPoolExecutor(max_workers=5) as workers:
+            for index, added in enumerate(workers.map(fetch, pending), 1):
+                count += added
+                if index % 200 == 0 or index == len(pending):
+                    print(f"Arquivo.pt: {index:,} checked, {count:,} target-year videos", flush=True)
+
+
 def nonempty(name, field):
     col = pl.col(name)
     value = col.list.len() if field == "tags" else col.str.strip_chars().str.len_chars()
@@ -886,6 +990,7 @@ def main():
     parser.add_argument("--requests", type=int)
     parser.add_argument("--delay", type=float, default=1.3)
     parser.add_argument("--local", nargs=2, action="append", metavar=("SOURCE", "FILE"), default=[])
+    parser.add_argument("--arquivo-index", type=Path, help="Arquivo.pt 的视频页 CDXJ 索引")
     parser.add_argument("--ia-projection", nargs="+", metavar="SOURCE_OR_FILE",
                         help="已闭合的 Internet Archive 批次名和投影 Parquet 文件")
     parser.add_argument("--apply", nargs="+", metavar="SOURCE", default=[])
@@ -914,6 +1019,8 @@ def main():
         }:
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path), args.start_year)
+    if args.arquivo_index:
+        collect_arquivo(store, args.work, args.arquivo_index, args.start_year)
     if args.ia_projection:
         source, *files = args.ia_projection
         if not files or not re.fullmatch(r"[a-z0-9_]+", source):
