@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
+from itertools import islice
 import json
 from pathlib import Path
 import random
@@ -213,9 +214,24 @@ def collect(args):
         ThreadPoolExecutor(max_workers=args.workers) as executor,
         progress.open("a", encoding="utf-8") as checkpoint,
     ):
-        for offset in range(0, len(seeds), BATCH_SIZE):
-            block = seeds[offset:offset + BATCH_SIZE]
-            result = list(executor.map(lambda seed: fetch(seed, client, start_download, pause_downloads), block))
+        seed_iterator = iter(seeds)
+        pending = {
+            executor.submit(fetch, seed, client, start_download, pause_downloads)
+            for seed in islice(seed_iterator, args.workers)
+        }
+        attempted = 0
+        result = []
+        while pending:
+            completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+            result.extend(future.result() for future in completed)
+            if not paused.is_set():
+                pending.update(
+                    executor.submit(fetch, seed, client, start_download, pause_downloads)
+                    for seed in islice(seed_iterator, len(completed))
+                )
+            if len(result) < BATCH_SIZE and pending:
+                continue
+
             outcomes = Counter(status for _, status, _ in result)
             rows = [row for _, _, records in result for row in records]
             if rows:
@@ -231,16 +247,20 @@ def collect(args):
                     "related": sum(row["relation"] == "archive_related" for row in records),
                 }) + "\n")
             checkpoint.flush()
+            attempted += len(result)
             print(json.dumps({
-                "attempted": offset + len(block),
+                "attempted": attempted,
                 "total": len(seeds),
                 "statuses": outcomes,
                 "rows": len(rows),
                 "elapsed_seconds": round(time.monotonic() - started, 1),
             }), flush=True)
-            if paused.is_set() or (not rows and outcomes["http_503"] > len(block) // 2):
-                print("Archive download queue paused.", file=sys.stderr, flush=True)
-                break
+            if not rows and outcomes["http_503"] > len(result) // 2:
+                paused.set()
+            result.clear()
+
+        if paused.is_set():
+            print("Archive download queue paused.", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
