@@ -928,7 +928,9 @@ def wayback_video_entries(paths):
             yield stamp, origin, int(length)
 
 
-def collect_archive_pages(store, work, entries, start_year, source, replay, *, workers=5, delay=0):
+def collect_archive_pages(
+    store, work, entries, start_year, source, replay, *, workers=5, delay=0, read_known_anchors=False,
+):
     target = work / source
     target.mkdir(parents=True, exist_ok=True)
     captures = {}
@@ -942,7 +944,7 @@ def collect_archive_pages(store, work, entries, start_year, source, replay, *, w
 
     start = START.replace(year=start_year)
     pending = [bvid for bvid in captures if not (target / f"{bvid}.parquet").is_file()]
-    if pending:
+    if pending and not read_known_anchors:
         pending = sorted(archived_bvids_needing_metadata(store, pending, start))
     print(f"{source}: {len(captures):,} indexed BV, {len(pending):,} to read", flush=True)
     paused = Event()
@@ -1210,6 +1212,8 @@ def main():
     parser.add_argument("--arquivo-index", type=Path, help="Arquivo.pt 的视频页 CDXJ 索引")
     parser.add_argument("--wayback-video-index", type=Path, nargs="+", metavar="INDEX",
                         help="Wayback 视频页的时间、URL 和大小三列 JSON 索引")
+    parser.add_argument("--read-known-anchors", action="store_true",
+                        help="读取已有视频的归档页，补采其中缺失的合集成员")
     parser.add_argument("--ia-projection", nargs="+", metavar="SOURCE_OR_FILE",
                         help="已闭合的 Internet Archive 批次名和投影 Parquet 文件")
     parser.add_argument("--apply", nargs="+", metavar="SOURCE", default=[])
@@ -1245,12 +1249,14 @@ def main():
     if args.arquivo_index:
         batch = args.batch or "arquivo_video_history"
         if not collect_archive_pages(store, args.work, arquivo_entries(args.arquivo_index), args.start_year,
-                                     batch, "https://arquivo.pt/noFrame/replay"):
+                                     batch, "https://arquivo.pt/noFrame/replay",
+                                     read_known_anchors=args.read_known_anchors):
             args.apply = [source for source in args.apply if source != batch]
     if args.wayback_video_index:
         batch = args.batch or "wayback_videos"
         if not collect_archive_pages(store, args.work, wayback_video_entries(args.wayback_video_index),
-                                     args.start_year, batch, f"{WAYBACK}/web", workers=4, delay=1):
+                                     args.start_year, batch, f"{WAYBACK}/web", workers=4, delay=1,
+                                     read_known_anchors=args.read_known_anchors):
             args.apply = [source for source in args.apply if source != batch]
     if args.ia_projection:
         source, *files = args.ia_projection
