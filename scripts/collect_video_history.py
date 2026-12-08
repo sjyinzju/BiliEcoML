@@ -509,6 +509,31 @@ def stage_local(store, work, source, path, start_year=START.year):
     print(f"{source}: {len(rows):,} dated video observations", flush=True)
 
 
+def stage_ia_projections(store, work, source, files, start_year):
+    target = work / source
+    target.mkdir(parents=True, exist_ok=True)
+    first = date(start_year, 1, 1)
+    parts = {"archive_main": "#View", "archive_related": "#Related"}
+    for path in files:
+        retrieved = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+        rows = []
+        for item in pl.read_parquet(path).iter_rows(named=True):
+            published = datetime.fromisoformat(item["published_at"])
+            if published.tzinfo is None or not BVID.fullmatch(item["bvid"] or ""):
+                continue
+            day = published.astimezone(CHINA_TIME).date()
+            if first <= day <= END:
+                rows.append({
+                    "bvid": item["bvid"], "publish_date": day, "title": text_or_null(item.get("title")),
+                    "description": text_or_null(item.get("description")), "tags": item.get("tags"),
+                    "category": text_or_null(item.get("category")), "topic": text_or_null(item.get("topic")),
+                    "artifact": item["source_url"] + parts.get(item.get("relation"), ""),
+                    "observed_at": item.get("observed_at"), "retrieved_at": item.get("retrieved_at") or retrieved,
+                    "reported_views": item.get("reported_views"),
+                })
+        stage_rows(store, rows, target / path.name)
+
+
 def collect_curated_metadata(store, work):
     artifact = "zhuosun03/bilibili-must-watch/B_231009_1696842727.csv"
     url = "https://www.kaggle.com/api/v1/datasets/download/" + artifact
@@ -847,6 +872,8 @@ def main():
     parser.add_argument("--requests", type=int)
     parser.add_argument("--delay", type=float, default=1.3)
     parser.add_argument("--local", nargs=2, action="append", metavar=("SOURCE", "FILE"), default=[])
+    parser.add_argument("--ia-projection", nargs="+", metavar="SOURCE_OR_FILE",
+                        help="已闭合的 Internet Archive 批次名和投影 Parquet 文件")
     parser.add_argument("--apply", nargs="+", metavar="SOURCE", default=[])
     parser.add_argument("--research-quality", action="store_true", help="排除无有效原文和明确的商业推广")
     args = parser.parse_args()
@@ -870,6 +897,11 @@ def main():
         if source not in {"kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp", "hf_masterpieces", "hf_computer_other", "github_mlp_2024"}:
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path), args.start_year)
+    if args.ia_projection:
+        source, *files = args.ia_projection
+        if not files or not re.fullmatch(r"[a-z0-9_]+", source):
+            parser.error("--ia-projection 需要一个批次名和至少一个 Parquet 文件")
+        stage_ia_projections(store, args.work, source, [Path(path) for path in files], args.start_year)
     for source in args.apply:
         apply_source(store, args.work, source, research_only=args.research_quality)
 
