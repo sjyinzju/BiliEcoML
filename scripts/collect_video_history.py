@@ -45,6 +45,7 @@ CHINA_TIME = ZoneInfo("Asia/Shanghai")
 HEADERS = {"User-Agent": "BiliEcoML/1.0 research collector"}
 RANK_ROUTE = "/x/web-interface/newlist_rank"
 RELATED_ROUTE = "/x/web-interface/archive/related"
+RANKING_V2_ROUTE = "/x/web-interface/ranking/v2"
 LINEAGE = {
     "artifact": pl.String, "observed_at": pl.String,
     "retrieved_at": pl.String, "reported_views": pl.Int64,
@@ -478,6 +479,23 @@ def local_rows(store, source, path):
                     continue
                 yield bvid, day, row["title"], None, None, None, None, artifact, None
 
+    elif source == "github_ai_danmaku_20261208":
+        artifact = (
+            "https://github.com/hl3805/Bilibili-AI-Danmaku-Model/blob/"
+            "854025dbc535d1e867a4b98989c20883be665528/data/raw/bilibili_video_info.csv"
+        )
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                aid, bvid = row["aid"], row["bvid"]
+                if not aid.isdecimal() or aid_to_bvid(int(aid)) != bvid:
+                    continue
+                try:
+                    day = datetime.fromisoformat(row["pubdate"]).date()
+                except ValueError:
+                    continue
+                tags = list(dict.fromkeys(tag.strip() for tag in row["tags"].split("|") if tag.strip()))
+                yield bvid, day, row["title"], row["desc"], tags or None, row["tname"], None, artifact, None
+
     elif source == "harvard_bilipicks_v1":
         artifact = "https://dataverse.harvard.edu/api/access/datafile/14379035"
         with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -587,7 +605,7 @@ def archive_candidates(index):
     captures = defaultdict(dict)
     for stamp, url, length in json.loads(index.read_text(encoding="utf-8"))[1:]:
         parsed = urlsplit(url)
-        if parsed.hostname != "api.bilibili.com" or parsed.path != LEGACY_REGION_ROUTE:
+        if parsed.hostname != "api.bilibili.com" or parsed.path not in {LEGACY_REGION_ROUTE, RANKING_V2_ROUTE}:
             continue
         rid = parse_qs(parsed.query).get("rid", [""])[0]
         if not rid.isdecimal() or not length.isdecimal() or int(length) < 1000:
@@ -627,8 +645,34 @@ def read_archive(client, stamp, url, point):
     return decode_json_payload(response.content), artifact
 
 
-def collect_wayback(store, work, index, zone_file, limit, start_year):
-    target = work / "wayback_region"
+def archived_ranking_rows(data, rid, zones, artifact, observed, start):
+    body = data.get("data")
+    if isinstance(body, dict):
+        for video in body.get("list") or ():
+            bvid, aid = video.get("bvid"), video.get("aid")
+            day = epoch_day(video.get("pubdate"))
+            if not BVID.fullmatch(bvid or "") or type(aid) is not int or aid_to_bvid(aid) != bvid:
+                continue
+            if day is None or not start <= day <= min(END, observed.date()):
+                continue
+            row = video_fields(video, None, day, [])
+            views = (video.get("stat") or {}).get("view")
+            yield dict(
+                row, publish_date=day, artifact=artifact, observed_at=observed.isoformat(), retrieved_at=timestamp(),
+                reported_views=views if type(views) is int and views >= 0 else None,
+            )
+    else:
+        for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, observed.date(), start):
+            if published <= END:
+                yield dict(
+                    bvid=bvid, title=text_or_null(title), description=None, tags=tags, category=zones.get(rid),
+                    topic=topic, publish_date=published, artifact=artifact, observed_at=observed.isoformat(),
+                    retrieved_at=timestamp(), reported_views=stats[2],
+                )
+
+
+def collect_wayback(store, work, index, zone_file, limit, start_year, batch="wayback_region"):
+    target = work / batch
     target.mkdir(parents=True, exist_ok=True)
     zones = categories(zone_file)
     start = START.replace(year=start_year)
@@ -659,14 +703,7 @@ def collect_wayback(store, work, index, zone_file, limit, start_year):
             except (httpx.TransportError, ValueError):
                 return
             observed = point.astimezone(CHINA_TIME)
-            rows = []
-            for stats, (bvid, title, _, tags, _, topic, published) in archived_observations(data, observed.date(), start):
-                if published <= END:
-                    rows.append(dict(
-                        bvid=bvid, title=text_or_null(title), description=None, tags=tags, category=zones.get(rid),
-                        topic=topic, publish_date=published, artifact=artifact, observed_at=observed.isoformat(),
-                        retrieved_at=timestamp(), reported_views=stats[2],
-                    ))
+            rows = list(archived_ranking_rows(data, rid, zones, artifact, observed, start))
             stage_rows(store, rows, output)
 
         pending = [job for job in jobs if not (target / f"{job[1][1]}_{job[0]}.parquet").is_file()]
@@ -724,40 +761,59 @@ def archived_bvids_needing_metadata(store, bvids, start):
     return set(bvids).difference(complete)
 
 
-def collect_arquivo(store, work, index, start_year):
-    target = work / "arquivo_video_history"
-    target.mkdir(parents=True, exist_ok=True)
-    captures = {}
-    with index.open(encoding="utf-8") as stream:
+def arquivo_entries(path):
+    with path.open(encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
-            bvid = video_id(row["url"])
-            if bvid is None or row["mime"] != "text/html" or row["status"] != "200":
-                continue
-            previous = captures.get(bvid)
-            if previous is None or int(row["length"]) > int(previous["length"]):
-                captures[bvid] = row
+            if row["mime"] == "text/html" and row["status"] == "200":
+                yield row["timestamp"], row["url"], int(row["length"])
+
+
+def wayback_video_entries(paths):
+    for path in paths:
+        for stamp, origin, length in json.loads(path.read_text(encoding="utf-8")):
+            yield stamp, origin, int(length)
+
+
+def collect_archive_pages(store, work, entries, start_year, source, replay, *, workers=5, delay=0):
+    target = work / source
+    target.mkdir(parents=True, exist_ok=True)
+    captures = {}
+    for stamp, origin, length in entries:
+        bvid = video_id(origin)
+        if bvid is None:
+            continue
+        previous = captures.get(bvid)
+        if previous is None or length > previous[2]:
+            captures[bvid] = stamp, origin, length
 
     start = START.replace(year=start_year)
     pending = [bvid for bvid in captures if not (target / f"{bvid}.parquet").is_file()]
     if pending:
         pending = sorted(archived_bvids_needing_metadata(store, pending, start))
-    print(f"Arquivo.pt: {len(captures):,} indexed BV, {len(pending):,} to read", flush=True)
+    print(f"{source}: {len(captures):,} indexed BV, {len(pending):,} to read", flush=True)
     paused = Event()
+    pacing = Lock()
+    next_request = 0.0
 
     with httpx.Client(timeout=24, headers=HEADERS, follow_redirects=False) as client:
         def fetch(bvid):
+            nonlocal next_request
+            if delay:
+                with pacing:
+                    if paused.wait(max(0, next_request - time.monotonic())):
+                        return 0
+                    next_request = time.monotonic() + delay
             if paused.is_set():
                 return 0
-            record = captures[bvid]
-            stamp = record["timestamp"]
+            stamp, origin, _ = captures[bvid]
             observed = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
-            url = f"https://arquivo.pt/noFrame/replay/{stamp}id_/{record['url']}"
+            url = f"{replay}/{stamp}id_/{origin}"
             try:
                 response = client.get(url)
                 if response.status_code == 429:
                     paused.set()
-                    print("Arquivo.pt 返回 429，保留已读取快照。", flush=True)
+                    print(f"{source} 返回 429，保留已读取快照。", flush=True)
                     return 0
                 if response.status_code >= 500:
                     return 0
@@ -773,11 +829,11 @@ def collect_arquivo(store, work, index, start_year):
             return len(rows)
 
         count = 0
-        with ThreadPoolExecutor(max_workers=5) as workers:
+        with ThreadPoolExecutor(max_workers=workers) as workers:
             for index, added in enumerate(workers.map(fetch, pending), 1):
                 count += added
                 if index % 200 == 0 or index == len(pending):
-                    print(f"Arquivo.pt: {index:,} checked, {count:,} target-year videos", flush=True)
+                    print(f"{source}: {index:,} checked, {count:,} target-year videos", flush=True)
 
 
 def nonempty(name, field):
@@ -979,7 +1035,7 @@ def main():
     parser.add_argument("--archive-batch", type=int)
     parser.add_argument("--orphans", type=Path)
     parser.add_argument("--orphan-batch", type=int, default=0)
-    parser.add_argument("--batch", default="", help="为增量站点回合命名")
+    parser.add_argument("--batch", default="", help="为增量站点或网页归档回合命名")
     parser.add_argument("--related-seeds", type=Path)
     parser.add_argument("--deeper", action="store_true", help="读取已知日窗的后段页面")
     parser.add_argument("--remaining-pages", action="store_true", help="读取首轮日窗尚未访问的全部分页")
@@ -991,6 +1047,8 @@ def main():
     parser.add_argument("--delay", type=float, default=1.3)
     parser.add_argument("--local", nargs=2, action="append", metavar=("SOURCE", "FILE"), default=[])
     parser.add_argument("--arquivo-index", type=Path, help="Arquivo.pt 的视频页 CDXJ 索引")
+    parser.add_argument("--wayback-video-index", type=Path, nargs="+", metavar="INDEX",
+                        help="Wayback 视频页的时间、URL 和大小三列 JSON 索引")
     parser.add_argument("--ia-projection", nargs="+", metavar="SOURCE_OR_FILE",
                         help="已闭合的 Internet Archive 批次名和投影 Parquet 文件")
     parser.add_argument("--apply", nargs="+", metavar="SOURCE", default=[])
@@ -1009,18 +1067,24 @@ def main():
             parser.error("B 站公开请求的间隔至少为 1 秒")
         asyncio.run(collect_site(store, args.work, args))
     if args.wayback:
-        collect_wayback(store, args.work, *(Path(value) for value in args.wayback), args.archive_batch, args.start_year)
+        collect_wayback(store, args.work, *(Path(value) for value in args.wayback), args.archive_batch,
+                        args.start_year, args.batch or "wayback_region")
     if args.kaggle_curated:
         collect_curated_metadata(store, args.work)
     for source, path in args.local:
         if source not in {
             "kaggle_computer", "kaggle_homepage", "climate", "kaggle_kun", "danmakutpp",
             "hf_masterpieces", "hf_computer_other", "github_mlp_2024", "harvard_bilipicks_v1",
+            "github_ai_danmaku_20261208",
         }:
             parser.error(f"未知本地来源 {source}")
         stage_local(store, args.work, source, Path(path), args.start_year)
     if args.arquivo_index:
-        collect_arquivo(store, args.work, args.arquivo_index, args.start_year)
+        collect_archive_pages(store, args.work, arquivo_entries(args.arquivo_index), args.start_year,
+                              args.batch or "arquivo_video_history", "https://arquivo.pt/noFrame/replay")
+    if args.wayback_video_index:
+        collect_archive_pages(store, args.work, wayback_video_entries(args.wayback_video_index), args.start_year,
+                              args.batch or "wayback_videos", f"{WAYBACK}/web", workers=5, delay=1)
     if args.ia_projection:
         source, *files = args.ia_projection
         if not files or not re.fullmatch(r"[a-z0-9_]+", source):
