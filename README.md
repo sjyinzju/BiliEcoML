@@ -52,9 +52,9 @@ TrendData 使用两张 ZSTD 压缩的 Parquet 表。`trends` 定义潮流及起�
 
 ## B 站热梗与潮流发现
 
-[运行配置](TrendData/trend_discovery.yaml)规定研究区间、纳入标准和观测口径。流水线按月读取原始数据，用重复短句、N-gram 和分层样本提名。Word2Vec Skip-gram 学习站内关联，BGE-M3 和 HDBSCAN 保留共享语境、变体线索与代表原文。归并后的现象可以有多个精确或条件匹配分支。评论和弹幕保留发生日期和宿主语境。
+[运行配置](TrendData/trend_discovery.yaml)规定研究区间、纳入标准和观测口径。流水线按月读取原始数据。重复短句、N-gram、语义群原文和反复共现的局部组合均可提名。组合按背景共现和独立作品筛选，其组成词可直接作为匹配条件。Word2Vec Skip-gram 学习站内关联，BGE-M3 和 HDBSCAN 提供语义群原文与群间关联。通过实际用法关联的变体、衍生分支共用同一潮流 ID。评论和弹幕保留发生日期和宿主语境。
 
-逻辑回归使用已核实原文和有来源依据的弱标签区分主动采用与关注。普通长尾规则逐项分类，高频规则按预估匹配量确定每个载体的固定作品抽样概率。全期原文命中的关注量精确汇总，采用量记录实际核验的样本作品组。流水线按分区、渠道、互动深度和采集时期校正暴露量，按同源作品组计算首次采用与日度活跃。自动确认需要发现组和留出组的独立采用原文，以及校正后的传播窗口。遇到仍有歧义的用法，可以用运行目录已有的 `context_decisions.json` 或 `release_witnesses.json` 补充原文裁决。用 `exclude` 记录排除原因和原文，用 `narrow_to` 指定发现原文中反复出现的完整表达，后者沿用原抽样框重算传播窗口。
+逻辑回归使用已核实原文和有来源依据的弱标签区分主动采用与关注。普通长尾规则逐项分类，高频规则按预估匹配量确定每个载体的固定作品抽样概率。全期原文命中的关注量精确汇总，采用量记录实际核验的样本作品组。流水线按分区、渠道、互动深度和采集时期校正暴露量，按同源作品组计算首次采用与日度活跃。自动确认需要发现组和留出组的独立采用原文，以及校正后的传播窗口。遇到仍有歧义的用法，可以用运行目录已有的 `context_decisions.json` 或 `release_witnesses.json` 补充原文裁决。`release_witnesses.json` 的 `replay_signature` 须对应本轮全期回查，裁决按候选键放在 `decisions` 下。用 `exclude` 记录排除原因和原文，用 `narrow_to` 指定发现原文中反复出现的完整表达，后者沿用原抽样框重算传播窗口。
 
 安装仓库依赖和 `processing/requirements-trends.txt` 后，在项目根目录顺序执行。代表月份试跑时为准备、学习、回查和验证命令加 `--preset pilot`。正式发布命令使用完整研究期。在 GB10 编码时，先用 `processing.trend_semantic sample --backend cuda` 生成语境样本。将样本中的 `context_text` 列和配置传给 GPU，运行 `processing.trend_semantic embed --samples-dir semantic_samples --model-dir model --config trend_discovery.yaml`。按月份把向量放回 `full/embeddings`，再运行聚类。下方命令使用本地 ONNX 编码。
 
@@ -66,17 +66,31 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -X utf8 -B -m processing.trend_semantic embed --backend onnx
 & $py -X utf8 -B -m processing.trend_semantic cluster
 & $py -X utf8 -B -m processing.trend_evidence retrieve
-& $py -X utf8 -B -m processing.trend_evidence review-inputs
+& $py -X utf8 -B -m processing.trend_evidence draft
 & $py -X utf8 -B -m processing.trend_evidence triage
 & $py -X utf8 -B -m processing.trend_evidence validate
 & $py -X utf8 -B -m processing.trend_propagation build
 & $py -X utf8 -B -m processing.trend_propagation adjudicate
-& $py -X utf8 -B -m processing.trend_audit --before-publication
-& $py -X utf8 -B -m processing.trend_propagation publish
-& $py -X utf8 -B -m processing.trend_audit
 ~~~
 
-独立验收使用预留 BV 的原文，新面板和历轮回归面板分别报告。发布后逐条读回 `TrendData/trends.parquet` 的六个正式字段。代表 BV、条件关键词、同源判断、独立采用、传播窗口及候选去向保存在配置指定的 `evidence.json` 和 `propagation.parquet`。
+正式发布以候选工作簿中的「你的判断」和「并入候选编号」为准。合并条目按稿件日和独立来源去重，保留已发布条目的稳定 ID。补充候选的采用判定仍在进行时，传播表的采用量留空。六字段目录保存在 `TrendData/trends.parquet`，原文证据及日度传播记录写入配置指定的 `evidence.json` 和 `propagation.parquet`。
+
+~~~powershell
+& $py -X utf8 -B -m processing.trend_propagation publish --review-workbook $workbook
+~~~
+
+### 共同用法模型与传播回查
+
+`processing.trend_motif` 对各来源的原文判定共同用法和直接衍生关系。发现结果经 `discovered_motif`、`motif_families` 和 `motif_replay_rule` 形成资料目录中的 `manifest.json`。清单的 `families` 和 `rules` 可以是内联列表，也可以是本目录下的 JSONL 文件。检索分支根据原文中的实际词形编译，归并以模型核对的共同用法为准。
+
+复放按月保存精确关注量、来源家族和待判原文。用 `motif_replay_packets` 导出带发现组例证的待判原文，把输入交给 `processing.trend_motif`。推理支持 JSONL 和压缩的 JSONL 输入，`--server` 与 `--weights` 配合启动本地 llama.cpp，省略两项时复用本机已启动的模型进程。集群可用 `--shard` 分配互不重叠的输入。回收结果后，`--id-map` 将随机编号对齐本地来源。每个候选的回执齐备后即可拟合其完整观察期。
+
+~~~powershell
+& $py -X utf8 -B -m processing.trend_evidence validate --motif-input $bundle
+& $py -X utf8 -B -m processing.trend_evidence validate --motif-input $bundle --verdicts $verdicts --id-map $idMap
+& $py -X utf8 -B -m processing.trend_propagation build --motif-input $bundle
+& $py -X utf8 -B -m processing.trend_propagation adjudicate --motif-input $bundle
+~~~
 
 ## 全期视频清理
 
