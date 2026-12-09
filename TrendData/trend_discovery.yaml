@@ -101,6 +101,7 @@ runtime:
   batch_rows: 131072
   working_text_chars: 320
   local: {polars_threads: 10, onnx_threads: 6, embedding_batch: 24, word2vec_workers: 4,
-          semantic_sample_per_month_stratum: 1, semantic_supplement_per_month: 96}
+          semantic_sample_per_month_stratum: 1, semantic_supplement_per_month: 96,
+          replay_batch_rows: 8192, replay_workers: 4}
   gb10: {device: cuda, dtype: float16, embedding_batch: 128,
          semantic_sample_per_week_stratum: 3, semantic_supplement_per_month: 360}

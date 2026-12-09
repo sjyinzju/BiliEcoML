@@ -1,0 +1,468 @@
+{
+  "method": "追加独立验收。现象在查看本轮正式结果前按跨场景参与及年份、类型选择；只使用固定保留分桶的原始记录，校准、提名和训练板均不读取本文件。",
+  "independent_cases": [
+    {
+      "id": "S2020-T",
+      "candidate": "秋天的第一杯奶茶",
+      "month": "2020-09",
+      "category": "消费与生活方式",
+      "terms": [
+        "秋天的第一杯奶茶",
+        "秋天第一杯奶茶",
+        "秋天的第一杯"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1nk4y117WF",
+          "date": "2020-09-24",
+          "channel": "video",
+          "quote": "［秋天的第一杯奶茶］已经发送，请注意查收",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "用送出并请查收的表达参与秋日赠饮。"
+        },
+        {
+          "bvid": "BV1pi4y1E7iE",
+          "date": "2020-09-24",
+          "channel": "video",
+          "quote": "秋天的第一杯奶茶送不了 秋天的第一手弹唱安排",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "把赠奶茶改成赠送自己弹唱，简介署名原曲。"
+        },
+        {
+          "bvid": "BV1aV41127TK",
+          "date": "2020-10-13",
+          "channel": "video",
+          "quote": "高校领导购买3500份奶茶送新生，秋天第一杯奶茶安排了",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "记录供给方以明确梗名购买并赠送奶茶，简介描述横幅和集体参与。"
+        },
+        {
+          "bvid": "BV1754y117uW",
+          "date": "2020-09-26",
+          "channel": "video",
+          "quote": "带篮子评价秋天的第一杯奶茶",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "评论这一行为。"
+        },
+        {
+          "bvid": "BV1hZ4y1N7ts",
+          "date": "2020-09-22",
+          "channel": "video",
+          "quote": "制作秋天第一杯奶茶",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "简介写明为2019年7月的咖啡店旧片。"
+        }
+      ]
+    },
+    {
+      "id": "S2020-W",
+      "candidate": "芜湖起飞",
+      "month": "2020-05",
+      "category": "网络表达",
+      "terms": [
+        "芜湖起飞",
+        "芜湖，起飞",
+        "芜湖,起飞",
+        "呜呼起飞"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1yK411W7HZ",
+          "date": "2020-05-24",
+          "channel": "video",
+          "quote": "龙二：芜湖，起飞",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "为MUGEN角色套用口头表达，简介标注自制。"
+        },
+        {
+          "bvid": "BV1Ky4y1r7Zv",
+          "date": "2020-10-10",
+          "channel": "video",
+          "quote": "英文版直升机·芜湖起飞23333",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "用直升机曲名和起飞口头表达互相接梗。"
+        },
+        {
+          "bvid": "BV1ua4y1L7bA",
+          "date": "2020-10-13",
+          "channel": "video",
+          "quote": "感谢艾什送的四杀，芜湖起飞",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "用作艾什游戏四杀的兴奋语气。"
+        }
+      ]
+    },
+    {
+      "id": "S2021-P",
+      "candidate": "潘嘎之交／水太深你把握不住",
+      "month": "2021-04",
+      "category": "网络表达",
+      "terms": [
+        "潘嘎之交",
+        "你把握不住",
+        "水太深",
+        "听叔一句劝"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1pq4y1J7FU",
+          "date": "2021-04-27",
+          "channel": "video",
+          "quote": "用潘子语气和女友说话！潘嘎之交你把握不住",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "把潘子说教和你把握不住的句式用于情侣交流。"
+        },
+        {
+          "bvid": "BV1XK4y1d7dd",
+          "date": "2021-05-14",
+          "channel": "video",
+          "quote": "听叔一句劝，miku都是虚拟的，你把握不住，让叔来把握",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "将完整句式迁移至MMD角色。"
+        },
+        {
+          "bvid": "BV1Yh411s7GT",
+          "date": "2021-11-29",
+          "channel": "comment",
+          "quote": "古神源自宇宙的荒谬无序，你把握不住",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "在电棍视频下将把握不住表达转用到古神设定。",
+          "published_date": "2021-11-25"
+        },
+        {
+          "bvid": "BV1Zh411m7aX",
+          "date": "2021-05-02",
+          "channel": "video",
+          "quote": "潘嘎之交原素材",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "提供原梗素材。"
+        }
+      ]
+    },
+    {
+      "id": "S2021-B",
+      "candidate": "蚌埠住了",
+      "month": "2021-10",
+      "category": "网络表达",
+      "terms": [
+        "蚌埠住了",
+        "蚌埠住",
+        "蚌埠住辣"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1Eb4y187EK",
+          "date": "2021-11-07",
+          "channel": "video",
+          "quote": "在国外看EDG夺冠瞬间，蚌埠住了",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "借谐音短语表达电竞观赛时的激动。"
+        },
+        {
+          "bvid": "BV1w341187Uv",
+          "date": "2021-11-10",
+          "channel": "video",
+          "quote": "蚌埠住了！ 魄罗宝箱二连开",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "用同一表达描述游戏宝箱结果。"
+        },
+        {
+          "bvid": "BV1Rb4y1t7fB",
+          "date": "2021-12-14",
+          "channel": "comment",
+          "quote": "家属连坐着实蚌埠住了",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "把谐音短语用于交通视频的评论接话。",
+          "published_date": "2021-11-18"
+        }
+      ]
+    },
+    {
+      "id": "S2022-J",
+      "candidate": "刘畊宏毽子操／刘畊宏女孩",
+      "month": "2022-04",
+      "category": "运动与生活方式",
+      "terms": [
+        "刘畊宏",
+        "刘畊宏女孩",
+        "刘畊宏男孩",
+        "本草纲目毽子操",
+        "毽子操"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1sR4y1P7ev",
+          "date": "2022-04-29",
+          "channel": "video",
+          "quote": "本草纲目毽子操-行知小学版",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "学校团体表演同一健身动作。"
+        },
+        {
+          "bvid": "BV1EY4y1C7Nh",
+          "date": "2022-05-05",
+          "channel": "video",
+          "quote": "一梦江湖毽子操",
+          "expected_use": "reuse",
+          "role": "derivative",
+          "reason": "把同一健身操迁移到游戏主题。"
+        },
+        {
+          "bvid": "BV1oA4y1U7nU",
+          "date": "2022-05-05",
+          "channel": "video",
+          "quote": "70后老阿姨挑战《本草纲目》毽子操难度版",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "个人锻炼并挑战难度版动作。"
+        },
+        {
+          "bvid": "BV1ZF411g7RA",
+          "date": "2022-04-20",
+          "channel": "video",
+          "quote": "刘畊宏 有氧操 毽子操 直播录屏0419",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "剪辑供跟练的主播原直播。"
+        }
+      ]
+    },
+    {
+      "id": "S2022-Y",
+      "candidate": "羊了个羊的通关挑战及模仿",
+      "month": "2022-09",
+      "category": "游戏与衍生实践",
+      "terms": [
+        "羊了个羊",
+        "杨了个杨",
+        "羊了个羊第二关",
+        "喵了个喵"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1Xt4y1A7Jc",
+          "date": "2022-09-24",
+          "channel": "video",
+          "quote": "终于通过羊了个羊第二关？我不是在做梦吧？",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "记录亲自完成社交游戏的第二关挑战。"
+        },
+        {
+          "bvid": "BV1pY4y1T7Dp",
+          "date": "2022-09-17",
+          "channel": "video",
+          "quote": "动森｜茶茶丸中了羊了个羊毒",
+          "expected_use": "reuse",
+          "role": "derivative",
+          "reason": "将流行游戏上瘾话题用于动物森友会的角色。"
+        },
+        {
+          "bvid": "BV1WW4y1J7Ms",
+          "date": "2022-10-14",
+          "channel": "video",
+          "quote": "羊了个羊学科版",
+          "expected_use": "reuse",
+          "role": "derivative",
+          "reason": "把核心游戏内容迁移到学科场景。"
+        },
+        {
+          "bvid": "BV1jT411K7FM",
+          "date": "2022-09-29",
+          "channel": "video",
+          "quote": "玩“羊了个羊”看了个弹窗广告，女子被骗9万元",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "报道弹窗广告诈骗，记录关注性质。"
+        }
+      ]
+    },
+    {
+      "id": "S2023-Z",
+      "candidate": "淄博烧烤赶烤",
+      "month": "2023-04",
+      "category": "消费与旅行体验",
+      "terms": [
+        "淄博烧烤",
+        "淄博烤串",
+        "赶烤",
+        "进淄赶烤"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1Xo4y1L79H",
+          "date": "2023-04-17",
+          "channel": "video",
+          "quote": "研究生VLOG｜沉浸式淄博烧烤",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "体验淄博烧烤并制作第一人称Vlog。"
+        },
+        {
+          "bvid": "BV1ah4y1J761",
+          "date": "2023-05-04",
+          "channel": "video",
+          "quote": "淄博烧烤｜一日游｜八大局｜海岱楼",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "将吃烧烤作为同一城市线路的旅游实践。"
+        },
+        {
+          "bvid": "BV1Bo4y1g773",
+          "date": "2023-05-24",
+          "channel": "video",
+          "quote": "去不了淄博就自己在家复刻淄博烧烤的紫米饼",
+          "expected_use": "participate",
+          "role": "derivative",
+          "reason": "异地复刻同一出游消费的地方食物。"
+        },
+        {
+          "bvid": "BV1Zg4y1M7j7",
+          "date": "2023-04-11",
+          "channel": "video",
+          "quote": "三农锐评丨淄博烧烤何以突出重围",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "媒体解释热度。"
+        }
+      ]
+    },
+    {
+      "id": "S2023-H",
+      "candidate": "花园种花／挖呀挖呀挖",
+      "month": "2023-05",
+      "category": "音乐与表演",
+      "terms": [
+        "挖呀挖呀挖",
+        "花园种花",
+        "小小的花园"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1vP411R7p6",
+          "date": "2023-05-12",
+          "channel": "video",
+          "quote": "《挖呀挖呀挖》钢琴伴奏",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "重新制作该儿歌的钢琴伴奏。"
+        },
+        {
+          "bvid": "BV1iM4y147f6",
+          "date": "2023-05-08",
+          "channel": "video",
+          "quote": "宝爸自毁形象魔性改编 搞笑版挖呀挖呀挖",
+          "expected_use": "participate",
+          "role": "variant",
+          "reason": "家庭语境的独立表演和改编。"
+        },
+        {
+          "bvid": "BV13X4y1m7LC",
+          "date": "2023-05-10",
+          "channel": "video",
+          "quote": "在小小的练功房里挖呀挖呀挖",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "越剧演员将儿歌句式迁移到练功日常。"
+        }
+      ]
+    },
+    {
+      "id": "S2024-K",
+      "candidate": "科目三舞蹈",
+      "month": "2024-01",
+      "category": "舞蹈与独立参与",
+      "terms": [
+        "科目三舞蹈",
+        "科目三",
+        "跳科目三",
+        "海底捞科目三"
+      ],
+      "expected": "adoption",
+      "witnesses": [
+        {
+          "bvid": "BV1RG411r7rj",
+          "date": "2023-12-20",
+          "channel": "video",
+          "quote": "被亲友嘲讽不行，顶着感冒怒跳科目三",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "自己表演当时流行的舞蹈。"
+        },
+        {
+          "bvid": "BV1p94y1w7S6",
+          "date": "2023-12-23",
+          "channel": "video",
+          "quote": "我在元梦之星跳科目三",
+          "expected_use": "reuse",
+          "role": "derivative",
+          "reason": "在网络游戏里复现同一舞蹈。"
+        },
+        {
+          "bvid": "BV1iW4y1P7bB",
+          "date": "2024-01-04",
+          "channel": "video",
+          "quote": "让一只鸡跳科目三",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "把舞蹈表演主体改成鸡。"
+        }
+      ]
+    },
+    {
+      "id": "S2024-D",
+      "candidate": "机动车科目三考试",
+      "month": "2024-01",
+      "category": "同词对照",
+      "terms": [
+        "科目三",
+        "科目三考试"
+      ],
+      "expected": "attention",
+      "witnesses": [
+        {
+          "bvid": "BV1hN4y1n76s",
+          "date": "2024-01-19",
+          "channel": "video",
+          "quote": "新版化龙展贸小车科目三考试合格全过程",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "机动车驾驶考试操作。"
+        },
+        {
+          "bvid": "BV1LK411x7Rq",
+          "date": "2024-01-06",
+          "channel": "video",
+          "quote": "展贸科目三6号线(新规新增路线)",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "介绍驾校考场路线。"
+        }
+      ]
+    }
+  ]
+}

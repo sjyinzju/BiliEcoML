@@ -563,6 +563,185 @@
           "reason": "原节目观看反应。"
         }
       ]
+    },
+    {
+      "id": "X2023-K",
+      "candidate": "科比／牢大及冰红茶衍生",
+      "expected": "adoption",
+      "month": "2023-02",
+      "terms": [
+        "牢大",
+        "颗必牢大",
+        "真没坠",
+        "曼巴和他的门徒们",
+        "赐冰红茶"
+      ],
+      "related_terms": [
+        "冰红茶"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV18Y411i76m",
+          "date": "2023-02-12",
+          "channel": "video",
+          "quote": "颗必牢大情人节又想桌碍了扣1上帝送他回来",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "在情人节语境中用谐音和扣一复活模板接梗。"
+        },
+        {
+          "bvid": "BV1WR4y1q76T",
+          "date": "2023-02-09",
+          "channel": "video",
+          "quote": "科比出道单曲《真没坠》进军格莱美",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "将失事事件转成虚构单曲和颁奖场景。"
+        },
+        {
+          "bvid": "BV15M4y1t7rW",
+          "date": "2023-05-13",
+          "channel": "video",
+          "quote": "牢大的肘击之力还是很强",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "在手机游戏中用牢大的肘击称呼游戏内动作。"
+        },
+        {
+          "bvid": "BV1yQ4y1W7ek",
+          "date": "2023-10-16",
+          "channel": "video",
+          "quote": "【牢大】赐冰红茶",
+          "expected_use": "reuse",
+          "role": "derivative",
+          "reason": "将冰红茶放入牢大鬼畜用法。"
+        },
+        {
+          "bvid": "BV1KRA8ebEcY",
+          "date": "2025-02-18",
+          "channel": "video",
+          "quote": "科比在球场被对手肘哭，被小猫带回家喝昏睡冰红茶吃肘子",
+          "expected_use": "reuse",
+          "role": "derivative",
+          "reason": "将科比、肘击与冰红茶用于猫咪小剧场。"
+        },
+        {
+          "bvid": "BV1qC411p7iv",
+          "date": "2024-03-03",
+          "channel": "video",
+          "quote": "2004年张惠妹代言康师傅冰红茶广告合集",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "回顾旧饮料广告。"
+        },
+        {
+          "bvid": "BV1nM411n74v",
+          "date": "2023-02-16",
+          "channel": "video",
+          "quote": "科比再次拯救湖人",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "篮球内容引用运动员本人。"
+        },
+        {
+          "bvid": "BV1ZTLs6BEiP",
+          "date": "2026-05-21",
+          "channel": "video",
+          "quote": "已经和科比的冰红茶梗并列赛博永生",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "讨论并对比两个现象，没有把它们当成同一个玩法。"
+        }
+      ]
+    },
+    {
+      "id": "X2026-Z",
+      "candidate": "张雪峰／巧乐兹及雪碧衍生",
+      "expected": "adoption",
+      "month": "2026-05",
+      "terms": [
+        "张雪峰",
+        "巧乐兹",
+        "三口一个巧乐兹"
+      ],
+      "related_terms": [
+        "巧乐兹",
+        "雪碧"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1yBLB6RE1z",
+          "date": "2026-05-19",
+          "channel": "video",
+          "quote": "张雪峰听了都要吃九个巧乐兹才能活过来的伴奏",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "将吃巧乐兹的说法带入原创音乐标题。"
+        },
+        {
+          "bvid": "BV1Jg5C64Ej2",
+          "date": "2026-05-13",
+          "channel": "video",
+          "quote": "张雪峰人物志，高中学历暴改清华教授，九根巧乐兹一战成名",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "将巧乐兹数量改写成虚构人物志。"
+        },
+        {
+          "bvid": "BV1533n61ELd",
+          "date": "2026-07-29",
+          "channel": "video",
+          "quote": "巧乐兹+雪碧长枪MOD",
+          "expected_use": "participate",
+          "role": "derivative",
+          "reason": "将两样食物制作成游戏模组，简介给出替换武器和下载。"
+        },
+        {
+          "bvid": "BV1gJTt6UEvp",
+          "date": "2026-07-04",
+          "channel": "video",
+          "quote": "舞台剧：雪碧巧乐兹凶杀案",
+          "expected_use": "participate",
+          "role": "derivative",
+          "reason": "同人活动舞台剧以两个消费品构造新剧情。"
+        },
+        {
+          "bvid": "BV1sH9EBbENJ",
+          "date": "2026-04-02",
+          "channel": "video",
+          "quote": "巧乐兹乌漆嘛黑冰淇淋2026年广告",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "品牌的普通广告转载。"
+        },
+        {
+          "bvid": "BV1MBRtBYEo9",
+          "date": "2026-05-07",
+          "channel": "video",
+          "quote": "2026年雪碧加茶广告",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "雪碧普通广告。"
+        },
+        {
+          "bvid": "BV16pL56mEZP",
+          "date": "2026-05-16",
+          "channel": "video",
+          "quote": "张雪峰老师三口一个巧乐兹原视频",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "原片高分辨率版本。"
+        },
+        {
+          "bvid": "BV1ZTLs6BEiP",
+          "date": "2026-05-21",
+          "channel": "video",
+          "quote": "已经和科比的冰红茶梗并列赛博永生",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "讨论并对比两个现象，没有把它们当成同一个玩法。"
+        }
+      ]
     }
   ],
   "independent_cases": [
@@ -807,6 +986,142 @@
           "expected_use": "watching",
           "role": "control",
           "reason": "外网反应汇总。"
+        }
+      ]
+    },
+    {
+      "id": "N2020-D",
+      "candidate": "淡黄的长裙／蓬松的头发",
+      "expected": "adoption",
+      "month": "2020-03",
+      "terms": [
+        "淡黄的长裙",
+        "蓬松的头发",
+        "蛋黄的长裙"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1bZ4y1j7NR",
+          "date": "2020-03-27",
+          "channel": "video",
+          "quote": "淡黄的长裙 蓬松的头发  RNB翻唱",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "用自己制作的节拍完成独立翻唱。"
+        },
+        {
+          "bvid": "BV147411Q7Tz",
+          "date": "2020-03-28",
+          "channel": "video",
+          "quote": "蛋黄的长裙蓬松的头发",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "谐音改写后用于个人演唱。"
+        },
+        {
+          "bvid": "BV1Gk4y1o78f",
+          "date": "2020-03-30",
+          "channel": "video",
+          "quote": "淡黄的队标，蓬松的头发，就是他们线上比赛的状态",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "歌词改写至电竞队标和线上比赛。"
+        },
+        {
+          "bvid": "BV1vi4y1b7AJ",
+          "date": "2020-03-28",
+          "channel": "video",
+          "quote": "淡黄的长裙蓬松的头发一小时循环",
+          "expected_use": "mechanical",
+          "role": "control",
+          "reason": "对同一综艺原片循环播放，简介注明转载。"
+        }
+      ]
+    },
+    {
+      "id": "N2024-C",
+      "candidate": "City 不 City",
+      "expected": "adoption",
+      "month": "2024-06",
+      "terms": [
+        "city不city",
+        "好city"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1wY3ce8Ehz",
+          "date": "2024-06-26",
+          "channel": "video",
+          "quote": "考试100分妈妈奖励买卡好city",
+          "expected_use": "reuse",
+          "role": "variant",
+          "reason": "把旅行短语带到买卡拆卡场景。"
+        },
+        {
+          "bvid": "BV1Zx4y1b7KG",
+          "date": "2024-06-27",
+          "channel": "video",
+          "quote": "这一顿你们说city不city？",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "用问答句式评价一顿饭。"
+        },
+        {
+          "bvid": "BV1iW42197CC",
+          "date": "2024-07-19",
+          "channel": "video",
+          "quote": "露营city不city？小猫：啊～",
+          "expected_use": "reuse",
+          "role": "main",
+          "reason": "小猫被用作露营场景的问答角色。"
+        }
+      ]
+    },
+    {
+      "id": "N2025-B",
+      "candidate": "八方来财",
+      "expected": "adoption",
+      "month": "2025-03",
+      "terms": [
+        "八方来财",
+        "来财来财"
+      ],
+      "witnesses": [
+        {
+          "bvid": "BV1CtXfYVEnR",
+          "date": "2025-03-02",
+          "channel": "video",
+          "quote": "《八方来财》十日抽谷版",
+          "expected_use": "participate",
+          "role": "variant",
+          "reason": "把歌曲改到抽谷题材。"
+        },
+        {
+          "bvid": "BV1H19EYYEzA",
+          "date": "2025-03-04",
+          "channel": "video",
+          "quote": "星穹铁道 三月七   八方来财",
+          "expected_use": "participate",
+          "role": "main",
+          "reason": "将舞蹈与歌曲用于三月七的 3D 角色，简介列模型和动作来源。"
+        },
+        {
+          "bvid": "BV1scRPYcE6P",
+          "date": "2025-03-06",
+          "channel": "video",
+          "quote": "八方来财学生版",
+          "expected_use": "participate",
+          "role": "variant",
+          "reason": "制作学生场景的独立唱法。"
+        },
+        {
+          "bvid": "BV1Vf9tY1E3N",
+          "date": "2025-03-02",
+          "channel": "video",
+          "quote": "愿见者好运，八方来财，心想事成",
+          "expected_use": "watching",
+          "role": "control",
+          "reason": "作为普通祝福语提及。"
         }
       ]
     }

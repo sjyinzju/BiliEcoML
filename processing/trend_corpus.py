@@ -423,13 +423,16 @@ def reservoir_key():
     return ["region", "channel", "week"]
 
 
+def sample_week():
+    return (((pl.col("date").dt.day() - 1) // 7).cast(pl.UInt8)).alias("week")
+
+
 def sample_batch(rows, size, seed, chars, *, unique_bv=False, unique_text=False):
     if rows.is_empty():
         return None
-    week = (((pl.col("date").dt.day() - 1) // 7).cast(pl.UInt8)).alias("week")
     keys = reservoir_key()
     document_fields = ["bvid", "date"] if unique_bv else ["bvid", "date", "text"]
-    rows = rows.select("bvid", "date", "region", "channel", week, "text").with_columns(
+    rows = rows.select("bvid", "date", "region", "channel", sample_week(), "text").with_columns(
         pl.col("bvid").hash(seed=seed).alias("order"), pl.struct(document_fields).hash(seed=seed).alias("doc_order")
     )
     fields = ["bvid", "date", "text", "order", "doc_order"]
@@ -469,13 +472,39 @@ def combine_sample(parts, size, *, adaptive):
 def interaction_sample(rows, size, seed, chars):
     if rows.is_empty():
         return None
-    week = ((pl.col("date").dt.day() - 1) // 7).alias("sample_week")
     # A BV is selected regardless of how many comments it contributes.
-    one = (rows.with_columns(week, pl.struct("date", "text").hash(seed=seed).alias("document"))
-           .group_by("bvid", "channel", "sample_week")
+    one = (rows.with_columns(sample_week(), pl.struct("date", "text").hash(seed=seed).alias("document"))
+           .group_by("bvid", "channel", "week")
            .agg(pl.struct("date", "region", "text").bottom_k_by("document", k=1).first().alias("record"))
            .unnest("record"))
     return sample_batch(one, size, seed, chars)
+
+
+def semantic_holdout_sample(run, month):
+    """Draw independent held-out originals and count eligible BVs per reservoir stratum."""
+    semantic = run.cfg["discovery"]["semantic"]
+    cap, seed = semantic["sample_per_week_stratum"], semantic["sample_seed"]
+    chars = run.runtime["working_text_chars"]
+    unique_text = run.unique_video_context(month)
+    scope = run.split() & ~run.reference()
+    keys = reservoir_key()
+    parts, counts = [], []
+    for batch in run.video_batches(month):
+        originals = usable(batch.filter(scope), video=True)
+        # Video partitions are canonical by BVID. A BV can have many interactions.
+        counts.append(originals.with_columns(sample_week()).group_by(keys).len(name="eligible_bvids"))
+        parts.append(sample_batch(originals, cap, seed, chars, unique_bv=True, unique_text=unique_text))
+
+    interactions = usable(run.interactions(month).filter(scope & (pl.col("date") >= pl.col("published")))
+                          .select("bvid", "date", "region", "channel", "text")).collect(engine="streaming")
+    counts.append(interactions.with_columns(sample_week()).group_by(keys)
+                  .agg(pl.col("bvid").n_unique().alias("eligible_bvids")))
+    parts.append(interaction_sample(interactions, cap, seed, chars))
+    parts = [part for part in parts if part is not None]
+    empty = interactions.head(0).with_columns(sample_week())
+    sample = combine_sample(parts, cap, adaptive=True) if parts else empty
+    eligible = pl.concat(counts).group_by(keys).agg(pl.col("eligible_bvids").cast(pl.UInt64).sum())
+    return sample, eligible
 
 
 def clauses(rows, low, high, *, interaction=False):

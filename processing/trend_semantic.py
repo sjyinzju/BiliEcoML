@@ -112,23 +112,29 @@ def burst_terms(run, month, limit):
     return rows["term"].unique(maintain_order=True).to_list()
 
 
-def embedding_sample(run, month, backend):
+def stratified_embedding_sample(frame, runtime, backend):
     import polars as pl
 
-    from processing.trend_corpus import normalize
-
-    independent = pl.read_parquet(run.corpus / f"{month}.semantic.parquet").with_columns(
-        pl.lit("stratified").alias("draw"),
-    )
-    runtime = run.runtime["gb10" if backend == "cuda" else "local"]
+    frame = frame.with_columns(pl.lit("stratified").alias("draw"))
     cap = runtime.get("semantic_sample_per_month_stratum")
     keys = ["region", "channel"]
     if backend == "cuda":
         cap = runtime.get("semantic_sample_per_week_stratum")
         keys.append("week")
     if cap is not None:
-        independent = (independent.with_columns(pl.struct("bvid", "date", "text").hash(seed=293).alias("_order"))
-                       .sort("_order").group_by(keys, maintain_order=True).head(cap).drop("_order"))
+        frame = (frame.with_columns(pl.struct("bvid", "date", "text").hash(seed=293).alias("_order"))
+                 .sort("_order").group_by(keys, maintain_order=True).head(cap).drop("_order"))
+    return frame
+
+
+def embedding_sample(run, month, backend):
+    import polars as pl
+
+    from processing.trend_corpus import normalize
+
+    runtime = run.runtime["gb10" if backend == "cuda" else "local"]
+    independent = stratified_embedding_sample(pl.read_parquet(run.corpus / f"{month}.semantic.parquet"),
+                                               runtime, backend)
     terms = burst_terms(run, month, max(64, independent.height // 5))
     if not terms:
         return independent
@@ -163,10 +169,36 @@ def sample_signature(run, kinds):
     return hashlib.blake2s(repr((run.signature, inputs)).encode()).hexdigest()
 
 
+def embedding_context(frame, host):
+    import polars as pl
+
+    from processing.trend_corpus import BV_LINK, REPLY_PREFIX
+
+    metadata_schema = {"title": pl.String, "description": pl.String,
+                       "tags": pl.List(pl.String), "topic": pl.String, "context_text": pl.String}
+    rows = []
+    for row in frame.iter_rows(named=True):
+        interaction = row["channel"] != "video"
+        metadata = host.get(row["bvid"], {}) if interaction else {}
+        title = metadata.get("title") or ("" if interaction else row["text"].partition("\n")[0])
+        text = row["text"].strip()
+        if metadata:
+            text = "\n".join(filter(None, (
+                text[:56], title[:48], (metadata.get("topic") or "")[:24],
+                " ".join(metadata.get("tags") or ())[:48], (metadata.get("description") or "")[:38], row["region"],
+            )))
+        elif not interaction:
+            text = f"{text}\n{row['region']}"
+        text = BV_LINK.sub("", URL.sub("", re.sub(REPLY_PREFIX, "", text))).strip()
+        rows.append({**row, "title": title, "description": metadata.get("description"),
+                     "tags": metadata.get("tags"), "topic": metadata.get("topic"), "context_text": text})
+    return pl.from_dicts(rows, schema={**frame.schema, **metadata_schema})
+
+
 def prepare_samples(run, backend):
     import polars as pl
 
-    from processing.trend_corpus import BV_LINK, host_context, read_json, REPLY_PREFIX, write_json, write_parquet
+    from processing.trend_corpus import host_context, read_json, write_json, write_parquet
 
     folder = run.work / "semantic_samples"
     manifest = folder / "manifest.json"
@@ -180,28 +212,51 @@ def prepare_samples(run, backend):
     host_ids = {bv for frame in parts.values()
                 for bv in frame.filter(pl.col("channel") != "video")["bvid"].unique()}
     host = host_context(run, host_ids)
-    metadata_schema = {"title": pl.String, "description": pl.String,
-                       "tags": pl.List(pl.String), "topic": pl.String, "context_text": pl.String}
     for month, frame in parts.items():
-        rows = []
-        for row in frame.iter_rows(named=True):
-            interaction = row["channel"] != "video"
-            metadata = host.get(row["bvid"], {}) if interaction else {}
-            title = metadata.get("title") or ("" if interaction else row["text"].partition("\n")[0])
-            text = row["text"].strip()
-            if metadata:
-                text = "\n".join(filter(None, (
-                    text[:56], title[:48], (metadata.get("topic") or "")[:24],
-                    " ".join(metadata.get("tags") or ())[:48], (metadata.get("description") or "")[:38], row["region"],
-                )))
-            elif not interaction:
-                text = f"{text}\n{row['region']}"
-            text = BV_LINK.sub("", URL.sub("", re.sub(REPLY_PREFIX, "", text))).strip()
-            rows.append({**row, "title": title, "description": metadata.get("description"),
-                         "tags": metadata.get("tags"), "topic": metadata.get("topic"), "context_text": text})
-        data = pl.from_dicts(rows, schema={**frame.schema, **metadata_schema})
-        write_parquet(folder / f"{month}.parquet", data)
+        write_parquet(folder / f"{month}.parquet", embedding_context(frame, host))
     write_json(manifest, {"revision": revision, "backend": backend}, compact=True)
+
+
+def prepare_holdout_samples(run, backend, *, months):
+    """Prepare requested holdout samples in an independent BGE input directory."""
+    import polars as pl
+
+    from processing.trend_corpus import (host_context, read_json, reservoir_key, semantic_holdout_sample,
+                                         write_json, write_parquet)
+
+    folder = run.work / "semantic_holdout" / "semantic_samples"
+    runtime = run.runtime["gb10" if backend == "cuda" else "local"]
+    keys = reservoir_key()
+    limits = {key: value for key, value in runtime.items() if key.startswith("semantic_sample_")}
+    revision = hashlib.blake2s(repr((1, run.input_signature, run.corpus_signature, backend,
+                                     run.runtime["batch_rows"], limits)).encode()).hexdigest()
+    reports = {}
+    for month in months:
+        if month not in run.months:
+            raise ValueError(f"Month {month} is outside the {run.preset} run")
+        path = folder / f"{month}.parquet"
+        marker = path.with_suffix(".json")
+        if path.exists() and marker.exists():
+            previous = read_json(marker)
+            if previous["revision"] == revision:
+                reports[month] = previous
+                continue
+        started = time.perf_counter()
+        reservoir, eligible = semantic_holdout_sample(run, month)
+        sample = stratified_embedding_sample(reservoir, runtime, backend).with_columns(pl.lit(True).alias("holdout"))
+        strata = (eligible.join(sample.group_by(keys).len(name="sampled_bvids"), on=keys, how="left")
+                  .with_columns(pl.col("sampled_bvids").fill_null(0)).sort(keys))
+        host = host_context(run, sample.filter(pl.col("channel") != "video")["bvid"].unique())
+        write_parquet(path, embedding_context(sample, host))
+        report = {"revision": revision, "month": month, "backend": backend, "holdout": True,
+                  "eligible_bvids": strata["eligible_bvids"].sum(), "reservoir_rows": reservoir.height,
+                  "sampled_bvids": sample.height, "strata": strata.to_dicts(),
+                  "seconds": round(time.perf_counter() - started, 2)}
+        write_json(marker, report, compact=True)
+        reports[month] = report
+        print(f"Semantic holdout {month}: {sample.height:,} rows in {strata.height:,} strata, "
+              f"{report['seconds']:.1f}s", flush=True)
+    return reports
 
 
 def cuda_encoder(config, source, local):
@@ -411,10 +466,41 @@ def sample_examples(frame, indices, confidence, similarity, count):
     return selected
 
 
+def cosine_neighbors(vectors, limit, *, candidates=None):
+    from threadpoolctl import threadpool_limits
+
+    vectors = np.asarray(vectors, dtype=np.float32)
+    same_sample = candidates is None
+    targets = vectors if same_sample else np.asarray(candidates, dtype=np.float32)
+    limit = min(limit, len(targets) - int(same_sample))
+    if limit < 1:
+        return
+    with threadpool_limits(limits=4):
+        for start in range(0, len(vectors), 256):
+            similarities = vectors[start:start + 256] @ targets.T
+            for offset, scores in enumerate(similarities):
+                index = start + offset
+                if same_sample:
+                    scores[index] = -np.inf
+                nearest = np.argpartition(scores, -limit)[-limit:]
+                yield index, [(j, float(scores[j])) for j in sorted(nearest, key=lambda j: (-scores[j], j))]
+
+
+def semantic_holdout_neighbors(run, month, prototypes, limit):
+    """Retrieve independent-month originals against frozen discovery prototypes."""
+    import polars as pl
+
+    folder = run.work / "semantic_holdout"
+    originals = pl.read_parquet(folder / "semantic_samples" / f"{month}.parquet")
+    with np.load(folder / "embeddings" / f"{month}.npz", allow_pickle=False) as archive:
+        vectors = unit(archive["vectors"].astype(np.float32))
+    for index, hits in cosine_neighbors(unit(np.asarray(prototypes, dtype=np.float32)), limit, candidates=vectors):
+        yield index, [{**originals.row(int(row), named=True), "similarity": score} for row, score in hits]
+
+
 def community_links(run, topics):
     """Use Skip-gram for proposals and sampled independent BVs for co-use evidence."""
     import polars as pl
-    from pynndescent import NNDescent
 
     from processing.trend_corpus import normalize
 
@@ -476,32 +562,74 @@ def community_links(run, topics):
     vocab = sorted(form_months)
     if len(vocab) >= 10:
         vectors = np.asarray([model.get_vector(term, norm=True) for term in vocab])
-        neighbors, distances = NNDescent(
-            vectors, metric="cosine", n_neighbors=10, random_state=run.cfg["split"]["seed"], n_jobs=3,
-        ).neighbor_graph
-        for i, term in enumerate(vocab):
+        for i, neighbors in cosine_neighbors(vectors, 9):
+            term = vocab[i]
             used = {edge["term"] for edge in links[term]}
-            for j, distance in zip(neighbors[i], distances[i]):
-                if j < 0 or j == i or distance > .35:
+            for j, similarity in neighbors:
+                if similarity < .65:
                     continue
                 other = vocab[j]
                 if other in used or term in other or other in term or not form_months[term] & form_months[other]:
                     continue
-                links[term].append({"term": other, "skipgram": round(1 - float(distance), 4),
+                links[term].append({"term": other, "skipgram": round(similarity, 4),
                                     "observed": 0, "expected": 0.0, "examples": []})
     return {term: sorted(edges, key=lambda edge: (
         edge["observed"] > 0, edge["observed"] / (1 + edge["expected"]), edge["skipgram"],
     ), reverse=True)[:8] for term, edges in links.items() if edges}
 
 
+
+def semantic_context_groups(semantic):
+    """Keep original group members and corroborated relations between groups."""
+    from processing.trend_corpus import source_info
+
+    groups = {}
+    for topic in semantic.get("topics", ()):
+        forms, works = set(), set()
+        members = []
+        for doc in sorted(topic["examples"], key=lambda row: -row.get("cosine", 0.0)):
+            source = source_info(doc)
+            form = SEPARATORS.sub("", normalized(doc["text"]))
+            if len(form) < 2 or form in forms or source["source_group"] in works:
+                continue
+            forms.add(form)
+            works.add(source["source_group"])
+            members.append({**doc, **source})
+        independent = [doc for doc in members if doc["source_relation"] != "mechanical"]
+        if len(independent) < 2:
+            continue
+        dates = {str(doc["date"]) for doc in independent}
+        if len(dates) < 2:
+            continue
+        group_id = topic["id"]
+        group = {"id": group_id, "members": members, "size": topic["size"],
+                 "strata": topic["strata"], "edges": [], "terms": topic["terms"]}
+        origins = {doc["source_reference"] for doc in independent if doc["source_reference"]}
+        months = {int(date[:4]) * 12 + int(date[5:7]) for date in dates}
+        groups[group_id] = (group, works, origins, months, {row["id"]: row["cosine"] for row in topic.get("neighbors", ())})
+    for key, (group, works, origins, months, neighbors) in groups.items():
+        for neighbor, similarity in neighbors.items():
+            if neighbor not in groups:
+                continue
+            other, other_works, other_origins, other_months, reverse = groups[neighbor]
+            reciprocal = reverse.get(key)
+            if reciprocal is None:
+                continue
+            shared_origin = sorted(origins & other_origins)
+            separated = works - other_works and other_works - works
+            close = any(abs(left - right) <= 1 for left in months for right in other_months)
+            affinity = min(similarity, reciprocal)
+            if separated and close and (shared_origin or affinity >= .8):
+                group["edges"].append({"id": neighbor, "cosine": affinity, "shared_origin": shared_origin})
+        yield group
+
+
 def cluster(run, backend=None, *, wait_for_word2vec=False):
     import polars as pl
     from hdbscan import HDBSCAN
-    from pynndescent import NNDescent
     from sklearn.decomposition import PCA
     from sklearn.feature_extraction.text import TfidfVectorizer
     from threadpoolctl import threadpool_limits
-    from umap import UMAP
 
     from processing.trend_corpus import read_json, write_json
 
@@ -515,7 +643,8 @@ def cluster(run, backend=None, *, wait_for_word2vec=False):
     prepare_samples(run, backend)
     revision = settings["cuda_revision"] if backend == "cuda" else settings["cpu_revision"]
     community_source = sample_signature(run, ("lexical", "semantic", "clauses"))
-    inputs = {"sample": read_json(samples / "manifest.json")["revision"], "skipgram": community_source,
+    method = "bge_m3_angular_hdbscan_skipgram"
+    inputs = {"method": method, "sample": read_json(samples / "manifest.json")["revision"], "skipgram": community_source,
               "vectors": {month: (embeddings / f"{month}.npz").stat().st_mtime_ns for month in run.months}}
     if output.exists():
         old = read_json(output)
@@ -534,7 +663,7 @@ def cluster(run, backend=None, *, wait_for_word2vec=False):
         checkpoint = cache / f"{tag}.json"
         center_file = cache / f"{tag}.npy"
         checkpoints.extend((checkpoint, center_file))
-        quarter_input = {"sample": inputs["sample"], "revision": revision,
+        quarter_input = {"method": method, "sample": inputs["sample"], "revision": revision,
                          "signature": run.signature, "vectors": {month: inputs["vectors"][month] for month in months}}
         if checkpoint.is_file() and center_file.is_file():
             old = read_json(checkpoint)
@@ -569,13 +698,11 @@ def cluster(run, backend=None, *, wait_for_word2vec=False):
             continue
         with threadpool_limits(limits=4):
             pca = PCA(n_components=min(settings["dimensions"], len(X) - 1), svd_solver="randomized", random_state=seed)
-            features = pca.fit_transform(X)
-            reduced = UMAP(n_neighbors=min(settings["neighbors"], len(X) - 1), n_components=5,
-                           min_dist=.05, metric="cosine", low_memory=True,
-                           random_state=seed, n_jobs=1).fit_transform(features)
+            # Unit vectors preserve angular similarity under Euclidean distance.
+            features = unit(pca.fit_transform(X))
         model = HDBSCAN(min_cluster_size=settings["min_cluster_size"], min_samples=4,
                         cluster_selection_method="leaf", core_dist_n_jobs=2)
-        labels = model.fit_predict(reduced)
+        labels = model.fit_predict(features)
         vectorizer = TfidfVectorizer(tokenizer=word_tokens, token_pattern=None, ngram_range=(1, 3),
                                      min_df=2, sublinear_tf=True, max_features=45000, dtype=np.float32)
         text_features = vectorizer.fit_transform(frame["text"].to_list())
@@ -611,13 +738,9 @@ def cluster(run, backend=None, *, wait_for_word2vec=False):
         temporary.replace(center_file)
         write_json(checkpoint, {"input": quarter_input, "stats": row, "topics": topics[before:]}, compact=True)
         print(f"BGE-M3/HDBSCAN {tag}: {raw_size:,} encoded, {row['clusters']:,} groups, {row['seconds']:.1f}s", flush=True)
-    if len(centers) >= 10:
-        neighbors, distances = NNDescent(
-            np.asarray(centers), metric="cosine", n_neighbors=9, random_state=seed, n_jobs=3,
-        ).neighbor_graph
-        for i, topic in enumerate(topics):
-            topic["neighbors"] = [{"id": topics[j]["id"], "cosine": round(1 - float(distance), 4)}
-                                  for j, distance in zip(neighbors[i], distances[i]) if j >= 0 and j != i]
+    for index, neighbors in cosine_neighbors(centers, settings["neighbors"]):
+        topics[index]["neighbors"] = [{"id": topics[j]["id"], "cosine": round(similarity, 4)}
+                                     for j, similarity in neighbors]
     if wait_for_word2vec:
         deadline = time.monotonic() + 2400
         while not (run.work / "skipgram.json").is_file():
@@ -625,7 +748,7 @@ def cluster(run, backend=None, *, wait_for_word2vec=False):
                 raise TimeoutError("Concurrent Word2Vec training has not published its result")
             time.sleep(15)
     word2vec = train_community(run)
-    result = {"signature": run.signature, "input_state": inputs, "method": "bge_m3_hdbscan_skipgram",
+    result = {"signature": run.signature, "input_state": inputs, "method": method,
               "encoder": {"backend": backend, "revision": revision},
               "topics": topics, "quarters": stats, "word2vec": word2vec, "term_links": community_links(run, topics)}
     write_json(output, result, compact=True)
@@ -638,14 +761,17 @@ def cluster(run, backend=None, *, wait_for_word2vec=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("sample", "embed", "word2vec", "cluster"))
+    parser.add_argument("stage", choices=("sample", "holdout-sample", "embed", "word2vec", "cluster"))
     parser.add_argument("--preset", choices=("pilot", "full"), default="full")
     parser.add_argument("--backend", choices=("onnx", "cuda"))
+    parser.add_argument("--months", nargs="+")
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--samples-dir", type=Path)
     parser.add_argument("--wait-for-word2vec", action="store_true")
     parser.add_argument("--config", type=Path, default=Path("TrendData/trend_discovery.yaml"))
     args = parser.parse_args()
+    if (args.stage == "holdout-sample") != bool(args.months):
+        parser.error("Specify --months for holdout-sample")
     if args.samples_dir:
         import yaml
 
@@ -660,6 +786,8 @@ if __name__ == "__main__":
         embed(run, args.backend or "onnx", args.model_dir)
     elif args.stage == "sample":
         prepare_samples(run, args.backend or "onnx")
+    elif args.stage == "holdout-sample":
+        prepare_holdout_samples(run, args.backend or "onnx", months=args.months)
     elif args.stage == "word2vec":
         train_community(run)
     else:
