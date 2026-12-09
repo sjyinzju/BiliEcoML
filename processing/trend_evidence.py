@@ -668,12 +668,17 @@ def contextual_proposal_batches(rank_directory, *, months=None):
             continue
         reuse = [pl.col("group").is_in(groups(neighbor)).cast(pl.UInt8) for neighbor in adjacent[month]]
         repeated = pl.sum_horizontal(reuse) if reuse else pl.lit(0, dtype=pl.UInt8)
-        yield (pl.read_parquet(path)
-               .with_columns(pl.lit(month).alias("month"), repeated.alias("adjacent_months"),
-                             pl.len().over("pair_key").alias("nomination_count"))
+        ranked = pl.read_parquet(path)
+        nominations = ranked.group_by("pair_key").agg(
+            pl.struct("id", "group", "terms", "channel").alias("source_nominations"),
+            pl.len().alias("nomination_count"),
+        )
+        yield (ranked
+               .with_columns(pl.lit(month).alias("month"), repeated.alias("adjacent_months"))
                .sort(["priority_logit", "adjacent_months", "contrast", "source_pairs", "id"],
                      descending=[True, True, True, True, False], nulls_last=True)
                .unique("pair_key", keep="first", maintain_order=True)
+               .join(nominations, on="pair_key", how="left", maintain_order="left")
                .with_columns(pl.int_range(pl.len()).over("channel").alias("channel_rank")))
 
 
@@ -815,24 +820,38 @@ def contextual_episode_packets(run, archive=None, *, months=None, include_altern
 
 
 def contextual_proposal_packets(run, rank_directory, selected, *, archive=None):
-    """Materialize a chosen ranking batch with distinct originals from nearby reuses."""
+    """Materialize a ranking batch with independent originals from each observed episode."""
     primary = {row["id"]: row for row in selected}
     if not primary:
         return
-    paths, adjacent = context_rank_calendar(rank_directory)
-    needed, selection = defaultdict(set), defaultdict(set)
-    for row in primary.values():
-        selection[row["month"]].add((tuple(sorted(row["terms"])), row["channel"]))
-        for month in adjacent[row["month"]]:
-            needed[month].add(row["group"])
+    paths, _ = context_rank_calendar(rank_directory)
+    selected_groups = sorted({row["group"] for row in primary.values()})
+    recurrence = (
+        pl.scan_parquet(list(paths.values()), include_file_paths="_source")
+        .filter(pl.col("group").is_in(selected_groups))
+        .with_columns(pl.col("_source").str.extract(r"(\d{4}-\d{2})\.parquet$").alias("month"))
+        .select("id", "group", "pair_key", "terms", "channel", "month", "source_pairs", "contrast", "priority_logit")
+        .sort(["source_pairs", "contrast", "priority_logit", "id"], descending=[True, True, True, False])
+        .collect(engine="streaming")
+    )
+    by_group = defaultdict(list)
+    for row in recurrence.iter_rows(named=True):
+        by_group[row["group"]].append(row)
 
-    neighbors = defaultdict(list)
-    for month, groups in needed.items():
-        rows = (pl.scan_parquet(paths[month]).filter(pl.col("group").is_in(list(groups)))
-                .sort(["priority_logit", "source_pairs", "id"], descending=[True, True, False]).collect())
-        for row in rows.iter_rows(named=True):
-            neighbors[month, row["group"]].append(row["id"])
-            selection[month].add((tuple(sorted(row["terms"])), row["channel"]))
+    linked_ids, selection = {}, defaultdict(set)
+    for key, row in primary.items():
+        selection[row["month"]].add((tuple(sorted(row["terms"])), row["channel"]))
+        related = [other for other in by_group[row["group"]] if other["pair_key"] != row["pair_key"]]
+        earlier = next((other for other in related if other["month"] < row["month"]), None)
+        later = next((other for other in related if other["month"] > row["month"]), None)
+        strongest = related[0] if related else None
+        preferred = {value for value in row.get("preferred_origins", ())}
+        chosen = {}
+        for other in chain((offer for offer in related if offer["id"] in preferred), (earlier, later, strongest)):
+            if other is not None and other["pair_key"] not in chosen:
+                chosen[other["pair_key"]] = other["id"]
+                selection[other["month"]].add((tuple(sorted(other["terms"])), other["channel"]))
+        linked_ids[key] = list(chosen.values())
 
     archive_packets = {packet["id"]: packet for packet in contextual_episode_packets(
         run, archive, selection=selection, include_alternates=True,
@@ -841,8 +860,7 @@ def contextual_proposal_packets(run, rank_directory, selected, *, archive=None):
         original = archive_packets.get(key)
         if original is None or original["pair_key"] != row["pair_key"]:
             raise ValueError(f"Original pair changed for {key}; rebuild its context ranking")
-        linked = [archive_packets[neighbor] for month in adjacent[row["month"]]
-                  for neighbor in neighbors[month, row["group"]] if neighbor in archive_packets]
+        linked = [archive_packets[neighbor] for neighbor in linked_ids[key] if neighbor in archive_packets]
         passages, origins, seen = [], [], set()
 
         def add(offer, documents, limit):
@@ -856,7 +874,7 @@ def contextual_proposal_packets(run, rank_directory, selected, *, archive=None):
                     passages.append(doc)
                     origins.append(offer["id"])
 
-        # Each nearby nomination can contribute an independent example
+        # Each documented episode can contribute an independent example
         # before any one nomination fills the remaining context slots.
         add(original, original["passages"], 2)
         for other in linked:
@@ -867,6 +885,7 @@ def contextual_proposal_packets(run, rank_directory, selected, *, archive=None):
         yield {**{name: value for name, value in original.items() if name not in ("passages", "alternates")},
                "passages": passages, "passage_origins": origins,
                "nomination_count": row["nomination_count"], "adjacent_months": row["adjacent_months"],
+               "source_nominations": row.get("source_nominations", ()),
                "priority_logit": row["priority_logit"]}
 
 

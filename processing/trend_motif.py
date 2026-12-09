@@ -172,12 +172,13 @@ def adoption_witnesses(packet, verdict):
         fields = ("text", "title", "description") if original["channel"] == "video" else ("text",)
         choices = [original.get(field) or "" for field in fields]
         quote = decision["quote"]
-        if not quote or not any(quote in text for text in choices):
+        cited = bool(quote and any(quote in text for text in choices))
+        if not cited:
             quote = next((text for text in choices if text), "")
         forms = list(dict.fromkeys(form for form in decision.get("forms", ())
                                    if form and any(form in text for text in choices)))
         witnesses.append({**original, "motif_use": {"quote": quote, "action": decision["action"], "forms": forms,
-                                                    "form_kind": decision.get("form_kind")}})
+                                                    "form_kind": decision.get("form_kind"), "cited": cited}})
     return witnesses
 
 
@@ -211,7 +212,20 @@ def discovered_motif(packet, verdict):
     if lane == "v4":
         branches = [origin["branches"][index] for index in sorted({doc["branch"] for doc in originals})]
     elif lane == "contextual":
+        from processing.trend_semantic import normalized
+
         branches = [origin["terms"]]
+        nominations = packet.get("source_nominations", origin.get("source_nominations", ()))
+        if nominations:
+            quotes = [(doc["source_group"], normalized(doc["motif_use"]["quote"])) for doc in originals
+                      if doc["motif_use"]["cited"]]
+            for nomination in nominations:
+                terms = nomination["terms"]
+                if terms in branches:
+                    continue
+                sources = {source for source, quote in quotes if all(term in quote for term in terms)}
+                if len(sources) >= 2:
+                    branches.append(terms)
     elif lane == "temporal":
         branches = [[origin["candidate"]]]
     supported = min(len({doc["bvid"] for doc in originals}), len({doc["source_group"] for doc in originals})) >= 2
