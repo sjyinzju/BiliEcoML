@@ -299,15 +299,35 @@ def reviewed_groups(run, groups, rules, source_families, work, supplementary):
                           "branch_channels": [sorted(channels[terms]) for terms in branch_indices],
                           "branch_roles": [roles[terms] for terms in branch_indices]}
 
-    matcher = Rules([{**rule, "classification_fraction": dict.fromkeys(CHANNELS, 0)} for rule in compiled.values()],
-                    run.cfg["discovery"]["evidence"]["context_chars"])
-    for month in run.months:
-        replay(run, month, matcher, None, output_folder=work)
-        for suffix in (".branches.parquet", ".families.parquet", ".adopted.parquet", ".json.gz"):
-            (work / f"{month}{suffix}").unlink()
-    raw = pl.scan_parquet([work / f"{month}.parquet" for month in run.months])
     mapping = pl.DataFrame(bindings, schema={"key": pl.String, "branch": pl.Int64, "root": pl.String,
                                            "root_branch": pl.Int64}, orient="row").lazy()
+    archive_paths = [run.work / "matched" / f"{month}.branches.parquet" for month in run.months]
+    # The original replay stores every matching BV/day for multi-branch rules.
+    reusable = {root for root, members in groups.items()
+                if all(member not in supplementary and len(rules[member]["branches"]) > 1 for member in members)}
+    if reusable and not all(path.is_file() for path in archive_paths):
+        reusable.clear()
+    raw_parts = []
+    if reusable:
+        scope = mapping.filter(pl.col("root").is_in(sorted(reusable))).with_columns(pl.col("branch").cast(pl.Int32))
+        members = sorted({member for root in reusable for member in groups[root]})
+        for path in archive_paths:
+            raw_parts.append(
+                pl.scan_parquet(path).filter(pl.col("key").is_in(members))
+                .join(scope, on=["key", "branch"], how="inner")
+                .group_by("root", *DEPTH_STRATUM).agg(pl.col("bvid").n_unique().cast(pl.UInt64).alias("c"))
+                .rename({"root": "key"}).collect(engine="streaming").lazy()
+            )
+    fresh = [rule for key, rule in compiled.items() if key not in reusable]
+    if fresh:
+        matcher = Rules([{**rule, "classification_fraction": dict.fromkeys(CHANNELS, 0)} for rule in fresh],
+                        run.cfg["discovery"]["evidence"]["context_chars"])
+        for month in run.months:
+            replay(run, month, matcher, None, output_folder=work)
+            for suffix in (".branches.parquet", ".families.parquet", ".adopted.parquet", ".json.gz"):
+                (work / f"{month}{suffix}").unlink()
+        raw_parts.append(pl.scan_parquet([work / f"{month}.parquet" for month in run.months]))
+    raw = pl.concat(raw_parts)
     families, source_roots = source_families
     events = pl.scan_parquet([run.work / "matched" / f"{month}.adopted.parquet" for month in run.months])
 

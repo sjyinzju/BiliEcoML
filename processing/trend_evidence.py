@@ -3224,7 +3224,7 @@ def predict_replay_adoption(model, rows, rules, document_ids=None):
         yield {**replay_verdict(row, rules[row["key"]], prediction), "classifier_label": classifier_label}
 
 
-def replay(run, month, matcher, model, *, capture=None, output_folder=None):
+def replay(run, month, matcher, model, *, capture=None, output_folder=None, retain_single_branch_hits=False):
     """Replay the exact routes and optionally deliver each sampled original batch.
 
     capture(month, rows) receives source-enriched originals before classification.
@@ -3305,7 +3305,8 @@ def replay(run, month, matcher, model, *, capture=None, output_folder=None):
                 video_attention.write_table(batch_counts.to_arrow())
             else:
                 attention.write_table(bv_days.to_arrow())
-            shared = found.filter(pl.col("multi")).select(*group_keys, "branch")
+            shared = (found if retain_single_branch_hits else found.filter(pl.col("multi")))
+            shared = shared.select(*group_keys, "branch")
             if not shared.is_empty():
                 branch_attention.write_table(shared.unique().sort("key", "bvid", "branch").to_arrow())
             # Cohort assignment and this inclusion draw use different seeds.
@@ -3638,14 +3639,15 @@ def capture_motif_month(run, month, matcher, folder):
 
     try:
         with gzip.open(partial, "wt", encoding="utf-8", compresslevel=1) as stream:
-            replay(run, month, matcher, None, output_folder=folder, capture=capture)
+            replay(run, month, matcher, None, output_folder=folder, capture=capture, retain_single_branch_hits=True)
         partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)
     cohorts = Counter()
     for (_, cohort), count in counts.items():
         cohorts[cohort] += count
-    return {"originals": sum(counts.values()), "packets": sum(math.ceil(count / MOTIF_PACKET_SIZE)
+    return {"originals": sum(counts.values()), "retained_single_branch_hits": True,
+            "packets": sum(math.ceil(count / MOTIF_PACKET_SIZE)
                                                              for count in counts.values()), "cohorts": dict(cohorts)}
 
 
