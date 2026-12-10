@@ -6,10 +6,10 @@
 | --- | --- |
 | configs/ | 字段规范、采集和研究配置 |
 | scripts/ | 数据采集及通用工具 |
-| processing/ | 视频数据清洗 |
+| processing/ | 视频数据清洗与热梗潮流发现 |
 | analysis/ | 经济实证、模型和可视化 |
 | reports/ | 数据质量、实验结果和研究报告 |
-| BilibiliData/ | B 站原始库、视频清洗成果和标注工作簿 |
+| BilibiliData/ | B 站原始库、清洗成果、监督样本和现象传播数据 |
 | EconomicData/ | Y，商品、游戏、电影、旅游、赛事活动和服务消费 |
 
 ## 经济需求数据
@@ -47,9 +47,21 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 .\.venv\Scripts\python.exe -X utf8 -B -m scripts.init_research_data
 ~~~
 
-## 热梗与潮流标注
+## 热梗与潮流自主发现
 
-从原始标题、评论、弹幕及热搜中观察同一现象在不同语境中的传播，按 [研究定义](AGENTS.md) 归并表达变体。标注工作簿供人工检查，记录现象名称、传播时期、原文和判断理由。研究当前处于样本标注阶段。
+从月分区文本学习 N-gram、TF-IDF 和 Word2Vec 表示，结合独立作品、语境及时间信号构建关联图。Leiden 归并表达，随机森林在现象级进行统一分类。监督工作簿只在生成候选后对齐，完整现象及其家族分入训练、验证和独立测试集。
+
+在项目根目录运行，`$labels` 指向已确认的监督标注工作簿。
+
+~~~powershell
+$py = '.\.venv\Scripts\python.exe'
+$labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流监督标注样本.xlsx' -File | Select-Object -First 1).FullName
+& $py -X utf8 -B -m processing.culture_pipeline $labels --preset pilot
+& $py -X utf8 -B -m processing.culture_pipeline $labels --preset full
+& $py -X utf8 -B -m processing.culture_pipeline $labels --preset full --publish
+~~~
+
+`--publish` 对冻结的预测做独立评价，并在全量原文上计算传播。用 DuckDB 查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。同源计数使用显式原稿链接、已有清洗映射和长标题重复情况。日度互动量对应原库实际收录的评论和弹幕。生命周期按周度传播强度识别，日度分区保留可观测量。 实测效果见 [全期实验报告](reports/culture_discovery_2026-12-10.md)。
 
 ## 全期视频清理
 
@@ -70,6 +82,6 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 .\.venv\Scripts\python.exe -X utf8 -B .\scripts\database.py "SHOW TABLES"
 ~~~
 
-数据库按月存储 ZSTD 压缩的 Parquet，DuckDB 可查询四张原始表。写入可用 [ParquetStore](scripts/database.py)，从 schema 构造 Polars 批次，读取游标后用 Checkpoint 随批次提交下一游标。运行状态保存在本地 `.state/`。
+数据库按月存储 ZSTD 压缩的 Parquet，DuckDB 可查询原始表和已登记的派生表。写入可用 [ParquetStore](scripts/database.py)，从 schema 构造 Polars 批次，读取游标后用 Checkpoint 随批次提交下一游标。运行状态保存在本地 `.state/`。
 
 采集配置见 [configs/config.yaml](configs/config.yaml)。Hugging Face 读取使用本机 `hf auth login` 登录态或 `HF_TOKEN`。B 站登录态使用 `BILIBILI_COOKIE`。来源、续采命令和覆盖见[原始数据冻结报告](reports/raw_freeze_2026-12-06.md)及[补采前报告](reports/collection_2026-12-05.md)。

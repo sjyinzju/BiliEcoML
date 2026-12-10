@@ -15,3 +15,11 @@ xlrd>=2.0.1
 Brotli>=1.1
 pypdf>=5
 Pillow>=10; sys_platform == "win32"
+numpy>=1.26
+scipy>=1.12
+scikit-learn>=1.5
+gensim>=4.4
+numba>=0.61
+igraph>=0.11.8
+pypinyin>=0.54
+joblib>=1.4

@@ -1,6 +1,6 @@
 # B站网络文化潮流与短期经济需求研究
 
-# 原始采集表
+# 原始采集表及派生研究表
 tables:
   videos:
     unit: 视频
@@ -45,6 +45,60 @@ tables:
       keyword: {type: string, description: 热搜关键词}
       best_rank: {type: int32, description: 当日观测到的最高排名}
       peak_heat: {type: float64, description: 当日观测到的最高热度}
+
+  culture_catalog:
+    unit: 已发现文化现象
+    stage: derived
+    fields:
+      phenomenon_id: {type: string, description: 文化现象标识}
+      name: {type: string, description: 主表达}
+      type: {type: string, description: 随机森林判定的热梗或潮流}
+      description: {type: string, description: 共同用法摘要}
+      keywords: {type: 'list[string]', description: 模型归并的词语和主要变体}
+      start_date: {type: date, description: 兴起日期}
+      peak_date: {type: date, description: 主要传播峰值日}
+      end_date: {type: date, description: 回落后结束日期}
+      lifecycle: {type: string, description: 生命周期状态}
+      video_count: {type: int64, description: 关联稿件数}
+      independent_video_count: {type: int64, description: 合并同源后的独立稿件数}
+      comments: {type: int64, description: 已收录关联评论数}
+      danmaku: {type: int64, description: 已收录关联弹幕数}
+      peak_intensity: {type: float64, description: 峰值日传播指数}
+      regions: {type: 'list[string]', description: 观测稿件最多的分区}
+      example_bvids: {type: 'list[string]', description: 代表原文所属稿件}
+      examples: {type: 'list[string]', description: 与稿件编号同序的代表原文}
+      model_score: {type: float64, description: 热梗与潮流的概率之和}
+      outside_workbook: {type: bool, description: 归并结果未匹配已有监督标注}
+
+  culture_daily:
+    unit: 文化现象-日期
+    stage: derived
+    fields:
+      phenomenon_id: {type: string, description: 文化现象标识}
+      date: {type: date, description: 实际观测日期}
+      videos: {type: int64, description: 关联稿件发布数}
+      independent_videos: {type: int64, description: 当日合并同源后的独立稿件数}
+      comments: {type: int64, description: 已收录关联评论数}
+      danmaku: {type: int64, description: 已收录关联弹幕数}
+      video_exposure: {type: int64, description: 当日有效稿件观测量}
+      comment_exposure: {type: int64, description: 当日有效评论观测量}
+      danmaku_exposure: {type: int64, description: 当日有效弹幕观测量}
+      video_ppm: {type: float64, description: 每百万当日有效稿件的独立稿件数}
+      interaction_ppm: {type: float64, description: 每百万当日有效互动的关联互动数}
+      intensity: {type: float64, description: 两载体频率结合所得传播指数}
+
+  culture_occurrences:
+    unit: 文化现象-稿件-日期-载体
+    stage: derived
+    fields:
+      phenomenon_id: {type: string, description: 文化现象标识}
+      bvid: {type: string, description: 稿件或互动宿主}
+      date: {type: date, description: 稿件或互动日期}
+      channel: {type: string, description: 视频评论或弹幕}
+      observed_count: {type: int64, description: 同键下的关联记录数}
+      variants: {type: 'list[string]', description: 同键出现的归并表达}
+      origin: {type: string, description: 同源组标识}
+      category: {type: string, description: 可识别的稿件分区}
 
 rules:
   - 缺失值保留为null，不补造历史热度，不将当前累计统计回填到历史日期。

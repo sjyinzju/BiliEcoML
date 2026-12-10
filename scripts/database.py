@@ -21,6 +21,7 @@ COLUMN_TYPES = {
     "string": (pl.String, "VARCHAR"),
     "list[string]": (pl.List(pl.String), "VARCHAR[]"),
     "date": (pl.Date, "DATE"),
+    "bool": (pl.Boolean, "BOOLEAN"),
     "int32": (pl.Int32, "INTEGER"),
     "int64": (pl.Int64, "BIGINT"),
     "float64": (pl.Float64, "DOUBLE"),

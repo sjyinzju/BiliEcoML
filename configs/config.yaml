@@ -8,6 +8,9 @@ storage:
     interactions: {partition_date: date, dedup_key: [bvid, content_type, text, date]}
     stats: {partition_date: date, dedup_key: [bvid, date]}
     hot_search: {partition_date: date, dedup_key: [date, keyword]}
+    culture_catalog: {partition_date: start_date, dedup_key: [phenomenon_id]}
+    culture_daily: {partition_date: date, dedup_key: [phenomenon_id, date]}
+    culture_occurrences: {partition_date: date, dedup_key: [phenomenon_id, bvid, date, channel]}
 
 collection:
   period: {start: '2020-01-01', end: '2026-08-31'}
