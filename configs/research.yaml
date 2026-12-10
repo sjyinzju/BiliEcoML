@@ -28,24 +28,3 @@ economic_data:
     template: '{category}:{object_key}'
     object_key_pattern: '^[a-z0-9][a-z0-9_-]*$'
     # 同一经济对象跨数据源复用项目统一的 object_key。
-
-trend_data:
-  directory: TrendData
-  role: links
-  entity_ids:
-    bilibili_video: bvid
-    economic_object: economic_data.object_id
-  tables:
-    trends:
-      trend_id: string
-      trend_name: string
-      keywords: 'list[string]'
-      category: string
-      start_date: date
-      end_date: date
-    trend_links:
-      trend_id: string
-      entity_type: string
-      entity_id: string
-      relation_type: string
-      link_date: date

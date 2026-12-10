@@ -32,7 +32,7 @@ CATEGORY_LABELS = {
     "家居房产": "家居房产",
     "职业职场": "职业职场",
 }
-REFERENCE_TABLES = ("interactions", "stats", "video_semantics")
+REFERENCE_TABLES = ("interactions", "stats")
 COUNT_FIELDS = ("rows_before", "rows_after", "rows_removed", "bytes_before", "bytes_after")
 
 
@@ -122,8 +122,6 @@ class PartitionUpdate:
 
 def select_references(path, table):
     rows = pl.scan_parquet(path)
-    if table == "trend_links":
-        return rows.filter(pl.col("entity_type") == "video").select(pl.col("entity_id").alias("bvid"))
     if table in ("source_repetitions", "ad_repetitions"):
         return pl.concat([rows.select("bvid"), rows.select(pl.col("representative_bvid").alias("bvid"))])
     return rows.select("bvid")
@@ -161,9 +159,7 @@ def stage_references(update, sources, changed, archive_root):
     for table, path in sources:
         source = pl.scan_parquet(path)
         row_matches = pl.col("bvid").is_in(ids).fill_null(False)
-        if table == "trend_links":
-            row_matches = ((pl.col("entity_type") == "video") & pl.col("entity_id").is_in(ids)).fill_null(False)
-        elif table == "ad_repetitions":
+        if table == "ad_repetitions":
             row_matches |= targeted_category() | pl.col("representative_bvid").is_in(ids).fill_null(False)
 
         group_by = "content_type" if table == "interactions" else None
@@ -212,8 +208,7 @@ def execute(store):
     archive_root = quality / "partition_removals"
     report = quality / "partition_cleanup.json"
     sources = [(table, path) for table in REFERENCE_TABLES for path in store._partition_paths(table)]
-    names = {"trend_links": store.root / "TrendData" / "trend_links.parquet",
-             "source_repetitions": quality / "source_repetitions.parquet",
+    names = {"source_repetitions": quality / "source_repetitions.parquet",
              "ad_repetitions": quality / "ad_repetitions.parquet"}
     sources.extend((table, path) for table, path in names.items() if path.is_file())
     snapshot = versions([*videos, *(path for _, path in sources)])

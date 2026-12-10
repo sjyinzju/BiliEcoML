@@ -8,8 +8,6 @@ storage:
     interactions: {partition_date: date, dedup_key: [bvid, content_type, text, date]}
     stats: {partition_date: date, dedup_key: [bvid, date]}
     hot_search: {partition_date: date, dedup_key: [date, keyword]}
-    video_semantics: {partition_date: videos.publish_date, dedup_key: [bvid, trend_id]}
-    trend_daily: {partition_date: date, dedup_key: [trend_id, date]}
 
 collection:
   period: {start: '2020-01-01', end: '2026-08-31'}

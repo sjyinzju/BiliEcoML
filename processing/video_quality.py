@@ -3,10 +3,13 @@
 import argparse
 from collections import defaultdict
 import json
+import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 from shutil import copy2, disk_usage, rmtree
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import duckdb
 import polars as pl
@@ -16,8 +19,6 @@ import pyarrow.parquet as pq
 import yaml
 from filelock import FileLock
 
-from processing.trend_audit import load_cases
-from processing.trend_corpus import Run, group_sources, source_info
 from processing.video_ads import ad_metrics, compact_ads
 from scripts.database import EMPTY_TEXT, ROOT, VIDEO_EMPTY_TEXT, ParquetStore
 from scripts.finalize_raw import BV, bucket_video_ids, literal
@@ -27,7 +28,7 @@ CONFIG = ROOT / "configs" / "video_quality.yaml"
 JUNK = VIDEO_EMPTY_TEXT.removesuffix("]*$") + "\ufffd]*$"
 KEYBOARD_SYMBOLS = r"[\p{Z}\p{Cc}\p{Cf}._\-…—–·。@#$%^&*]*"
 KEYBOARD_MASH = rf"^{KEYBOARD_SYMBOLS}(?:@#\$%\^|#\$%\^&|\$%\^&\*){KEYBOARD_SYMBOLS}$"
-REFERENCE_TYPES = ("comment", "danmaku", "stats", "video_semantics", "trend_links")
+REFERENCE_TYPES = ("comment", "danmaku", "stats")
 TEXT_FIELDS = ("title", "description", "tags", "topic")
 PROMOTION = (
     r"(?i)(?:京东自营旗舰店|满[0-9]+减[0-9]+|新服开启|购买链接|下单立减|领优惠券|"
@@ -80,21 +81,16 @@ def check_keys(store, cfg, work):
 
 
 def references(store):
-    links = store.root / "TrendData" / "trend_links.parquet"
     sources = [
         store.scan("interactions").select("bvid", pl.col("content_type").alias("relation")),
-        *(store.scan(table).select("bvid", pl.lit(table).alias("relation"))
-          for table in ("stats", "video_semantics")),
+        store.scan("stats").select("bvid", pl.lit("stats").alias("relation")),
     ]
-    if links.is_file():
-        sources.append(pl.scan_parquet(links).filter(pl.col("entity_type") == "video")
-                       .select(pl.col("entity_id").alias("bvid"), pl.lit("trend_links").alias("relation")))
     return (pl.concat(sources).filter(pl.col("bvid").is_not_null()).group_by("bvid")
             .agg((pl.col("relation") == kind).sum().alias(kind) for kind in REFERENCE_TYPES)
             .collect(engine="streaming"))
 
 
-def classify(frame, cfg, reference_ids, evidence_ids):
+def classify(frame, cfg, reference_ids):
     title = pl.col("title").str.strip_chars()
     description = pl.col("description").str.strip_chars()
     defaults = cfg["default_titles"]
@@ -142,7 +138,7 @@ def classify(frame, cfg, reference_ids, evidence_ids):
     weak = frame.filter(~pl.col("usable_context"))["bvid"]
     protected = [bvid for bvid in weak if bvid in reference_ids]
     return frame.with_columns(
-        pl.col("bvid").is_in([*protected, *evidence_ids]).alias("protected"),
+        pl.col("bvid").is_in(protected).alias("protected"),
     ).with_columns(
         (~pl.col("usable_context") & ~pl.col("protected")).alias("removed"),
         *(pl.when(pl.col("protected")).then(pl.col(field)).otherwise(pl.col(f"_{field}")).alias(f"_{field}")
@@ -204,15 +200,77 @@ def pack_text(frame, cfg):
     ]).select(frame.columns), counts
 
 
+COPY_PREFIX = re.compile(
+    r"^[\W_]*(?:外网|跨站|授权|获授权|油管|抖音|tiktok|youtube|twitter|ins|短剧|官方|直播)?\s*"
+    r"(?:转载|搬运(?=[\W_]|自|$)|切片(?=[\W_]|熟|$)|原片(?=[\W_]|直出|放送|$))(?:\s*自)?"
+    r"|^[\W_]*(?:外网|跨站|授权|获授权|油管|抖音|tiktok|youtube|twitter|ins)\s*搬运", re.IGNORECASE,
+)
+COPY_TITLE = re.compile(
+    r"[【\[（(][^】\]）)\n]{0,18}(?:转载|搬运(?=[\W_]|自)|仅切片|直播切片|原片(?=[\W_])|直播录屏)"
+    r"[^】\]）)\n]{0,10}[】\]）)]"
+    r"|(?:转载自|搬运自)\s*\S|(?:全程录屏|原片直出|官方原片|直播原片|直播切片|纯搬运)(?:[\W_]|$)",
+    re.IGNORECASE,
+)
+COPY_DESCRIPTION = re.compile(
+    r"(?:^|\n)\s*[-—]*\s*(?:本视频为搬运|本视频为转载|转载自|搬运自|转载来源|未经授权转载|"
+    r"已获.{0,12}授权转载|纯搬运|同源切片)\s*[:：]?", re.IGNORECASE,
+)
+ORIGINAL_TITLE = re.compile(r"^[\W_]*(?:首发原片|官方原版|官方首发|原片首发|原作完整放送)(?:[\W_]|$)")
+ATTRIBUTION = re.compile(
+    r"(?:^|\n|[。；;])\s*(?:转载自|搬运自|转载来源|原视频(?:链接|地址)?|原稿件|原片链接|视频来源|"
+    r"原链接|来源|出处|本家|原曲链接|原曲出处|灵感来源)\s*[:：]?\s*([^\n。；;]{1,260})", re.IGNORECASE,
+)
+BV_LINK = re.compile(r"(?<![A-Za-z0-9])[Bb][Vv][A-Za-z0-9]{10}(?![A-Za-z0-9])")
+SOURCE_URL = re.compile(r"https?://[^\s<>'\"，。；;【】]+", re.IGNORECASE)
+
+
+def linked_source(text, current_bvid):
+    for match in BV_LINK.finditer(text):
+        bvid = "BV" + match[0][2:]
+        if bvid != current_bvid:
+            return bvid
+    for match in SOURCE_URL.finditer(text):
+        try:
+            url = urlsplit(match[0].rstrip(").，。；;"))
+        except ValueError:
+            continue
+        host = re.sub(r"^(?:www|m)\.", "", url.hostname or "")
+        path = url.path.rstrip("/")
+        if host == "youtu.be" and path:
+            return f"url:youtube.com/watch?v={path.lstrip('/')}"
+        if host == "youtube.com":
+            video = parse_qs(url.query).get("v", [""])[0]
+            if not video and path.startswith(("/shorts/", "/live/", "/embed/")):
+                video = path.rsplit("/", 1)[-1]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+                return f"url:youtube.com/watch?v={video}"
+            continue
+        if host.endswith("bilibili.com") and not path.startswith("/video/"):
+            continue
+        if host and ".." not in host and path and not path.startswith(("/@", "/c/", "/channel/", "/user/")):
+            query = parse_qs(url.query)
+            identities = {key: query[key] for key in ("id", "vid", "video", "video_id", "item_id") if key in query}
+            if identities:
+                return f"url:{host}{path}?{urlencode(identities, doseq=True)}"
+            if path.count("/") >= 2 or host in {"b23.tv", "v.douyin.com", "vm.tiktok.com"}:
+                return f"url:{host}{path}"
+    return None
+
+
 def source_copies(frame):
     marker = pl.any_horizontal(pl.col("title", "description").str.contains_any(["转载", "搬运", "切片", "原片", "录屏"]))
     link = pl.any_horizontal(pl.col("title", "description").str.contains(r"(?i)(?:bv[0-9a-z]{10}|youtu\.?be)"))
     rows = frame.filter(marker & link).select("bvid", "publish_date", *TEXT_FIELDS)
     for row in rows.iter_rows(named=True):
-        source = source_info(row)
-        origin = source["source_reference"]
-        if source["source_basis"] == "copy_with_origin_link" and (
-                origin.startswith("BV") or origin.startswith("url:youtube.com/watch?v=")):
+        title = unicodedata.normalize("NFKC", row["title"] or "")
+        description = row["description"] or ""
+        if ORIGINAL_TITLE.search(title) or not (
+                COPY_PREFIX.search(title) or COPY_TITLE.search(title) or COPY_DESCRIPTION.search(description)):
+            continue
+        attribution = [match[1] for match in ATTRIBUTION.finditer(description)]
+        attribution.extend((title, description[:400]))
+        origin = next((url for text in attribution if (url := linked_source(text, row["bvid"]))), None)
+        if origin and origin.startswith(("BV", "url:youtube.com/watch?v=")):
             yield {**row, "origin": origin}
 
 
@@ -234,7 +292,7 @@ def source_mapping(rows):
     ).filter(pl.col("occurrences") > 1).select(*schema).sort("origin", "representative_bvid", "publish_date", "bvid"))
 
 
-def process_month(path, store, cfg, reference_ids, evidence_ids, work):
+def process_month(path, store, cfg, reference_ids, work):
     original = pq.ParquetFile(path)
     schema = store.schema("videos")
     measures, removed, copies = [], [], []
@@ -245,7 +303,7 @@ def process_month(path, store, cfg, reference_ids, evidence_ids, work):
     arrow_schema = pl.DataFrame(schema=schema).to_arrow().schema
     with pq.ParquetWriter(output, arrow_schema, compression=store.storage["compression"], compression_level=6) as writer:
         for batch in original.iter_batches(batch_size=packing["batch_rows"]):
-            flagged = classify(pl.from_arrow(batch), cfg, reference_ids, evidence_ids)
+            flagged = classify(pl.from_arrow(batch), cfg, reference_ids)
             measures.append(partition_metrics(flagged))
             dropped = flagged.filter(pl.col("removed")).select(
                 *schema.names(), pl.when(pl.col("default_title")).then(pl.lit("platform_default"))
@@ -280,51 +338,15 @@ def process_month(path, store, cfg, reference_ids, evidence_ids, work):
     metrics["bytes_after"] = output.stat().st_size
     ad_output = work / (path.stem + ".ads.parquet")
     ads, ad_rows = compact_ads(output, ad_output, store, cfg["ads"],
-                               reference_ids.union(evidence_ids, (copy["bvid"] for copy in copies)))
+                               reference_ids.union(copy["bvid"] for copy in copies))
     if ad_rows.height:
         ad_output.replace(output)
     categories = ad_metrics(metrics, categories, ad_rows, output)
     return metrics, categories, pl.concat([*removed, ad_rows]), copies, ads
 
 
-def evidence_panel(cfg):
-    run = Run()
-    assignment = defaultdict(set)
-    summaries = []
-    panels = (load_cases(run), load_cases(run, regression=True))
-    for panel in panels:
-        for case in panel["cases"]:
-            witnesses = case["witnesses"]
-            by_bvid = group_sources(witnesses)
-            families = [by_bvid[doc["bvid"]]["source_group"] for doc in witnesses]
-            target = [doc for doc in witnesses if cfg["start"] <= doc["date"][:7] <= cfg["end"]]
-            summaries.append({
-                "case": case["candidate"], "witnesses": len(witnesses), "target_witnesses": len(target),
-                "source_groups": [families.index(group) for group in families],
-                "uses": [(doc["bvid"], doc["date"], doc["channel"], doc["region"], doc["quote"],
-                          doc["expected_use"], by_bvid[doc["bvid"]]["source_relation"]) for doc in witnesses],
-            })
-            if cfg["start"] <= case["month"] <= cfg["end"]:
-                assignment[case["month"]].update(term.lower() for term in case["terms"])
-    waves = {}
-    for month, terms in assignment.items():
-        title = pl.col("title").str.to_lowercase()
-        columns = [(title.str.contains(term, literal=True).sum().alias(term)) for term in sorted(terms)]
-        cells = run.store.scan("videos", month=month).group_by("publish_date", "category").agg(columns)
-        cells = cells.filter(pl.any_horizontal(pl.exclude("publish_date", "category") > 0))
-        waves[month] = cells.sort("publish_date", "category").collect(engine="streaming")
-    return summaries, waves
-
-
-def verify_evidence(cfg, witnesses, waves):
-    after, after_waves = evidence_panel(cfg)
-    if witnesses != after or any(not frame.equals(after_waves[month]) for month, frame in waves.items()):
-        raise ValueError("独立例证或变体的逐日分区覆盖发生变化")
-
-
 def finish(store, cfg, work, *, identity, years, target, others, reference_paths, unchanged,
-           refs, witnesses, waves, months, distribution, removals, sources, ads):
-    verify_evidence(cfg, witnesses, waves)
+           refs, months, distribution, removals, sources, ads):
     history_updates = sum(unchanged[path] != version for path, version in file_versions(others).items())
     if any(unchanged[path] != version for path, version in file_versions(reference_paths).items()):
         refs = references(store)
@@ -358,9 +380,6 @@ def finish(store, cfg, work, *, identity, years, target, others, reference_paths
         "related_partitions_checked": len(reference_paths),
         "source_bvids": mapping.height, "source_groups": mapping["representative_bvid"].n_unique(),
         "ads_removed_by_type": dict(pl.concat(ads).filter(pl.col("removed")).group_by("ad_type").len().rows()),
-        "panel": [{k: v for k, v in case.items() if k != "uses"} for case in witnesses],
-        "variant_title_counts": {month: frame.select(pl.exclude("publish_date", "category").sum())
-                                 .row(0, named=True) for month, frame in waves.items()},
     }
     (work / "summary.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for name in ("month_category.csv", "source_repetitions.parquet", ad_path.name, removal_path.name, "summary.json"):
@@ -374,13 +393,13 @@ def write_receipt(path, data):
     partial.replace(path)
 
 
-def stage_month(path, store, cfg, reference_ids, evidence_ids, work):
+def stage_month(path, store, cfg, reference_ids, work):
     receipt = work / f"{path.stem}.receipt.json"
     sidecars = [work / f"{path.stem}.{kind}.parquet" for kind in ("categories", "removed", "ads")]
     if receipt.is_file() and (work / path.name).is_file() and all(file.is_file() for file in sidecars):
         saved = json.loads(receipt.read_text(encoding="utf-8"))
     else:
-        metrics, categories, removed, copies, ads = process_month(path, store, cfg, reference_ids, evidence_ids, work)
+        metrics, categories, removed, copies, ads = process_month(path, store, cfg, reference_ids, work)
         for data, file in zip((categories, removed, ads), sidecars):
             data.write_parquet(file, compression="zstd")
         saved = {"metrics": metrics, "copies": copies}
@@ -398,11 +417,7 @@ def execute(store, cfg, *, preview=None):
     if preview and preview not in {p.stem for p in target}:
         raise ValueError(f"{preview} 不在视频清理区间内")
     others = list(set(paths) - set(target))
-    reference_paths = [p for table in ("interactions", "stats", "video_semantics")
-                       for p in store._partition_paths(table)]
-    links = store.root / "TrendData" / "trend_links.parquet"
-    if links.is_file():
-        reference_paths.append(links)
+    reference_paths = [p for table in ("interactions", "stats") for p in store._partition_paths(table)]
     unchanged = file_versions([*others, *reference_paths])
     years = defaultdict(int)
     for path in paths:
@@ -413,18 +428,15 @@ def execute(store, cfg, *, preview=None):
     if preview:
         with TemporaryDirectory(prefix=".video-quality-", dir=store.data_root) as temporary:
             path = next(p for p in target if p.stem == preview)
-            outcome, _, _, _, _ = process_month(path, store, cfg, reference_ids, set(), Path(temporary))
+            outcome, _, _, _, _ = process_month(path, store, cfg, reference_ids, Path(temporary))
             return outcome
 
     work = store.data_root / ".state" / "video-quality-work"
     if not work.resolve().is_relative_to(store.data_root.resolve()):
         raise ValueError("视频处理的临时目录越出数据目录")
     run_receipt = work / "run.json"
-    confirmed = store.data_root / ".state" / "trend_discovery" / "protected_confirmed_bvids.parquet"
     module = Path(__file__).resolve()
     inputs = [module, module.with_name("video_ads.py"), *paths, *reference_paths]
-    if confirmed.is_file():
-        inputs.append(confirmed)
     run_inputs = {"config": cfg, "files": {str(path): list(version) for path, version in file_versions(inputs).items()}}
     saved_run = json.loads(run_receipt.read_text(encoding="utf-8")) if run_receipt.is_file() else {}
     if run_inputs != saved_run.get("inputs"):
@@ -437,14 +449,10 @@ def execute(store, cfg, *, preview=None):
     else:
         identity = saved_run["identity"]
     print(json.dumps({"identity": identity}, ensure_ascii=False), flush=True)
-    witnesses, waves = evidence_panel(cfg)
-    evidence_ids = {item[0] for case in witnesses for item in case["uses"]}
-    if confirmed.is_file():
-        evidence_ids.update(pl.read_parquet(confirmed, columns=["bvid"])["bvid"])
     months, distribution, removal_files, sources, ad_files, backups = [], [], [], [], [], []
     for path in target:
         metrics, (categories, removed_rows, ad_ledger), copies = stage_month(
-            path, store, cfg, reference_ids, evidence_ids, work,
+            path, store, cfg, reference_ids, work,
         )
         print(json.dumps(metrics, ensure_ascii=False), flush=True)
         months.append(metrics)
@@ -463,8 +471,8 @@ def execute(store, cfg, *, preview=None):
             (work / path.name).replace(path)
             backups.append((backup, path))
         result = finish(store, cfg, work, identity=identity, years=years, target=target, others=others,
-                        reference_paths=reference_paths, unchanged=unchanged, refs=refs, witnesses=witnesses,
-                        waves=waves, months=months, distribution=distribution, removals=map(pl.read_parquet, removal_files),
+                        reference_paths=reference_paths, unchanged=unchanged, refs=refs,
+                        months=months, distribution=distribution, removals=map(pl.read_parquet, removal_files),
                         sources=sources, ads=[pl.read_parquet(file) for file in ad_files])
     except BaseException:
         for backup, path in reversed(backups):

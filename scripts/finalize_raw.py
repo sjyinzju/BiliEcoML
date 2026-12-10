@@ -193,32 +193,9 @@ def clean(store):
 
 
 def referenced_videos(store):
-    from mmap import ACCESS_READ, mmap
-    import re
-
     import polars as pl
-    import yaml
 
-    trend_dir = store.root / "TrendData"
-    cfg = yaml.safe_load((trend_dir / "trend_discovery.yaml").read_text(encoding="utf-8"))["runtime"]
-    study_work = store.root / cfg["work_dir"]
-    witnesses = (
-        store.root / cfg["permanent_evidence"],
-        store.root / "processing" / "trend_audit_cases.json",
-        *study_work.glob("*/release_witnesses.json"),
-    )
-    ids = set()
-    pattern = re.compile(rb"(?<![A-Za-z0-9])BV[A-Za-z0-9]{10}(?![A-Za-z0-9])")
-    for artifact in witnesses:
-        if artifact.is_file() and artifact.stat().st_size:
-            with artifact.open("rb") as stream, mmap(stream.fileno(), 0, access=ACCESS_READ) as data:
-                ids.update(match.group().decode("ascii") for match in pattern.finditer(data))
-
-    relations = [store.scan(table).select("bvid") for table in ("interactions", "stats", "video_semantics")]
-    links = trend_dir / "trend_links.parquet"
-    if links.is_file():
-        relations.append(pl.scan_parquet(links).select(pl.col("entity_id").alias("bvid")))
-    relations.append(pl.LazyFrame({"bvid": list(ids)}, schema={"bvid": pl.String}))
+    relations = [store.scan(table).select("bvid") for table in ("interactions", "stats")]
     return pl.concat(relations).unique().collect(engine="streaming").lazy()
 
 
