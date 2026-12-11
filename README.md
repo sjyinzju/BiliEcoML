@@ -49,7 +49,7 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 
 ## 热梗与潮流自主发现
 
-从月分区文本学习 N-gram、TF-IDF 和 Word2Vec 表示，结合独立作品、语境及时间信号构建关联图。Leiden 归并表达，随机森林在现象级进行统一分类。监督工作簿只在生成候选后对齐，完整现象及其家族分入训练、验证和独立测试集。
+逐月读取原始稿件和互动，联合学习 N-gram、TF-IDF、Word2Vec、跨作品共用和传播时间。Leiden 归并现象和变体，随机森林在现象级统一判定。提名前的词条提供历史用量，监督工作簿只在候选生成后用于关联学习、分类训练和评价。数据按现象家族划分。
 
 在项目根目录运行，`$labels` 指向已确认的监督标注工作簿。
 
@@ -58,10 +58,13 @@ $py = '.\.venv\Scripts\python.exe'
 $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流监督标注样本.xlsx' -File | Select-Object -First 1).FullName
 & $py -X utf8 -B -m processing.culture_pipeline $labels --preset pilot
 & $py -X utf8 -B -m processing.culture_pipeline $labels --preset full
-& $py -X utf8 -B -m processing.culture_pipeline $labels --preset full --publish
 ~~~
 
-`--publish` 对冻结的预测做独立评价，并在全量原文上计算传播。用 DuckDB 查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。同源计数使用显式原稿链接、已有清洗映射和长标题重复情况。日度互动量对应原库实际收录的评论和弹幕。生命周期按周度传播强度识别，日度分区保留可观测量。 实测效果见 [全期实验报告](reports/culture_discovery_2026-12-10.md)。
+复现本轮冻结模型时，运行全期命令并加上 `--hard-cases 'BilibiliData/outputs/热梗与潮流训练补充.json'`。
+
+全期运行会在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。抽查记录保留每条样本的 `cluster` 和布尔字段 `positive`。用 `--preset full --independent <独立测试文件> --audit <抽查记录文件>` 计算冻结评价。三个发布指标达到要求后，加上 `--publish` 计算并更新日度传播数据。
+
+通过 DuckDB 查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。独立稿件按显式原稿链接、清洗阶段的同源映射和重复长标题计算。日度互动量来自原库实际收录。冻结评估和各年覆盖见 [全期实验报告](reports/culture_discovery_2026-12-11.md)。
 
 ## 全期视频清理
 
