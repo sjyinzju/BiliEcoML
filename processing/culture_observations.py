@@ -91,13 +91,13 @@ def prepare_documents(frame):
         pl.col("text").str.contains(r"[“”「」『』《》]").alias("quoted"),
         (pl.col("source_bvid").is_not_null() & pl.col("source_bvid").ne(pl.col("bvid"))).alias("copy"),
         **{f"usage_{i}": pl.col("norm").str.contains_any(cues) for i, cues in enumerate(USE_CUES)},
-    ).drop("body", "norm").collect()
+    ).drop("body").collect()
 
 
 def match_documents(docs, terms, matcher):
     offsets, loc, data = match_utf8_documents(docs["surface"], matcher, overlapping=False)
-    caption_bytes = docs["caption"].str.len_bytes().to_numpy()
-    starts = docs.select(pl.col("surface").str.starts_with(pl.col("caption"))).to_series().to_numpy()
+    caption_bytes = docs["title_surface"].str.len_bytes().to_numpy()
+    starts = docs.select(pl.col("surface").str.starts_with(pl.col("title_surface"))).to_series().to_numpy()
     direct = starts[loc] & (data[:, 2] <= offsets[loc] + caption_bytes[loc])
     indexed = pl.DataFrame({"_doc": loc.astype(np.uint32), "term_id": data[:, 0].astype(np.uint32),
                             "literal": direct})
@@ -107,9 +107,20 @@ def match_documents(docs, terms, matcher):
     if not bool(direct.all()):
         confined = joined.filter("literal")
         other = joined.filter(~pl.col("literal")).with_columns(
-            pl.col("caption").str.contains(pl.col("term"), literal=True).alias("literal"))
+            pl.col("title_surface").str.contains(pl.col("term"), literal=True).alias("literal"))
         joined = pl.concat([confined, other])
-    return joined
+
+    term = pl.col("term")
+    latin_start = term.str.contains(r"^[a-z0-9]")
+    latin_end = term.str.contains(r"[a-z0-9]$")
+    latin_edge = latin_start | latin_end
+    boundary = pl.lit(r"(?-u:\b)")
+    whole_word = pl.concat_str(pl.when(latin_start).then(boundary).otherwise(pl.lit("")),
+                               term, pl.when(latin_end).then(boundary).otherwise(pl.lit("")))
+    norm = pl.col("norm")
+    # Terms normalized from a multiword use can legitimately span spaces.
+    bounded = joined.filter(latin_edge).filter(~norm.str.contains(term, literal=True) | norm.str.contains(whole_word))
+    return pl.concat([joined.filter(~latin_edge), bounded]).drop("norm", "title_surface")
 
 
 def aggregate_block(frame):

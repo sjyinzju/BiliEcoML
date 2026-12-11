@@ -74,12 +74,19 @@ def raw_texts(frame, table):
     )
 
 
+def matching_text(column):
+    return (column.fill_null("").str.normalize("NFKC").str.to_lowercase()
+            .str.replace_all(r"[\n\r#|/。！？；;!?，,]+", "\x02")
+            .str.replace_all(r"[^\p{L}\p{N}\x02]+", ""))
+
+
 def with_normalization(frame):
-    return (frame.with_columns(text_expr(pl.col("text")).alias("caption"), text_expr(
-        pl.col("body"), separated=True).str.strip_chars().alias("norm"))
+    text, body = pl.col("text"), pl.col("body")
+    return (frame.with_columns(text_expr(text).alias("caption"),
+                               text_expr(body, separated=True).str.strip_chars().alias("norm"),
+                               matching_text(text).alias("title_surface"), matching_text(body).alias("surface"))
             .filter(pl.col("norm").str.len_chars() >= 2)
-            .with_columns(pl.col("norm").str.replace_all(" ", "").alias("surface"),
-                          pl.col("caption").str.replace_all(r"\p{N}+", "0").hash(seed=218).alias("signature")))
+            .with_columns(pl.col("caption").str.replace_all(r"\p{N}+", "0").hash(seed=218).alias("signature")))
 
 
 def source_key():
