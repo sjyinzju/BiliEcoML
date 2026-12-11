@@ -6,6 +6,7 @@ from itertools import groupby
 import json
 from os import environ
 from pathlib import Path
+from shutil import rmtree
 
 from joblib import dump, load
 import numpy as np
@@ -27,6 +28,7 @@ from scripts.database import ParquetStore
 
 
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
+OBSERVATION_FORMAT = "bounded-spans"
 
 
 def archive_months(store):
@@ -82,6 +84,31 @@ def study_windows(months, counts):
 def feature_path(work):
     scratch = environ.get("BILIECO_FEATURE_TMP")
     return (Path(scratch) if scratch else work) / "features.npy"
+
+
+def current_observations(work):
+    stamp = work / "observation_format"
+    return stamp.is_file() and stamp.read_text(encoding="utf-8") == OBSERVATION_FORMAT
+
+
+def refresh_observations(work):
+    """Invalidate caches derived from an earlier matching representation."""
+    if current_observations(work):
+        return False
+    root = work.resolve()
+    for name in ("observed", "communities", "replay"):
+        directory = work / name
+        if directory.exists():
+            if directory.resolve() != root / name:
+                raise ValueError(f"Unexpected observation cache path: {directory}")
+            rmtree(directory)
+    for name in ("association.joblib", "membership.parquet", "community_map.parquet", "features.npy",
+                 "relations.json", "predictions.parquet", "selected.parquet", "forest.joblib",
+                 "validation.json", "validation_rows.json", "release_sample.json", "final_metrics.json"):
+        (work / name).unlink(missing_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "observation_format").write_text(OBSERVATION_FORMAT, encoding="utf-8")
+    return True
 
 
 def write_window(store, period, observations, phrases, observed_exposures, training, w2v, association, name):
@@ -417,6 +444,8 @@ def main():
     months = list(PILOT) if args.preset == "pilot" else archive_months(store)
     files = seal_split(args.workbook, base)
     if check_results:
+        if args.publish and not current_observations(work):
+            parser.error("当前原文匹配方式需要重新训练后再发布。")
         chosen = pl.read_parquet(work / "selected.parquet", columns=["cluster"])["cluster"].unique()
         audited = load_partition(args.audit)
         identifiers = {row["cluster"] for row in audited}
@@ -440,11 +469,13 @@ def main():
         publish(store, months, work, summary, found)
         return
     train, validation = (window_subset(load_partition(f), months) for f in files[:2])
-    if not feature_path(work).is_file():
-        if args.preset == "full" and not any((path / "association.joblib").is_file()
-                                            for path in (work, base / "pilot")):
-            calibration = list(PILOT)
-            relation_stage(store, calibration, base, base / "pilot", window_subset(train, calibration))
+    refreshed = refresh_observations(work)
+    if refreshed or not ((work / "membership.parquet").is_file() and feature_path(work).is_file()):
+        if args.preset == "full" and not (work / "association.joblib").is_file():
+            pilot = base / "pilot"
+            if refresh_observations(pilot) or not (pilot / "association.joblib").is_file():
+                calibration = list(PILOT)
+                relation_stage(store, calibration, base, pilot, window_subset(train, calibration))
         relation_stage(store, months, base, work, train)
     supplements = load_partition(args.hard_cases) if args.hard_cases else []
     prepare(store, months, base)
