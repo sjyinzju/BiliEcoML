@@ -286,13 +286,15 @@ def propose_edges(nodes, examples):
     same_utterance = common_uses(repeated, nodes.height)
     print(f"{len(same_utterance[0]):,} repeated literal co-uses", flush=True)
     proposals.extend([shared[0], same_utterance[0]])
-    lexicon = [t for t in term_nodes if len(t) >= 3]
-    contained = pl.DataFrame({"term": labels}).select(
-        pl.col("term").str.extract_many(lexicon, overlapping=True).list.unique())["term"]
-    proposals.append(np.fromiter(
-        ((min(a, b) << 32) | max(a, b) for a, contained_here in enumerate(contained.to_list())
-         for part in contained_here if 2 * len(part) >= len(labels[a]) and part != labels[a]
-         for b in term_nodes[part]), dtype=np.uint64))
+    def containment():
+        for node, term in enumerate(labels):
+            for width in range(max(3, (len(term) + 1) // 2), len(term)):
+                parts = {term[i:i + width] for i in range(len(term) - width + 1)}
+                for part in parts:
+                    for other in term_nodes.get(part, ()):
+                        yield (min(node, other) << 32) | max(node, other)
+
+    proposals.append(np.fromiter(containment(), dtype=np.uint64))
     return np.unique(np.concatenate(proposals)), shared, same_utterance, quote_support, phonetic
 
 
