@@ -30,6 +30,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "clause-episodes"
 OBSERVATION_FORMAT = "clause-episodes-word-offsets"
+RELATION_FORMAT = "context-timing-links"
 
 
 def archive_months(store):
@@ -91,28 +92,32 @@ def feature_path(work):
     return (Path(scratch) if scratch else work) / "features.npy"
 
 
-def current_observations(work):
-    stamp = work / "observation_format"
-    return stamp.is_file() and stamp.read_text(encoding="utf-8") == OBSERVATION_FORMAT
+def saved_format(work, stage):
+    stamp = work / f"{stage}_format"
+    return stamp.read_text(encoding="utf-8") if stamp.is_file() else None
 
 
-def refresh_observations(work):
-    """Invalidate caches derived from an earlier matching representation."""
-    if current_observations(work):
+def refresh_study(work):
+    """Invalidate derived stages while reusing observations with the current format."""
+    observations_changed = saved_format(work, "observation") != OBSERVATION_FORMAT
+    if not observations_changed and saved_format(work, "relation") == RELATION_FORMAT:
         return False
     root = work.resolve()
-    for name in ("observed", "communities", "replay"):
+    remove = ("observed", "communities", "replay") if observations_changed else ("communities", "replay")
+    for name in remove:
         directory = work / name
         if directory.exists():
             if directory.resolve() != root / name:
-                raise ValueError(f"Unexpected observation cache path: {directory}")
+                raise ValueError(f"Unexpected culture cache path: {directory}")
             rmtree(directory)
     for name in ("association.joblib", "membership.parquet", "community_map.parquet", "features.npy",
                  "relations.json", "predictions.parquet", "selected.parquet", "forest.joblib",
                  "validation.json", "validation_rows.json", "release_sample.json", "final_metrics.json"):
         (work / name).unlink(missing_ok=True)
     work.mkdir(parents=True, exist_ok=True)
-    (work / "observation_format").write_text(OBSERVATION_FORMAT, encoding="utf-8")
+    if observations_changed:
+        (work / "observation_format").write_text(OBSERVATION_FORMAT, encoding="utf-8")
+    (work / "relation_format").write_text(RELATION_FORMAT, encoding="utf-8")
     return True
 
 
@@ -449,8 +454,9 @@ def main():
     months = list(PILOT) if args.preset == "pilot" else archive_months(store)
     files = seal_split(args.workbook, base)
     if check_results:
-        if args.publish and not current_observations(work):
-            parser.error("当前原文匹配方式需要重新训练后再发布。")
+        if args.publish and (saved_format(work, "observation") != OBSERVATION_FORMAT
+                             or saved_format(work, "relation") != RELATION_FORMAT):
+            parser.error("当前工作区需要重新运行自主发现并完成评价。")
         chosen = pl.read_parquet(work / "selected.parquet", columns=["cluster"])["cluster"].unique()
         audited = load_partition(args.audit)
         identifiers = {row["cluster"] for row in audited}
@@ -474,11 +480,11 @@ def main():
         publish(store, months, work, summary, found)
         return
     train, validation = (window_subset(load_partition(f), months) for f in files[:2])
-    refreshed = refresh_observations(work)
+    refreshed = refresh_study(work)
     if refreshed or not ((work / "membership.parquet").is_file() and feature_path(work).is_file()):
         if args.preset == "full" and not (work / "association.joblib").is_file():
             pilot = base / "pilot"
-            if refresh_observations(pilot) or not (pilot / "association.joblib").is_file():
+            if refresh_study(pilot) or not (pilot / "association.joblib").is_file():
                 calibration = list(PILOT)
                 relation_stage(store, calibration, base, pilot, window_subset(train, calibration))
         relation_stage(store, months, base, work, train)

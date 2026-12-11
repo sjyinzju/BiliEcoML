@@ -261,6 +261,45 @@ def common_uses(rows, size):
     return np.concatenate(keys), np.concatenate(counts)
 
 
+def contextual_edges(terms, embeddings, profiles):
+    """Propose related forms using their shared components, contexts and active periods."""
+    usable = np.flatnonzero(np.any(embeddings != 0, axis=1))
+    if len(usable) < 2:
+        return np.empty(0, dtype=np.uint64)
+    left, right = np.random.default_rng(803).choice(usable, size=(2, 40_000))
+    background = np.einsum("ij,ij->i", embeddings[left], embeddings[right])
+    background *= np.einsum("ij,ij->i", profiles[left], profiles[right])
+    background.sort()
+
+    by_component = defaultdict(list)
+    for index in usable:
+        term = terms[index]
+        if len(term) >= 3:
+            for component in {term[:2], term[-2:]}:
+                by_component[component].append(index)
+
+    edges = []
+    for group in by_component.values():
+        if len(group) < 2:
+            continue
+        nodes = np.asarray(group, dtype=np.int32)
+        context, timing = embeddings[nodes], profiles[nodes]
+        # Common components imply more chance pairs and require stronger joint similarity.
+        quantile = max(0.95, 1.0 - 1.0 / (len(nodes) - 1))
+        noise = background[min(len(background) - 1, int(quantile * len(background)))]
+        block = max(1, 1_500_000 // len(nodes))
+        for start in range(0, len(nodes), block):
+            stop = min(len(nodes), start + block)
+            similarity = context[start:stop] @ context.T
+            similarity *= timing[start:stop] @ timing.T
+            left, right = np.nonzero(similarity > noise)
+            left += start
+            forward = left < right
+            if forward.any():
+                edges.append(edge_keys(nodes[left[forward]], nodes[right[forward]]))
+    return np.concatenate(edges) if edges else np.empty(0, dtype=np.uint64)
+
+
 def propose_edges(nodes, examples):
     term_nodes = defaultdict(list)
     sounds = defaultdict(list)
@@ -421,9 +460,13 @@ def cluster_uses(nodes, examples, rates, training, lexical, vectors_model, learn
     tfidf, vectors, boundaries = representations(nodes, examples, vectors_model)
     print(f"{tfidf.nnz:,} sparse text features", flush=True)
     profiles = normalize(np.log1p(rates).sum(axis=2))
-    possible, shared, same_utterance, quote_support, phones = propose_edges(nodes, examples)
-    print(f"{nodes.height:,} expression uses, {len(possible):,} candidate relationships", flush=True)
     terms = nodes["term"].to_list()
+    possible, shared, same_utterance, quote_support, phones = propose_edges(nodes, examples)
+    direct_edges = len(possible)
+    possible = np.union1d(possible, contextual_edges(terms, vectors, profiles))
+    added_edges = len(possible) - direct_edges
+    print(f"{nodes.height:,} expression uses, {len(possible):,} candidate relationships"
+          f" ({added_edges:,} inferred from context and timing)", flush=True)
     sizes = nodes["n"].to_numpy()
     sources = nodes["sources"].list.len().to_numpy()
     peaks = np.argmax(profiles, axis=1)
@@ -460,5 +503,6 @@ def cluster_uses(nodes, examples, rates, training, lexical, vectors_model, learn
     cohesion = community_features(membership, left, right, weights, same_utterance)
     print(f"{membership.max() + 1:,} communities, {len(same):,} grounded same-phenomenon pairs; density {reference:.4f}", flush=True)
     return membership, vectors, boundaries, cohesion, learned, {
-        "links": len(possible), "same_pairs": len(same), "different_pairs": len(different), "density": reference,
+        "links": len(possible), "context_links": added_edges, "same_pairs": len(same),
+        "different_pairs": len(different), "density": reference,
     }
