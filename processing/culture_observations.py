@@ -7,7 +7,9 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from processing.culture_corpus import BLOCK_ROWS, match_utf8_documents, raw_texts, source_key, with_normalization
+from processing.culture_corpus import (
+    BLOCK_ROWS, ascii_word_interiors, match_utf8_documents, raw_texts, source_key, with_normalization,
+)
 
 
 USE_CUES = (
@@ -96,6 +98,11 @@ def prepare_documents(frame):
 
 def match_documents(docs, terms, matcher):
     offsets, loc, data = match_utf8_documents(docs["surface"], matcher, overlapping=False)
+    if len(data):
+        original = "\x01".join(docs["norm"]).encode()
+        interior = ascii_word_interiors(np.frombuffer(original, dtype=np.uint8))
+        valid = ~interior[data[:, 1]] & ~interior[data[:, 2]]
+        loc, data = loc[valid], data[valid]
     caption_bytes = docs["title_surface"].str.len_bytes().to_numpy()
     starts = docs.select(pl.col("surface").str.starts_with(pl.col("title_surface"))).to_series().to_numpy()
     direct = starts[loc] & (data[:, 2] <= offsets[loc] + caption_bytes[loc])
@@ -104,23 +111,21 @@ def match_documents(docs, terms, matcher):
     hits = indexed.group_by("_doc", "term_id").agg(pl.col("literal").any())
     joined = (hits.with_columns(terms.gather(hits["term_id"]).alias("term")).drop("term_id")
               .join(docs.with_row_index("_doc"), on="_doc"))
-    if not bool(direct.all()):
-        confined = joined.filter("literal")
-        other = joined.filter(~pl.col("literal")).with_columns(
-            pl.col("title_surface").str.contains(pl.col("term"), literal=True).alias("literal"))
-        joined = pl.concat([confined, other])
-
     term = pl.col("term")
+    visible = pl.col("title_surface").str.contains(term, literal=True)
+    elsewhere = pl.col("literal") | ~visible
+    title_uses = joined.filter(~elsewhere)
     latin_start = term.str.contains(r"^[a-z0-9]")
     latin_end = term.str.contains(r"[a-z0-9]$")
     latin_edge = latin_start | latin_end
     boundary = pl.lit(r"(?-u:\b)")
+    spaced = term.str.replace_all(r"([\p{L}\p{N}])", " *$1").str.strip_prefix(" *")
     whole_word = pl.concat_str(pl.when(latin_start).then(boundary).otherwise(pl.lit("")),
-                               term, pl.when(latin_end).then(boundary).otherwise(pl.lit("")))
-    norm = pl.col("norm")
-    # Terms normalized from a multiword use can legitimately span spaces.
-    bounded = joined.filter(latin_edge).filter(~norm.str.contains(term, literal=True) | norm.str.contains(whole_word))
-    return pl.concat([joined.filter(~latin_edge), bounded]).drop("norm", "title_surface")
+                               spaced, pl.when(latin_end).then(boundary).otherwise(pl.lit("")))
+    bounded = title_uses.filter(latin_edge).with_columns(
+        pl.col("title_text").str.contains(whole_word).alias("literal"))
+    chinese = title_uses.filter(~latin_edge).with_columns(pl.lit(True).alias("literal"))
+    return pl.concat([joined.filter(elsewhere), chinese, bounded]).drop("norm", "title_surface", "title_text")
 
 
 def aggregate_block(frame):

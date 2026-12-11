@@ -28,7 +28,7 @@ from scripts.database import ParquetStore
 
 
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
-OBSERVATION_FORMAT = "bounded-spans"
+OBSERVATION_FORMAT = "word-offsets"
 
 
 def archive_months(store):

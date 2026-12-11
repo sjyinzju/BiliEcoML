@@ -45,6 +45,24 @@ def match_utf8_documents(texts, matcher, *, overlapping):
     return starts, documents, matches
 
 
+@njit
+def ascii_word_interiors(text):
+    """Mark positions inside ASCII words after the text is compacted."""
+    inside = np.empty(len(text) + 1, dtype=np.bool_)
+    preceding = False
+    position = 0
+    for byte in text:
+        if byte == 32:
+            preceding = False
+            continue
+        alphanumeric = 97 <= byte <= 122 or 48 <= byte <= 57
+        inside[position] = preceding and alphanumeric
+        preceding = alphanumeric
+        position += 1
+    inside[position] = False
+    return inside[:position + 1]
+
+
 def reply_body(text, channel):
     return pl.when(channel == "comment").then(text.str.replace(REPLY_HEADER, "")).otherwise(text)
 
@@ -74,16 +92,17 @@ def raw_texts(frame, table):
     )
 
 
-def matching_text(column):
+def matching_text(column, *, separated=False):
     return (column.fill_null("").str.normalize("NFKC").str.to_lowercase()
             .str.replace_all(r"[\n\r#|/。！？；;!?，,]+", "\x02")
-            .str.replace_all(r"[^\p{L}\p{N}\x02]+", ""))
+            .str.replace_all(r"[^\p{L}\p{N}\x02]+", " " if separated else ""))
 
 
 def with_normalization(frame):
     text, body = pl.col("text"), pl.col("body")
     return (frame.with_columns(text_expr(text).alias("caption"),
-                               text_expr(body, separated=True).str.strip_chars().alias("norm"),
+                               matching_text(body, separated=True).str.strip_chars().alias("norm"),
+                               matching_text(text, separated=True).alias("title_text"),
                                matching_text(text).alias("title_surface"), matching_text(body).alias("surface"))
             .filter(pl.col("norm").str.len_chars() >= 2)
             .with_columns(pl.col("caption").str.replace_all(r"\p{N}+", "0").hash(seed=218).alias("signature")))
