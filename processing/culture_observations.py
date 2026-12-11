@@ -67,6 +67,12 @@ def repeated_clauses(store, month):
     return pl.concat(proposed).unique().with_columns(pl.lit(month).alias("month"))
 
 
+def phrase_totals(paths, terms):
+    counts = pl.scan_parquet(list(paths)).select("term", "title", "interaction")
+    return counts.join(terms, on="term", how="semi").group_by("term").agg(
+        pl.col("title").sum().alias("all_titles"), pl.col("interaction").sum().alias("all_replies"))
+
+
 def clause_episodes(store, months, work, phrases, videos, interactions):
     """Use adjacent-month support for complete expressions missing from the local inventory."""
     fields = ("title", "interaction", "metadata", "search")
@@ -85,10 +91,7 @@ def clause_episodes(store, months, work, phrases, videos, interactions):
         return phrases.head(0)
 
     terms = pl.concat([rows.select("term") for rows in missing.values()]).unique().lazy()
-    history = pl.concat([pl.scan_parquet(file).select("term", "title", "interaction")
-                         .join(terms, on="term", how="semi") for file in available.values()], parallel=False)
-    totals = history.group_by("term").agg(pl.col("title").sum().alias("all_titles"),
-                                          pl.col("interaction").sum().alias("all_replies")).collect(engine="streaming")
+    totals = phrase_totals(available.values(), terms).collect(engine="streaming")
     horizon_v = sum(videos[month] for month in available)
     horizon_i = sum(interactions.get(month, 0) for month in available)
     slots = {m: int(m[:4]) * 12 + int(m[5:]) for m in available}
@@ -110,18 +113,18 @@ def clause_episodes(store, months, work, phrases, videos, interactions):
 def phrase_inventory(store, months, work):
     """Compare monthly and repeated-clause episode use with the archive background."""
     videos, interactions = (archive_counts(store, table) for table in ("videos", "interactions"))
+    paths = [work / "grams" / f"{month}.parquet" for month in months]
     windows = []
-    for month in months:
+    for month, path in zip(months, paths):
         titles = max(2, videos.get(month, 0))
         replies = max(2, interactions.get(month, 0))
-        inventory = (pl.scan_parquet(work / "grams" / f"{month}.parquet")
+        inventory = (pl.scan_parquet(path)
                      .with_columns(pl.lit(month).alias("month"), pl.lit(titles).alias("titles"),
                                    pl.lit(replies).alias("replies")).with_columns(phrase_support())
                      .filter((pl.col("support") >= 1.1) | (pl.col("search") > 0)))
         windows.append(inventory)
     observed = pl.concat(windows)
-    total = observed.group_by("term").agg(
-        pl.col("title").sum().alias("all_titles"), pl.col("interaction").sum().alias("all_replies"))
+    total = phrase_totals(paths, observed.select("term").unique())
     horizon_v = sum(videos[m] for m in months)
     horizon_i = sum(interactions.get(m, 0) for m in months)
     retained = (temporal_gain(observed.join(total, on="term"), horizon_v, horizon_i)
