@@ -147,8 +147,18 @@ def usage_context_features(training, examples, size):
             contexts.append(before[-24:] + " " + after[:24] if anchor else before)
         return contexts
 
-    tfidf = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), min_df=3, dtype=np.float32)
-    recorded = tfidf.fit_transform(masked_text(reference))
+    contexts = masked_text(reference)
+    by_family_text = defaultdict(list)
+    for family, context in zip(reference["family"], contexts):
+        by_family_text[family].append(context)
+    # Each family contributes one document to vocabulary and IDF.
+    grams = TfidfVectorizer(analyzer="char", ngram_range=(2, 3)).build_analyzer()
+    tfidf = TfidfVectorizer(
+        analyzer=lambda document: (gram for context in document.split("\x01") for gram in grams(context)),
+        min_df=3, dtype=np.float32,
+    )
+    tfidf.fit(["\x01".join(documents) for documents in by_family_text.values()])
+    recorded = tfidf.transform(contexts)
     matcher = BytesAhoCorasick([gram.encode() for gram in tfidf.get_feature_names_out()])
     idf = tfidf.idf_
     family_ids = reference["family"].to_numpy()
