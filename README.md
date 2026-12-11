@@ -60,7 +60,7 @@ $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流�
 & $py -X utf8 -B -m processing.culture_pipeline $labels --preset full
 ~~~
 
-复现本轮冻结模型时，运行全期命令并加上 `--hard-cases 'BilibiliData/outputs/热梗与潮流训练补充.json'`。
+使用已对齐的误收难例时，运行全期命令并加上 `--hard-cases 'BilibiliData/outputs/热梗与潮流训练补充.json'`。
 
 全期运行会在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。抽查记录保留每条样本的 `cluster` 和布尔字段 `positive`。用 `--preset full --independent <独立测试文件> --audit <抽查记录文件>` 计算冻结评价。三个发布指标达到要求后，加上 `--publish` 计算并更新日度传播数据。
 

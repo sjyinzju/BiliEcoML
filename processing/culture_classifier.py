@@ -218,6 +218,26 @@ def source_spread_features(examples, size):
             .collect(engine="streaming").to_numpy().astype(np.float32))
 
 
+def title_independence_features(examples, size):
+    """Measure concentration of directly observed title forms across works."""
+    titles = (examples.filter((pl.col("channel") == "video") & pl.col("literal"))
+              .select("cluster", "bvid", pl.col("norm").str.replace_all(" ", "")
+                      .str.replace_all(r"\p{N}+", "0").hash(seed=971).alias("shape"))
+              .unique(["cluster", "bvid"]).group_by("cluster", "shape").len(name="hosts"))
+    hosts = pl.col("hosts").cast(pl.Float64)
+    observed = hosts.sum()
+    measures = titles.group_by("cluster").agg(
+        observed.log1p().alias("represented_video_hosts"),
+        pl.len().log1p().alias("distinct_title_forms"),
+        (observed ** 2 / (hosts ** 2).sum()).log1p().alias("effective_title_forms"),
+        ((hosts * (hosts - 1)).sum() / (observed * (observed - 1) + 2)).alias("duplicate_title_probability"),
+        (hosts.max() / observed).alias("largest_title_share"),
+    )
+    slots = pl.LazyFrame({"cluster": np.arange(size, dtype=np.int32)})
+    return (slots.join(measures, on="cluster", how="left").sort("cluster")
+            .drop("cluster").fill_null(0.0).collect(engine="streaming").to_numpy().astype(np.float32))
+
+
 def variant_spread_features(mapping, size):
     forms = (mapping.lazy().group_by("cluster", "term").agg(pl.col("n").sum(), pl.col("window").n_unique())
              .with_columns(pl.col("term").sort_by(["n", "term"], descending=[True, False])

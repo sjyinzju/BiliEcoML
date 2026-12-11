@@ -13,7 +13,7 @@ import polars as pl
 
 from processing.culture_classifier import (
     archive_temporal_features, candidates_table, choose_cutoff, classify, engagement_features, feature_matrix,
-    source_spread_features, usage_context_features, variant_spread_features,
+    source_spread_features, title_independence_features, usage_context_features, variant_spread_features,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
@@ -334,7 +334,8 @@ def classification_stage(work, training, validation, *, store, inventory, backgr
     matrix = np.load(feature_path(work), mmap_mode="r")
     contextual = np.c_[usage_context_features(train, quotes, len(matrix)),
                        source_spread_features(quotes, len(matrix)), variant_spread_features(mapping, len(matrix)),
-                       archive_temporal_features(store, inventory, mapping, len(matrix), background=background)]
+                       archive_temporal_features(store, inventory, mapping, len(matrix), background=background),
+                       title_independence_features(quotes, len(matrix))]
     print(f"Forest training and scoring for {len(matrix):,} communities", flush=True)
     scores, kinds, forest, label_counts = classify(matrix, contextual, train)
     cutoff, result = choose_cutoff(validation_rows, scores)
