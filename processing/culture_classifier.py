@@ -131,7 +131,7 @@ def project_contexts(texts, matcher, idf):
 
 def usage_context_features(training, examples, size):
     rows = examples.select("cluster", "channel", "norm", "term", "literal")
-    cases = training_instances(training)
+    cases = training_instances(row for row in training if row.get("context_reference", True))
     lookup = pl.LazyFrame({
         "cluster": np.asarray([r["cluster"] for r in cases], dtype=np.int32),
         "family": [r["family"] for r in cases], "label": [r["label"] for r in cases],
