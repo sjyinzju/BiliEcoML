@@ -10,7 +10,8 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from processing.culture_corpus import (
-    BLOCK_ROWS, ascii_word_interiors, match_utf8_documents, raw_texts, source_key, with_normalization,
+    BLOCK_ROWS, ascii_word_interiors, exact_repeats, match_utf8_documents, raw_texts, reply_body,
+    source_key, with_normalization,
 )
 
 
@@ -28,45 +29,110 @@ def archive_counts(store, table):
     return {p.stem: pq.read_metadata(p).num_rows for p in store._partition_paths(table)}
 
 
+def phrase_support():
+    titles = pl.col("titles").log(2)
+    replies = pl.col("replies").log(2)
+    return ((pl.col("title") / titles + pl.col("interaction") / replies + pl.col("metadata") / titles)
+            * pl.col("term").str.len_chars().log1p()).alias("support")
+
+
+def temporal_gain(rows, horizon_v, horizon_i):
+    def excess(local, volume, horizon, total):
+        actual = pl.col(local).cast(pl.Float64)
+        background = (horizon - pl.col(volume) + 1).clip(lower_bound=1)
+        expected = (pl.col(total) - actual + 1) * pl.col(volume) / background
+        improvement = actual * ((actual + 1) / (expected + 1)).log() - actual + expected
+        return pl.when(actual > expected).then(improvement.clip(0)).otherwise(0.0)
+
+    return rows.with_columns(
+        (excess("title", "titles", horizon_v, "all_titles")
+         + excess("interaction", "replies", horizon_i, "all_replies")).alias("gain"))
+
+
+def sufficient_usage():
+    return ((pl.col("gain") >= (pl.col("titles") + pl.col("replies")).log())
+            | (pl.col("support") >= 9.0) | (pl.col("search") > 0)
+            | (pl.col("metadata") * pl.col("term").str.len_chars() >= pl.col("titles").log() * 2))
+
+
+def repeated_clauses(store, month):
+    """Recognize phrases used as a complete text span in separate works."""
+    proposed = []
+    for table, text in (("videos", pl.col("title")),
+                        ("interactions", reply_body(pl.col("text"), pl.col("content_type")))):
+        fields = (text.fill_null("").str.normalize("NFKC").str.to_lowercase()
+                  .str.replace_all(r"[\p{P}\p{Zl}\p{Zp}\r\n]+", "\x02")
+                  .str.replace_all(r"[^\p{L}\p{N}\x02]+", "").str.split("\x02"))
+        proposed.append(exact_repeats(store.scan(table, month=month), fields).select("term"))
+    return pl.concat(proposed).unique().with_columns(pl.lit(month).alias("month"))
+
+
+def clause_episodes(store, months, work, phrases, videos, interactions):
+    """Use adjacent-month support for complete expressions missing from the local inventory."""
+    fields = ("title", "interaction", "metadata", "search")
+    available = {path.stem: path for path in sorted((work / "grams").glob("????-??.parquet")) if path.stem in videos}
+    existing = phrases.lazy().select("term", "month")
+    missing = {}
+    for month in months:
+        present = (pl.scan_parquet(available[month]).select("term", *fields)
+                   .with_columns(pl.lit(month).alias("month")).join(repeated_clauses(store, month),
+                                                                  on=["term", "month"], how="semi"))
+        added = (present.join(existing.filter(pl.col("month") == month), on=["term", "month"], how="anti")
+                 .collect(engine="streaming"))
+        if not added.is_empty():
+            missing[month] = added
+    if not missing:
+        return phrases.head(0)
+
+    terms = pl.concat([rows.select("term") for rows in missing.values()]).unique().lazy()
+    history = pl.concat([pl.scan_parquet(file).select("term", "title", "interaction")
+                         .join(terms, on="term", how="semi") for file in available.values()], parallel=False)
+    totals = history.group_by("term").agg(pl.col("title").sum().alias("all_titles"),
+                                          pl.col("interaction").sum().alias("all_replies")).collect(engine="streaming")
+    horizon_v = sum(videos[month] for month in available)
+    horizon_i = sum(interactions.get(month, 0) for month in available)
+    slots = {m: int(m[:4]) * 12 + int(m[5:]) for m in available}
+    bank, retained = {}, []
+    for month, local in missing.items():
+        neighbours = [m for m, slot in slots.items() if abs(slots[month] - slot) <= 1]
+        bank = {m: bank[m] if m in bank else pl.read_parquet(available[m], columns=["term", *fields])
+                for m in neighbours}
+        active = local.select("term")
+        pooled = (pl.concat([part.lazy().join(active.lazy(), on="term", how="semi") for part in bank.values()])
+                  .group_by("term").agg(pl.col(fields).sum()).join(totals.lazy(), on="term")
+                  .with_columns(pl.lit(sum(max(2, videos[m]) for m in neighbours)).alias("titles"),
+                                pl.lit(sum(max(2, interactions.get(m, 0)) for m in neighbours)).alias("replies"))
+                  .with_columns(phrase_support()))
+        score = temporal_gain(pooled, horizon_v, horizon_i).filter(sufficient_usage()).select("term", "support", "gain")
+        retained.append(local.lazy().join(score, on="term").select(phrases.columns).collect(engine="streaming"))
+    return pl.concat(retained)
+
 def phrase_inventory(store, months, work):
-    """Compare local use with the expression's archive background."""
+    """Compare monthly and repeated-clause episode use with the archive background."""
     videos, interactions = (archive_counts(store, table) for table in ("videos", "interactions"))
     windows = []
     for month in months:
         titles = max(2, videos.get(month, 0))
         replies = max(2, interactions.get(month, 0))
-        lexical = pl.col("term").str.len_chars().log1p()
         inventory = (pl.scan_parquet(work / "grams" / f"{month}.parquet")
-                     .with_columns(
-                         ((pl.col("title") / np.log2(titles) + pl.col("interaction") / np.log2(replies)
-                           + pl.col("metadata") / np.log2(titles)) * lexical).alias("support"))
-                     .filter((pl.col("support") >= 1.1) | (pl.col("search") > 0))
                      .with_columns(pl.lit(month).alias("month"), pl.lit(titles).alias("titles"),
-                                   pl.lit(replies).alias("replies")))
+                                   pl.lit(replies).alias("replies")).with_columns(phrase_support())
+                     .filter((pl.col("support") >= 1.1) | (pl.col("search") > 0)))
         windows.append(inventory)
     observed = pl.concat(windows)
     total = observed.group_by("term").agg(
         pl.col("title").sum().alias("all_titles"), pl.col("interaction").sum().alias("all_replies"))
     horizon_v = sum(videos[m] for m in months)
     horizon_i = sum(interactions.get(m, 0) for m in months)
-
-    def excess(local, volume, period, total_name):
-        actual = pl.col(local).cast(pl.Float64)
-        expected = ((pl.col(total_name) - actual) + 1) * pl.col(volume) / (period - pl.col(volume) + 1)
-        gain = actual * ((actual + 1) / (expected + 1)).log() - actual + expected
-        return pl.when(actual > expected).then(gain.clip(0)).otherwise(0.0)
-
-    gain = (excess("title", "titles", horizon_v, "all_titles")
-            + excess("interaction", "replies", horizon_i, "all_replies"))
-    retained = (observed.join(total, on="term").with_columns(gain.alias("gain"))
-                .filter((pl.col("gain") >= (pl.col("titles") + pl.col("replies")).log())
-                        | (pl.col("support") >= 9.0) | (pl.col("search") > 0)
-                        | (pl.col("metadata") * pl.col("term").str.len_chars() >= pl.col("titles").log() * 2))
-                .select("term", "month", "title", "interaction", "metadata", "search", "support", "gain"))
-    phrases = retained.collect(engine="streaming")
-    print(f"{phrases['term'].n_unique():,} lexical expressions, {phrases.height:,} active expression-months", flush=True)
+    retained = (temporal_gain(observed.join(total, on="term"), horizon_v, horizon_i)
+                .filter(sufficient_usage()).select("term", "month", "title", "interaction", "metadata",
+                                                    "search", "support", "gain"))
+    monthly = retained.collect(engine="streaming")
+    episodes = clause_episodes(store, months, work, monthly, videos, interactions)
+    phrases = pl.concat([monthly, episodes])
+    print(f"{phrases['term'].n_unique():,} lexical expressions, {phrases.height:,} active expression-months"
+          f" ({len(episodes):,} recovered from complete source clauses)", flush=True)
     return phrases
-
 
 def raw_blocks(store, month, *, skip=0):
     """Bound the scan by stored row groups and resume at a block boundary."""

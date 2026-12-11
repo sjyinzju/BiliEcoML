@@ -28,7 +28,8 @@ from scripts.database import ParquetStore
 
 
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
-OBSERVATION_FORMAT = "word-offsets"
+INVENTORY_FORMAT = "clause-episodes"
+OBSERVATION_FORMAT = "clause-episodes-word-offsets"
 
 
 def archive_months(store):
@@ -56,9 +57,13 @@ def exposures(months, work):
 def prepare_study(store, months, base, work):
     work.mkdir(parents=True, exist_ok=True)
     inventory = work / "inventory.parquet"
-    if not inventory.is_file():
+    stamp = work / "inventory_format"
+    if not inventory.is_file() or not stamp.is_file() or stamp.read_text(encoding="utf-8") != INVENTORY_FORMAT:
         prepare(store, months, base)
-        phrase_inventory(store, months, base).write_parquet(inventory, compression="zstd")
+        temporary = inventory.with_suffix(".tmp")
+        phrase_inventory(store, months, base).write_parquet(temporary, compression="zstd")
+        temporary.replace(inventory)
+        stamp.write_text(INVENTORY_FORMAT, encoding="utf-8")
     return pl.read_parquet(inventory)
 
 
