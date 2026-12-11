@@ -264,25 +264,35 @@ def common_uses(rows, size):
 def contextual_edges(terms, embeddings, profiles):
     """Propose related forms using their shared components, contexts and active periods."""
     usable = np.flatnonzero(np.any(embeddings != 0, axis=1))
-    if len(usable) < 2:
-        return np.empty(0, dtype=np.uint64)
-    left, right = np.random.default_rng(803).choice(usable, size=(2, 40_000))
-    background = np.einsum("ij,ij->i", embeddings[left], embeddings[right])
-    background *= np.einsum("ij,ij->i", profiles[left], profiles[right])
-    background.sort()
-
     by_component = defaultdict(list)
     for index in usable:
         term = terms[index]
         if len(term) >= 3:
-            for component in {term[:2], term[-2:]}:
-                by_component[component].append(index)
+            front, back = term[:2], term[-2:]
+            by_component[front].append(index)
+            if back != front:
+                by_component[back].append(index)
+
+    groups = [np.asarray(members, dtype=np.int32) for members in by_component.values() if len(members) > 1]
+    if not groups:
+        return np.empty(0, dtype=np.uint64)
+    sizes = np.asarray([len(members) for members in groups], dtype=np.int64)
+    pair_counts = sizes * (sizes - 1)
+    offsets = np.r_[0, np.cumsum(sizes[:-1])]
+    members = np.concatenate(groups)
+    # Compare against chance pairs with the same kind of shared lexical evidence.
+    rng = np.random.default_rng(803)
+    buckets = rng.choice(len(groups), size=40_000, p=pair_counts / pair_counts.sum())
+    first = rng.integers(sizes[buckets])
+    second = rng.integers(sizes[buckets] - 1)
+    second += second >= first
+    left, right = members[offsets[buckets] + first], members[offsets[buckets] + second]
+    background = np.einsum("ij,ij->i", embeddings[left], embeddings[right])
+    background *= np.einsum("ij,ij->i", profiles[left], profiles[right])
+    background.sort()
 
     edges = []
-    for group in by_component.values():
-        if len(group) < 2:
-            continue
-        nodes = np.asarray(group, dtype=np.int32)
+    for nodes in groups:
         context, timing = embeddings[nodes], profiles[nodes]
         # Common components imply more chance pairs and require stronger joint similarity.
         quantile = max(0.95, 1.0 - 1.0 / (len(nodes) - 1))
