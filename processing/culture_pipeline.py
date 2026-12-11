@@ -13,7 +13,8 @@ import numpy as np
 import polars as pl
 
 from processing.culture_classifier import (
-    archive_temporal_features, candidates_table, choose_cutoff, classify, engagement_features, feature_matrix,
+    RELATIVE_ACTIVITY, archive_temporal_features, candidates_table, choose_cutoff, classify,
+    engagement_features, feature_matrix,
     source_spread_features, title_independence_features, usage_context_features, variant_spread_features,
 )
 from processing.culture_corpus import prepare
@@ -30,7 +31,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "clause-episodes"
 OBSERVATION_FORMAT = "clause-episodes-word-offsets"
-RELATION_FORMAT = "context-timing-links"
+RELATION_FORMAT = "context-timing-and-episode-peaks"
 
 
 def archive_months(store):
@@ -344,6 +345,7 @@ def combine_windows(windows, work):
     buffer = target.with_suffix(".tmp.npy")
     output = np.lib.format.open_memmap(buffer, mode="w+", dtype=np.float32, shape=(size, features[0].shape[1]))
     weight = np.zeros(size, dtype=np.float32)
+    peak_activity = np.zeros((size, output[:, RELATIVE_ACTIVITY].shape[1]), dtype=np.float32)
     begin = 0
     for block in features:
         stop = begin + len(block)
@@ -351,8 +353,10 @@ def combine_windows(windows, work):
         strength = np.maximum(1, block[:, 0] + block[:, 1])
         np.add.at(output, ids, block * strength[:, None])
         np.add.at(weight, ids, strength)
+        np.maximum.at(peak_activity, ids, block[:, RELATIVE_ACTIVITY])
         begin = stop
     output /= weight[:, None]
+    output[:, RELATIVE_ACTIVITY] = peak_activity
     output.flush()
     del output
     buffer.replace(target)

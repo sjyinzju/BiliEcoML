@@ -17,6 +17,10 @@ from processing.culture_observations import USE_CUES, archive_counts
 from processing.culture_supervision import LABELS, POSITIVE, metrics
 
 
+# The first two columns measure absolute activity, followed by four relative-rate columns.
+RELATIVE_ACTIVITY = slice(2, 6)
+
+
 def entropy(weights, axis):
     p = weights / np.maximum(1, weights.sum(axis=axis, keepdims=True))
     return -(p * np.log(np.maximum(p, 1e-15))).sum(axis=axis)
