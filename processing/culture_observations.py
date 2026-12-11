@@ -1,7 +1,9 @@
 """Measure the contexts, origins and time series of mined expressions."""
 
 from collections import defaultdict
+from errno import EIO
 import json
+from time import sleep
 from ahocorasick_rs import BytesAhoCorasick, MatchKind
 import numpy as np
 import polars as pl
@@ -75,15 +77,38 @@ def raw_blocks(store, month, *, skip=0):
         if not path.is_file():
             continue
         file = pq.ParquetFile(path)
+        metadata = file.metadata
         groups, count = [], 0
-        for group in range(file.num_row_groups):
-            groups.append(group)
-            count += file.metadata.row_group(group).num_rows
-            if count >= BLOCK_ROWS or group == file.num_row_groups - 1:
-                if ordinal >= skip:
-                    yield raw_texts(pl.from_arrow(file.read_row_groups(groups, columns=columns)), table)
-                ordinal += 1
-                groups, count = [], 0
+        try:
+            for group in range(metadata.num_row_groups):
+                groups.append(group)
+                count += metadata.row_group(group).num_rows
+                if count >= BLOCK_ROWS or group == metadata.num_row_groups - 1:
+                    if ordinal >= skip:
+                        for delay in (2, 6, 15, 30, None):
+                            try:
+                                if file is None:
+                                    file = pq.ParquetFile(path)
+                                batch = file.read_row_groups(groups, columns=columns)
+                            except OSError as error:
+                                if error.errno != EIO:
+                                    raise
+                                if delay is None:
+                                    raise OSError(EIO, f"Failed to read row groups {groups[0]}–{groups[-1]}", path) from error
+                                if file is not None:
+                                    file.close()
+                                    file = None
+                                print(f"{month} {table} rows {groups[0]}–{groups[-1]}: retrying read in {delay}s",
+                                      flush=True)
+                                sleep(delay)
+                            else:
+                                break
+                        yield raw_texts(pl.from_arrow(batch), table)
+                    ordinal += 1
+                    groups, count = [], 0
+        finally:
+            if file is not None:
+                file.close()
 
 
 def prepare_documents(frame):
