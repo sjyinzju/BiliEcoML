@@ -7,6 +7,7 @@ import re
 
 import numpy as np
 from openpyxl import load_workbook
+import polars as pl
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 from sklearn.model_selection import StratifiedGroupKFold
@@ -49,6 +50,10 @@ def workbook_rows(path):
 
 def grams(value, size):
     return {value[i:i + size] for i in range(len(value) - size + 1)}
+
+
+def surrounding_grams(text, phrase):
+    return set().union(*(grams(part, 4) for part in text.split(phrase)))
 
 
 def seal_split(path, directory):
@@ -94,6 +99,12 @@ def load_partition(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def final_audit_ids(clusters):
+    population = np.asarray(sorted(set(clusters)), dtype=np.int32)
+    sampled = np.random.default_rng(18031).choice(population, min(60, len(population)), replace=False)
+    return set(sampled.tolist())
+
+
 def window_subset(records, months):
     active = set(months)
     selected = []
@@ -107,11 +118,22 @@ def window_subset(records, months):
 
 
 def lexical_matches(nodes, annotations):
-    phrases = defaultdict(dict)
+    phrases = defaultdict(list)
     index = defaultdict(list)
-    for node, year, term in nodes.select("node", "year", "term").iter_rows():
-        phrases[year][term] = node
-        for part in grams(term, 4):
+    aliases = {term for row in annotations for term in row["aliases"]}
+    short = {term for alias in aliases if len(alias) >= 4 for k in (2, 3)
+             for term in grams(alias, k) if len(term) >= len(alias) / 2}
+    targets = {part for term in aliases for part in grams(term, 4)}
+    for row in annotations:
+        counted = Counter(part for original in row["witnesses"] for part in grams(original, 4))
+        targets.update(part for part, count in counted.items() if count >= 2)
+    intersect = (nodes.select("node", "year", "term", pl.col("term")
+                              .str.extract_many(sorted(targets), overlapping=True).list.unique().alias("parts"))
+                 .filter((pl.col("parts").list.len() > 0) | pl.col("term").is_in(sorted(aliases | short))))
+    for node, year, term, parts in intersect.iter_rows():
+        if term in aliases or term in short:
+            phrases[(year, term)].append(node)
+        for part in parts:
             index[(year, part)].append((node, term))
     results = {}
     for row in annotations:
@@ -126,13 +148,13 @@ def lexical_matches(nodes, annotations):
                 if repeated >= 2 and len(expression) >= 4:
                     candidates[node] = 0.83 + min(0.18, len(expression) * 0.017) + 0.035 * (repeated - 2)
         for term in row["aliases"]:
-            exact = phrases[year].get(term)
-            if exact is not None and (len(term) >= 3 or (len(term) == 2 and sum(term in s for s in witness) >= 2)):
-                candidates[exact] = 1.0 + min(0.14, len(term) * 0.012)
+            exact = phrases.get((year, term), ())
+            if exact and (len(term) >= 3 or (len(term) == 2 and sum(term in s for s in witness) >= 2)):
+                for node in exact:
+                    candidates[node] = 1.0 + min(0.14, len(term) * 0.012)
             elif len(term) >= 4 and any(term in text for text in witness):
                 for nearby in (year - 1, year + 1):
-                    previous = phrases[nearby].get(term)
-                    if previous is not None:
+                    for previous in phrases.get((nearby, term), ()):
                         candidates[previous] = 0.94 + min(0.10, len(term) * 0.01)
             local = {entry for part in grams(term, 4) for entry in index[(year, part)]}
             for node, expression in local:
@@ -141,34 +163,80 @@ def lexical_matches(nodes, annotations):
                     value = 0.64 + 0.34 * len(shorter) / len(longer)
                     if value > candidates.get(node, 0):
                         candidates[node] = value
+            for size in (2, 3):
+                for part in grams(term, size).intersection(short):
+                    if len(part) / len(term) >= 0.5:
+                        for node in phrases.get((year, part), ()):
+                            candidates.setdefault(node, 0.65 + 0.24 * len(part) / len(term))
         results[row["id"]] = candidates
     return results
 
 
-def align(annotations, lexical, membership, examples, node_words, *, training=False, eligible=None):
-    sources = defaultdict(set)
+def align(annotations, lexical, membership, examples, node_words, node_volume, *, training=False, eligible=None):
+    # Only inspect raw representatives of already proposed communities.
+    interesting = {int(membership[i]) for aliases in lexical.values() for i in aliases}
+    relevant = {bvid for record in annotations for bvid in record["bvids"]}
+    evidence = (examples.filter(pl.col("cluster").is_in(sorted(interesting)) | pl.col("bvid").is_in(sorted(relevant)))
+                .select("cluster", "bvid", "text", "term", "literal").collect(engine="streaming"))
+    quotes = defaultdict(list)
     by_source = defaultdict(set)
-    for cluster, bvid in examples.select("cluster", "bvid").unique().iter_rows():
-        sources[cluster].add(bvid)
-        by_source[bvid].add(cluster)
+    for cluster, bvid, text, term, literal in evidence.iter_rows():
+        quotes[cluster].append((bvid, compact(text), term, literal))
+        if bvid in relevant:
+            by_source[bvid].add(cluster)
+    mass = np.bincount(membership, weights=node_volume)
     matches = []
     for row in annotations:
+        references = set(row["bvids"])
+        explicit_aliases = set(row["aliases"])
+        original = row["witnesses"]
         by_cluster = defaultdict(dict)
+        supported = Counter()
         for node, score in lexical[row["id"]].items():
             cluster = int(membership[node])
-            if eligible is not None and (cluster not in eligible or score < 0.94):
+            if eligible is not None and cluster not in eligible:
                 continue
             phrase = node_words[node]
             by_cluster[cluster][phrase] = max(score, by_cluster[cluster].get(phrase, 0))
-        repeated_source = Counter(cluster for bvid in row["bvids"] for cluster in by_source[bvid])
+            if score >= 0.9:
+                supported[cluster] += node_volume[node]
+        repeated_source = Counter(cluster for bvid in references for cluster in by_source[bvid])
         for cluster, count in repeated_source.items():
             if count >= 2 and cluster not in by_cluster and (eligible is None or cluster in eligible):
                 by_cluster[cluster] = {"": 0.77}
         ranking = []
-        for cluster, aliases in by_cluster.items():
-            bvs = len(sources[cluster].intersection(row["bvids"]))
-            strength = max(aliases.values()) + min(0.18, (len(aliases) - 1) * 0.045) + 0.24 * bvs
-            ranking.append((strength, cluster, list(aliases)))
+        witness_context = {}
+        for cluster, phrase_scores in by_cluster.items():
+            exact = explicit_aliases.intersection(phrase_scores)
+            preferred = {a for a, weight in phrase_scores.items() if weight >= 0.92 and a}
+            anchored, characteristic, instances = set(), set(), set()
+            for bvid, text, term, literal in quotes[cluster]:
+                if bvid in references and (term in phrase_scores or not preferred):
+                    anchored.add(bvid)
+                if not literal or term not in phrase_scores:
+                    continue
+                if term in preferred:
+                    instances.add(bvid)
+                if any(a in text for a in explicit_aliases):
+                    characteristic.add(bvid)
+                elif term in text:
+                    if term not in witness_context:
+                        witness_context[term] = [surrounding_grams(witness, term) for witness in original]
+                    surrounding = surrounding_grams(text, term)
+                    if any(len(surrounding & reference) >= 3 for reference in witness_context[term]):
+                        characteristic.add(bvid)
+            witnesses = sum(any(a in text for a in preferred) for text in original)
+            separate = {a for a in exact if not any(a != b and a in b for b in exact)}
+            purity = min(1, supported[cluster] / max(1, mass[cluster]))
+            confirmed = (len(anchored) >= 2 or (anchored and (exact or characteristic))
+                         or (exact and (len(characteristic) >= 2 or (len(instances) >= 2 and witnesses >= 2)))
+                         or (len(separate) >= 2 and witnesses >= 2 and purity >= 0.25)
+                         or (len(characteristic) >= 2 and witnesses >= 2 and preferred))
+            if not confirmed and (training or eligible is not None or not (exact and instances)):
+                continue
+            strength = (max(phrase_scores.values()) + 0.28 * bool(exact) + 0.23 * len(anchored)
+                        + 0.12 * min(3, len(characteristic)) + 0.05 * min(3, witnesses) + 0.27 * purity)
+            ranking.append((strength, cluster, sorted(preferred or set(phrase_scores))))
         if not ranking:
             matches.append(dict(row, cluster=None, terms=[], aligned_score=None))
             continue
@@ -177,7 +245,7 @@ def align(annotations, lexical, membership, examples, node_words, *, training=Fa
         primary = ranking[:1]
         if training:
             primary.extend((score, cluster, terms) for score, cluster, terms in ranking[1:]
-                           if score >= max(1.03, top - 0.24)
+                           if score >= top - 0.19
                            and (set(terms).intersection(row["aliases"]) or repeated_source[cluster] >= 2))
         for score, cluster, references in primary:
             matches.append(dict(row, cluster=cluster, terms=references, aligned_score=score,
@@ -207,5 +275,6 @@ def metrics(matched, scores, cutoff, *, accepted=None):
         "precision": tp / (tp + fp) if tp + fp else None,
         "recall": tp / len(positives) if positives else None,
         "mixed_family_positives": len(mixed),
-        "variant_merges": sum(len(r["terms"]) > 1 for r in positives if r["cluster"] is not None),
+        "variant_merges": sum(any(a not in b and b not in a for a, b in combinations(r["terms"], 2))
+                              for r in positives if r["cluster"] is not None),
     }

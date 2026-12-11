@@ -23,3 +23,6 @@ numba>=0.61
 igraph>=0.11.8
 pypinyin>=0.54
 joblib>=1.4
+ahocorasick-rs>=1.0.4
+pydivsufsort>=0.0.23
+rapidfuzz>=3.14.7

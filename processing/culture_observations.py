@@ -1,201 +1,204 @@
-"""Measure sampled use in the same way before and after graph clustering."""
+"""Measure the contexts, origins and time series of mined expressions."""
 
 from collections import defaultdict
-from itertools import groupby
-
+import json
+from ahocorasick_rs import BytesAhoCorasick, MatchKind
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
-from processing.culture_corpus import source_key
+from processing.culture_corpus import BLOCK_ROWS, match_utf8_documents, raw_texts, source_key, with_normalization
 
 
-def identify(docs):
-    return (
-        docs.with_row_index("doc").with_columns(
-            pl.col("bvid").hash(seed=982).alias("host"),
-            source_key().hash(seed=982).alias("origin"),
-            pl.struct("bvid", "signature").hash(seed=182).alias("selection"),
-            (pl.col("source_bvid").is_not_null() & pl.col("source_bvid").ne(pl.col("bvid"))).alias("copy"),
-        )
+USE_CUES = (
+    ("模仿", "复刻", "改编", "二创", "接梗", "鬼畜", "仿拍", "空耳", "玩梗", "致敬", "配音", "同人"),
+    ("挑战", "同款", "打卡", "变装", "自制", "跟跳", "挑战赛", "跟风", "开箱", "约拍", "亲测"),
+    ("正片", "合集", "录播", "饭拍", "回放", "精彩片段", "字幕", "全场", "第集", "全集", "动态漫"),
+    ("通报", "发布会", "获奖", "夺冠", "开播", "新闻", "媒体", "采访", "政策", "最新消息"),
+    ("满减", "优惠券", "促销", "购物车", "限时", "到手价", "直播间", "全网最低", "福利"),
+    ("什么梗", "原梗", "名场面", "出处", "为什么火", "怎么火", "网络用语", "爆火", "出圈"),
+)
+
+
+def archive_counts(store, table):
+    return {p.stem: pq.read_metadata(p).num_rows for p in store._partition_paths(table)}
+
+
+def phrase_inventory(store, months, work):
+    """Compare local use with the expression's archive background."""
+    videos, interactions = (archive_counts(store, table) for table in ("videos", "interactions"))
+    windows = []
+    for month in months:
+        titles = max(2, videos.get(month, 0))
+        replies = max(2, interactions.get(month, 0))
+        lexical = pl.col("term").str.len_chars().log1p()
+        inventory = (pl.scan_parquet(work / "grams" / f"{month}.parquet")
+                     .with_columns(
+                         ((pl.col("title") / np.log2(titles) + pl.col("interaction") / np.log2(replies)
+                           + pl.col("metadata") / np.log2(titles)) * lexical).alias("support"))
+                     .filter((pl.col("support") >= 1.1) | (pl.col("search") > 0))
+                     .with_columns(pl.lit(month).alias("month"), pl.lit(titles).alias("titles"),
+                                   pl.lit(replies).alias("replies")))
+        windows.append(inventory)
+    observed = pl.concat(windows)
+    total = observed.group_by("term").agg(
+        pl.col("title").sum().alias("all_titles"), pl.col("interaction").sum().alias("all_replies"))
+    horizon_v = sum(videos[m] for m in months)
+    horizon_i = sum(interactions.get(m, 0) for m in months)
+
+    def excess(local, volume, period, total_name):
+        actual = pl.col(local).cast(pl.Float64)
+        expected = ((pl.col(total_name) - actual) + 1) * pl.col(volume) / (period - pl.col(volume) + 1)
+        gain = actual * ((actual + 1) / (expected + 1)).log() - actual + expected
+        return pl.when(actual > expected).then(gain.clip(0)).otherwise(0.0)
+
+    gain = (excess("title", "titles", horizon_v, "all_titles")
+            + excess("interaction", "replies", horizon_i, "all_replies"))
+    retained = (observed.join(total, on="term").with_columns(gain.alias("gain"))
+                .filter((pl.col("gain") >= (pl.col("titles") + pl.col("replies")).log())
+                        | (pl.col("support") >= 9.0) | (pl.col("search") > 0)
+                        | (pl.col("metadata") * pl.col("term").str.len_chars() >= pl.col("titles").log() * 2))
+                .select("term", "month", "title", "interaction", "metadata", "search", "support", "gain"))
+    phrases = retained.collect(engine="streaming")
+    print(f"{phrases['term'].n_unique():,} lexical expressions, {phrases.height:,} active expression-months", flush=True)
+    return phrases
+
+
+def raw_blocks(store, month, *, skip=0):
+    """Bound the scan by stored row groups and resume at a block boundary."""
+    ordinal = 0
+    for table, columns in (("videos", ["bvid", "publish_date", "category", "title", "description", "tags", "topic"]),
+                           ("interactions", ["bvid", "date", "content_type", "text"])):
+        path = store._table_dir(table) / f"{month}.parquet"
+        if not path.is_file():
+            continue
+        file = pq.ParquetFile(path)
+        groups, count = [], 0
+        for group in range(file.num_row_groups):
+            groups.append(group)
+            count += file.metadata.row_group(group).num_rows
+            if count >= BLOCK_ROWS or group == file.num_row_groups - 1:
+                if ordinal >= skip:
+                    yield raw_texts(pl.from_arrow(file.read_row_groups(groups, columns=columns)), table)
+                ordinal += 1
+                groups, count = [], 0
+
+
+def prepare_documents(frame):
+    return with_normalization(frame.lazy()).with_columns(
+        source_key().alias("origin"), pl.col("bvid").hash(seed=982).alias("host"),
+        pl.struct("bvid", "caption", "channel").hash(seed=827).alias("order"),
+        pl.col("text").str.contains(r"[“”「」『』《》]").alias("quoted"),
+        (pl.col("source_bvid").is_not_null() & pl.col("source_bvid").ne(pl.col("bvid"))).alias("copy"),
+        **{f"usage_{i}": pl.col("norm").str.contains_any(cues) for i, cues in enumerate(USE_CUES)},
+    ).drop("body", "norm").collect()
+
+
+def match_documents(docs, terms, matcher):
+    offsets, loc, data = match_utf8_documents(docs["surface"], matcher, overlapping=False)
+    caption_bytes = docs["caption"].str.len_bytes().to_numpy()
+    starts = docs.select(pl.col("surface").str.starts_with(pl.col("caption"))).to_series().to_numpy()
+    direct = starts[loc] & (data[:, 2] <= offsets[loc] + caption_bytes[loc])
+    indexed = pl.DataFrame({"_doc": loc.astype(np.uint32), "term_id": data[:, 0].astype(np.uint32),
+                            "literal": direct})
+    hits = indexed.group_by("_doc", "term_id").agg(pl.col("literal").any())
+    joined = (hits.with_columns(terms.gather(hits["term_id"]).alias("term")).drop("term_id")
+              .join(docs.with_row_index("_doc"), on="_doc"))
+    if not bool(direct.all()):
+        confined = joined.filter("literal")
+        other = joined.filter(~pl.col("literal")).with_columns(
+            pl.col("caption").str.contains(pl.col("term"), literal=True).alias("literal"))
+        joined = pl.concat([confined, other])
+    return joined
+
+
+def aggregate_block(frame):
+    video = pl.col("channel") == "video"
+    repeat = pl.col("signature").filter(video)
+    examples = pl.struct("bvid", "category", "channel", "date", pl.col("text").str.head(160), "literal", "order")
+    reservoir = pl.len().cast(pl.Float32).log1p().ceil().cast(pl.UInt32)
+    literal = pl.col("literal")
+    exact = pl.col("term") == pl.col("caption")
+    return frame.group_by("term", "channel").agg(
+        pl.len().alias("records"),
+        pl.col("host").n_unique().alias("hosts"),
+        pl.col("origin").n_unique().alias("origins"),
+        repeat.n_unique().alias("shapes"),
+        literal.sum().alias("direct"),
+        exact.sum().alias("standalone"),
+        (literal & pl.col("quoted")).sum().alias("direct_quoted"),
+        pl.col("copy").sum().alias("copies"),
+        pl.col("quoted").sum().alias("quoted"),
+        pl.col("date").n_unique().alias("days"),
+        pl.col("caption").str.len_chars().sum().alias("length"),
+        *((pl.col(f"usage_{i}") & pl.col("literal")).sum().alias(f"usage_{i}") for i in range(len(USE_CUES))),
+        pl.col("origin").hash(seed=942).unique().bottom_k(12).alias("sources"),
+        examples.sort_by(["literal", "order"], descending=[True, False]).head(reservoir).alias("examples"),
     )
 
 
-def vocab_by_year(months, work):
-    outcome = {}
-    for year, parts in groupby(months, key=lambda month: int(month[:4])):
-        bank = (pl.concat([pl.read_parquet(work / "vocabulary" / f"{month}.parquet") for month in parts])
-                .group_by("term").agg(pl.col("salience").max()).sort("term"))
-        outcome[year] = bank
-    return outcome
+def merge_month(parts):
+    return pl.concat(parts).group_by("term", "channel").agg(
+        pl.exclude("term", "channel", "examples", "sources").sum(),
+        pl.col("sources").explode().unique().bottom_k(12),
+        pl.col("examples").explode().sort_by(
+            [pl.col("examples").explode().struct.field(key) for key in ("literal", "order")],
+            descending=[True, False]).head(pl.col("records").sum().cast(pl.Float32).log1p().ceil().cast(pl.UInt32)),
+    )
 
 
-def match_month(docs, terms):
-    return (docs.select("doc", pl.col("surface").str.extract_many(terms, overlapping=True).list.unique()
-                        .alias("term"), pl.col("caption").str.replace_all(" ", "").str.extract_many(
-                            terms, overlapping=True).alias("caption_terms"))
-            .explode("term").drop_nulls("term")
-            .with_columns(pl.col("caption_terms").list.contains(pl.col("term")).alias("direct"))
-            .drop("caption_terms"))
+def observe_month(store, month, work, terms):
+    path = work / "observed" / f"{month}.parquet"
+    if path.is_file():
+        return
+    checkpoint = path.with_suffix("")
+    checkpoint.mkdir(parents=True, exist_ok=True)
+    measurements = sorted(checkpoint.glob("[0-9][0-9][0-9][0-9].parquet"))
+    finished = int(measurements[-1].stem) if measurements else 0
+    parts = []
+    exposures = []
+    phrases = pl.Series("term", terms, dtype=pl.String)
+    matcher = BytesAhoCorasick([term.encode("utf-8") for term in terms], matchkind=MatchKind.LeftmostLongest)
+    def checkpoint_batch(index):
+        batch_path = checkpoint / f"{index:04}.parquet"
+        pl.concat(exposures).group_by("date", "channel").agg(pl.col("len").sum()).write_parquet(
+            batch_path.with_suffix(".exposure.parquet"), compression="zstd")
+        merge_month(parts).write_parquet(batch_path.with_suffix(".tmp"), compression="zstd")
+        batch_path.with_suffix(".tmp").replace(batch_path)
+        measurements.append(batch_path)
+        parts.clear()
+        exposures.clear()
+
+    index = finished
+    for index, batch in enumerate(raw_blocks(store, month, skip=finished), start=finished + 1):
+        docs = prepare_documents(batch)
+        exposures.append(docs.group_by("date", "channel").len())
+        hit = match_documents(docs, phrases, matcher)
+        parts.append(aggregate_block(hit))
+        if len(parts) == 6:
+            checkpoint_batch(index)
+    if parts:
+        checkpoint_batch(index)
+    exposure = (pl.scan_parquet([p.with_suffix(".exposure.parquet") for p in measurements])
+                .group_by("date", "channel").agg(pl.col("len").sum()).collect(engine="streaming"))
+    measured = merge_month([pl.scan_parquet(measurements)]).collect(engine="streaming")
+    measured.write_parquet(path.with_suffix(".tmp"), compression="zstd")
+    exposure.write_parquet(path.with_suffix(".exposure.parquet"), compression="zstd")
+    path.with_suffix(".tmp").replace(path)
+    for temporary in checkpoint.iterdir():
+        temporary.unlink()
+    checkpoint.rmdir()
+    print(f"{month}  {measured.height:,} observed expression/carrier pairs", flush=True)
 
 
-def aggregate(docs, matches, key):
-    video = pl.col("channel") == "video"
-    views = pl.col("views").filter(video).drop_nulls()
-    categories = pl.col("category").filter(video & pl.col("category").ne(""))
-    take = pl.col("doc").sort_by("selection").head(9)
-    video_take = pl.col("doc").filter(video).sort_by(pl.col("selection").filter(video)).head(5)
-    detail = docs.select("doc", "date", "channel", "category", "host", "origin", "selection", "copy", "views",
-                         "signature", "weight")
-    return (matches.join(detail, on="doc").group_by(key)
-            .agg(
-                pl.len().alias("n"),
-                pl.col("host").n_unique().alias("hosts"),
-                pl.col("origin").filter(video).n_unique().alias("sources"),
-                pl.col("signature").filter(video).n_unique().alias("title_shapes"),
-                pl.col("signature").filter(~video).n_unique().alias("utterances"),
-                pl.col("origin").filter(~video).n_unique().alias("interaction_hosts"),
-                pl.col("copy").sum().alias("copies"),
-                (video & pl.col("direct")).sum().alias("direct_video"),
-                categories.n_unique().alias("regions"),
-                pl.col("date").n_unique().alias("days"),
-                views.len().alias("view_n"),
-                views.log1p().sum().alias("view_log"),
-                views.log1p().max().alias("view_max"),
-                (pl.col("channel") == "video").sum().alias("video"),
-                (pl.col("channel") == "comment").sum().alias("comment"),
-                (pl.col("channel") == "danmaku").sum().alias("danmaku"),
-                pl.col("weight").filter(video).sum().alias("video_weight"),
-                pl.col("weight").filter(~video).sum().alias("interaction_weight"),
-                video_take.alias("video_examples"), take.alias("any_examples"),
-            ).with_columns(pl.concat_list("video_examples", "any_examples").list.unique(
-                maintain_order=True).alias("examples")).drop("video_examples", "any_examples"))
-
-
-def keep_examples(docs, measurements, key):
-    return (measurements.select(key, pl.col("examples").alias("doc")).explode("doc").drop_nulls()
-            .join(docs.select("doc", "bvid", "date", "channel", "category", "text", "caption", "norm",
-                              "selection", "host").with_columns(pl.col("norm").str.head(230)),
-                  on="doc"))
-
-
-def write_observations(months, work):
-    vocabulary = vocab_by_year(months, work)
-    for folder in ("hits", "measure", "examples"):
-        (work / folder).mkdir(exist_ok=True)
-    for month in months:
-        hits = work / "hits" / f"{month}.parquet"
-        measured = work / "measure" / f"{month}.parquet"
-        examples = work / "examples" / f"{month}.parquet"
-        if hits.is_file() and measured.is_file() and examples.is_file():
+def observe(store, months, work, phrases, *, needed=None):
+    for index, month in enumerate(months):
+        if (needed is not None and month not in needed) or (work / "observed" / f"{month}.parquet").is_file():
             continue
-        terms = vocabulary[int(month[:4])]["term"].to_list()
-        docs = identify(pl.read_parquet(work / "sample" / f"{month}.parquet"))
-        pairs = match_month(docs, terms)
-        summary = aggregate(docs, pairs, "term")
-        keep_examples(docs, summary, "term").write_parquet(examples)
-        summary.drop("examples").write_parquet(measured)
-        pairs.write_parquet(hits)
-        print(f"{month}: {pairs.height:,} uses of {summary.height:,} expressions", flush=True)
-    return vocabulary
-
-
-def combine_examples(tables, key, depth):
-    return (pl.concat(tables).sort(["selection", "date", "bvid"])
-            .unique([key, "channel", "caption"], maintain_order=True)
-            .group_by(key, "channel", maintain_order=True).head(depth))
-
-
-def period_exposures(months, work):
-    return {
-        month: dict(pl.scan_parquet(work / "sample" / f"{month}.parquet").group_by("channel")
-                    .agg(pl.col("weight").sum()).collect().iter_rows())
-        for month in months
-    }
-
-
-def profiles(measure, months, exposures, count):
-    month_indices = {month: slot for slot, month in enumerate(months)}
-    video = np.zeros((count, len(months)), dtype=np.float32)
-    interactions = np.zeros_like(video)
-    for node, month, video_weight, interaction_weight in measure.select(
-            "node", "month", "video_weight", "interaction_weight").iter_rows():
-        slot = month_indices[month]
-        volume = exposures[month]
-        video[node, slot] = video_weight / max(1, volume.get("video", 0)) * 1e6
-        interactions[node, slot] = interaction_weight / max(
-            1, volume.get("danmaku", 0) + volume.get("comment", 0)) * 1e6
-    return video, interactions
-
-
-def collect_nodes(months, work, vocabulary, exposures):
-    counts = []
-    examples = []
-    for year, parts in groupby(months, key=lambda month: int(month[:4])):
-        parts = list(parts)
-        stat = pl.concat(
-            [pl.read_parquet(work / "measure" / f"{month}.parquet")
-             .with_columns(pl.lit(month).alias("month")) for month in parts]
-        )
-        by_term = stat.group_by("term").agg(
-            pl.col("n").sum(), pl.col("hosts").max(), pl.col("sources").sum(),
-            pl.col("title_shapes").sum(),
-        ).join(vocabulary[year], on="term")
-        # The graph needs recurring use in the sample to estimate its edges.
-        nodes = by_term.filter((pl.col("n") >= 5) & (pl.col("hosts") >= 2)).with_columns(pl.lit(year).alias("year"))
-        counts.append((nodes, stat))
-        quotes = [pl.read_parquet(work / "examples" / f"{month}.parquet")
-                  .join(nodes.select("term"), on="term", how="semi") for month in parts]
-        examples.append(combine_examples(quotes, "term", 3).with_columns(pl.lit(year).alias("year")))
-    nodes = pl.concat([table for table, _ in counts]).sort(["year", "term"]).with_row_index("node")
-    measure = pl.concat([stat.with_columns(pl.lit(n["year"][0]).alias("year"))
-                         for n, stat in counts if n.height]).join(nodes.select("node", "term", "year"), on=["term", "year"])
-    examples = pl.concat(examples).join(nodes.select("node", "term", "year"), on=["term", "year"])
-    v, i = profiles(measure, months, exposures, nodes.height)
-    return nodes, examples, v, i
-
-
-def mark_contextual(mapping):
-    mapping = mapping.sort(["cluster", "year"], maintain_order=True)
-    rows = []
-    for group in mapping.partition_by("cluster", "year"):
-        entries = list(group.select("term", "n").iter_rows())
-        rows.extend(any(len(other) > len(term) and term in other and strength > 6 * frequency
-                        for other, frequency in entries) for term, strength in entries)
-    return mapping.with_columns(pl.Series("contextual", rows, dtype=pl.Boolean))
-
-
-def measure_clusters(months, work, mapping):
-    observations, examples = [], []
-    for year, parts in groupby(months, key=lambda month: int(month[:4])):
-        local = mapping.filter(pl.col("year") == year).select("term", "cluster", "contextual")
-        annual_examples = []
-        for month in parts:
-            pairs = (pl.read_parquet(work / "hits" / f"{month}.parquet").join(local, on="term")
-                     .group_by("doc", "cluster").agg(pl.col("direct").any(), (~pl.col("contextual")).any().alias("spec"))
-                     .filter("spec").drop("spec"))
-            if pairs.is_empty():
-                continue
-            docs = identify(pl.read_parquet(work / "sample" / f"{month}.parquet"))
-            result = aggregate(docs, pairs, "cluster")
-            observations.append(result.drop("examples").with_columns(pl.lit(month).alias("month")))
-            annual_examples.append(keep_examples(docs, result, "cluster").drop("norm", "host"))
-        if annual_examples:
-            examples.append(combine_examples(annual_examples, "cluster", 9))
-    return pl.concat(observations), combine_examples(examples, "cluster", 9)
-
-
-def phrase_history(months, work, terms):
-    """Count each expression across the background, including months it was not proposed."""
-    lookup = pl.DataFrame({"term": sorted(set(terms))}).lazy()
-    by_term = {}
-    for slot, month in enumerate(months):
-        frame = (pl.scan_parquet(work / "grams" / f"{month}.parquet")
-                 .select("term", "n").join(lookup, on="term", how="semi").collect(engine="streaming"))
-        for term, frequency in frame.iter_rows():
-            if term not in by_term:
-                by_term[term] = np.zeros(len(months), dtype=np.float32)
-            by_term[term][slot] = frequency
-    return by_term
+        number = lambda m: int(m[:4]) * 12 + int(m[5:])
+        adjacent = [m for m in months[max(0, index - 1):index + 2] if abs(number(m) - number(month)) <= 1]
+        terms = phrases.filter(pl.col("month").is_in(adjacent))["term"].unique().sort().to_list()
+        observe_month(store, month, work, terms)
 
 
 def example_group(examples, key):
@@ -203,3 +206,34 @@ def example_group(examples, key):
     for item in examples.iter_rows(named=True):
         groups[item[key]].append(item)
     return groups
+
+
+def scan_cluster_examples(work, *, clusters=None):
+    reports = json.loads((work / "relations.json").read_text(encoding="utf-8"))
+    paths = [work / "communities" / f"{report['first_month']}.quotes.parquet" for report in reports]
+    selected = None if clusters is None else pl.col("cluster").is_in(clusters.implode())
+    if len(paths) == 1:
+        examples = pl.scan_parquet(paths[0])
+        return examples if selected is None else examples.filter(selected)
+    mapping = pl.scan_parquet(work / "community_map.parquet")
+    if selected is not None:
+        assigned = mapping.filter(selected).collect(engine="streaming")
+        frames, offset = [], 0
+        for path, report in zip(paths, reports):
+            stop = offset + report["communities"]
+            local = (assigned.filter(pl.col("local").is_between(offset, stop, closed="left"))
+                     .with_columns(pl.col("local") - offset))
+            offset = stop
+            if local.is_empty():
+                continue
+            frames.append(pl.scan_parquet(path).filter(pl.col("cluster").is_in(local["local"].implode()))
+                          .rename({"cluster": "local"}).join(local.lazy(), on="local").drop("local"))
+        if frames:
+            return pl.concat(frames)
+        return pl.scan_parquet(paths[0]).limit(0).select(
+            pl.exclude("cluster"), pl.col("cluster").cast(assigned.schema["cluster"]))
+    frames, offset = [], 0
+    for path, report in zip(paths, reports):
+        frames.append(pl.scan_parquet(path).with_columns((pl.col("cluster") + offset).alias("local")).drop("cluster"))
+        offset += report["communities"]
+    return pl.concat(frames).join(mapping, on="local").drop("local")

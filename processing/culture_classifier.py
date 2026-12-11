@@ -1,190 +1,349 @@
-"""Train one phenomenon-level Random Forest on features measured from raw use."""
+"""Learn one phenomenon-level binary decision from observed adoption."""
 
 from collections import Counter, defaultdict
-import re
 
+from ahocorasick_rs import BytesAhoCorasick
 import numpy as np
 import polars as pl
+from scipy.sparse import csr_matrix
+from scipy.stats import rankdata
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.feature_selection import SelectKBest, chi2
+from sklearn.preprocessing import normalize
 
-from processing.culture_corpus import compact
-from processing.culture_observations import example_group, profiles
-from processing.culture_supervision import POSITIVE, metrics
-
-
-USAGE_CUES = (
-    ("模仿", "改编", "二创", "接梗", "鬼畜", "仿拍", "空耳", "配音"),
-    ("挑战", "同款", "打卡", "变装", "复刻", "自制", "跟跳", "教程"),
-    ("正片", "合集", "录播", "演唱会", "饭拍", "直播回放", "预告", "全场"),
-    ("通报", "正式发布", "发布会", "获奖", "夺冠", "开播", "上线", "新闻"),
-)
+from processing.culture_corpus import match_utf8_documents
+from processing.culture_graph import STATS
+from processing.culture_observations import USE_CUES, archive_counts
+from processing.culture_supervision import LABELS, POSITIVE, metrics
 
 
-def entropy(items):
-    if not items:
-        return 0.0
-    values = np.array(list(Counter(items).values()), dtype=float)
-    values /= values.sum()
-    return float(-np.dot(values, np.log(values)))
+def entropy(weights, axis):
+    p = weights / np.maximum(1, weights.sum(axis=axis, keepdims=True))
+    return -(p * np.log(np.maximum(p, 1e-15))).sum(axis=axis)
 
 
-def rate_shape(rate):
-    total = np.sum(rate)
-    if total == 0:
-        return [0.0] * 5
-    active = rate[rate > 0]
-    smooth = np.log1p(rate)
-    residual = np.diff(smooth)
-    return [
-        float(np.max(smooth)), float(np.log1p(total)), float(np.max(rate) / total),
-        float(np.log1p(np.max(rate) / max(0.01, float(np.median(active))))),
-        float(np.max(np.abs(residual))) if len(residual) else 0.0,
-    ]
+def temporal_features(x):
+    logged = np.log1p(x)
+    appearing = (x > 0).sum(axis=1)
+    total, peak = x.sum(axis=1), x.max(axis=1)
+    average = total / np.maximum(1, appearing)
+    rise = np.diff(logged, axis=1, prepend=logged[:, :1])
+    return np.column_stack([logged.max(axis=1), np.log1p(total), np.log1p(average),
+                            peak / np.maximum(1, total), rise.max(axis=1), -rise.min(axis=1),
+                            np.log1p(peak / np.maximum(0.01, average)), entropy(x, 1), appearing / x.shape[1]])
 
 
-def feature_matrix(mapping, observations, examples, months, exposures, history):
-    aliases = defaultdict(list)
-    for cluster, term, salience in mapping.filter(~pl.col("contextual")).select("cluster", "term", "salience").iter_rows():
-        aliases[cluster].append((term, salience))
-    n = max(aliases) + 1
-    grouped = example_group(examples, "cluster")
-    periods = defaultdict(list)
-    for row in observations.iter_rows(named=True):
-        periods[row["cluster"]].append(row)
-    video_rate, interaction_rate = profiles(observations.rename({"cluster": "node"}), months, exposures, n)
-    structure = []
-    contexts = []
-    for cluster in range(n):
-        term_rank = sorted(set(aliases[cluster]), key=lambda item: (-item[1], -len(item[0]), item[0]))
-        expressions = list(dict.fromkeys(term for term, _ in term_rank))
-        records = periods[cluster]
-        examples_here = grouped[cluster]
-        vids = [record for record in examples_here if record["channel"] == "video"]
-        context_names = [r["category"] for r in vids if r["category"]]
-        sub = re.compile("|".join(re.escape(term) for term in sorted(expressions[:14], key=len, reverse=True)))
-        residuals = [sub.sub(" ", r["caption"]).strip()[:145] for r in examples_here]
-        positions = []
-        left = []
-        right = []
-        local = []
-        present = []
-        explicit = []
-        for record in examples_here:
-            caption = compact(record["caption"])
-            match = sub.search(caption)
-            if match:
-                a, b = match.span()
-                positions.append(a / max(1, len(caption)))
-                left.append(caption[max(0, a - 4):a])
-                right.append(caption[b:b + 4])
-                local.append(caption[max(0, a - 12):a] + " " + caption[b:b + 12])
-                present.append(caption)
-                explicit.append(bool(set(record["text"] or "") & set("「」【】“”《》⚡")))
-        contexts.append(" ".join(local + residuals))
+def feature_matrix(nodes, history, membership, rates, totals, vectors):
+    n = int(membership.max()) + 1
+    group = pl.DataFrame({"cluster": np.arange(n, dtype=np.int32)})
+    records = (history.with_columns(pl.Series("cluster", membership[history["node"].to_numpy()]))
+               .group_by("cluster", "channel").agg(pl.col(STATS).cast(pl.UInt64).sum()))
+    stats, volumes = [], []
+    for channel in ("video", "comment", "danmaku"):
+        local = group.join(records.filter(pl.col("channel") == channel).drop("channel"), on="cluster", how="left")
+        local = local.sort("cluster").fill_null(0)
+        count = local["records"].to_numpy().astype(np.float32)
+        volumes.append(count)
+        features = ("hosts", "origins", "shapes", "direct", "copies", "quoted", "days", "length",
+                    "standalone", "direct_quoted", *(f"usage_{i}" for i in range(len(USE_CUES))))
+        stats.append(local.select(features).to_numpy().astype(np.float32) / np.maximum(count, 1)[:, None])
+    volume = np.stack(volumes, axis=1)
+    raw = np.zeros((n, totals.shape[1], 2), dtype=np.float32)
+    rate = np.zeros_like(raw)
+    np.maximum.at(raw, membership, totals)
+    np.maximum.at(rate, membership, rates)
+    absolute = np.log1p(np.c_[raw.sum(axis=1), rate.max(axis=1), rate.sum(axis=1)])
+    shape = (nodes.with_columns(pl.Series("cluster", membership),
+                                pl.col("term").str.len_chars().alias("letters"),
+                                pl.col("term").str.count_matches(r"\p{N}").alias("digits"),
+                                pl.struct(pl.col("term").str.head(2).alias("starts"),
+                                          pl.col("term").str.tail(2).alias("ends")).alias("frame"))
+             .group_by("cluster").agg(
+                 pl.col("year").sort_by("n", descending=True).first(),
+                 pl.col("term").n_unique().log1p().alias("forms"), pl.col("frame").n_unique().log1p().alias("frames"),
+                 pl.col("letters").max().alias("longest"),
+                 (pl.col("n") * pl.col("letters")).sum().truediv(pl.col("n").sum()).alias("length"),
+                 (pl.col("n") * pl.col("digits") / pl.col("letters")).sum().truediv(pl.col("n").sum()).alias("numeric"),
+                 pl.col("n").max().log1p().alias("main"),
+                 (pl.col("n").max() / pl.col("n").sum()).alias("core_share"),
+                 pl.col("metadata", "search").sum().log1p(), pl.col("gain", "support").max().log1p())
+             .sort("cluster"))
+    vector_weight = np.log1p(nodes["n"].to_numpy())
+    context = np.zeros((n, vectors.shape[1]), dtype=np.float32)
+    np.add.at(context, membership, vectors * vector_weight[:, None])
+    context /= np.maximum(1, np.bincount(membership, weights=vector_weight, minlength=n))[:, None]
+    yearly = shape["year"].to_numpy()
+    percentiles = np.zeros_like(absolute)
+    # Keep the absolute scale and encode how unusual it was for that period.
+    for year in set(yearly):
+        slots = np.flatnonzero(yearly == year)
+        percentiles[slots] = rankdata(absolute[slots], axis=0) / len(slots)
+    matrix = np.column_stack([absolute, percentiles, temporal_features(rate[:, :, 0]),
+                              temporal_features(rate[:, :, 1]), np.log1p(np.sqrt(rate.prod(axis=2)).sum(axis=1)),
+                              np.log1p(volume), volume / np.maximum(1, volume.sum(axis=1))[:, None], entropy(volume, 1),
+                              shape.drop("cluster", "year").to_numpy(), np.linalg.norm(context, axis=1),
+                              *stats, context])
+    return matrix.astype(np.float32)
 
-        def summed(key):
-            return sum((entry[key] or 0) for entry in records)
 
-        def largest(key):
-            return max((entry[key] or 0 for entry in records), default=0)
-
-        mentions, video = summed("n"), summed("video")
-        unique_forms = sum(not any(term != other and term in other for other in expressions) for term in expressions)
-        # Region and title forms come from raw projects, while relative rates use month exposure.
-        ratio = lambda a, b: a / max(1, b)
-        rest_lengths = [len(r) for r in residuals]
-        correlated = np.sqrt(video_rate[cluster] * interaction_rate[cluster])
-        baseline = history.get(expressions[0], np.zeros(len(months), dtype=np.float32))
-        quarter = max(1, len(baseline) // 4)
-        top = np.sort(baseline)[-quarter:]
-        usage = [ratio(sum(any(cue in caption for cue in lexicon) for caption in present), len(present))
-                 for lexicon in USAGE_CUES]
-        structure.append([
-            np.log1p(mentions), np.log1p(video), np.log1p(summed("sources")),
-            np.log1p(summed("hosts")), np.log1p(largest("sources")),
-            np.log1p(summed("video_weight")), np.log1p(summed("interaction_weight")),
-            np.log1p(largest("regions")), np.log1p(len(context_names)), entropy(context_names),
-            np.log1p(summed("days")), np.log1p(len(records)), np.log1p(largest("days")),
-            ratio(video, mentions), ratio(summed("comment"), mentions), ratio(summed("danmaku"), mentions),
-            ratio(summed("sources"), video), ratio(summed("title_shapes"), video),
-            ratio(summed("direct_video"), video),
-            ratio(summed("utterances"), mentions - video), ratio(summed("interaction_hosts"), mentions - video),
-            ratio(summed("copies"), mentions), ratio(summed("view_n"), video),
-            ratio(summed("view_log"), summed("view_n")), largest("view_max"),
-            np.log1p(len(expressions)), np.log1p(unique_forms), max(map(len, expressions)), len(expressions[0]),
-            float(np.mean(list(map(len, expressions)))), float(np.std(list(map(len, expressions)))),
-            np.log1p(term_rank[0][1]), float(np.mean(rest_lengths)) if rest_lengths else 0.0,
-            float(np.std(rest_lengths)) if rest_lengths else 0.0,
-            ratio(len(set(residuals)), len(residuals)), entropy([r[:3] for r in residuals if r]),
-            ratio(len(positions), len(examples_here)), float(np.mean(positions)) if positions else 0.0,
-            float(np.std(positions)) if positions else 0.0, entropy(left), entropy(right),
-            ratio(sum(bool(a and b) for a, b in zip(left, right)), len(left)),
-            ratio(sum(explicit), len(explicit)), *usage,
-            np.count_nonzero(baseline) / len(baseline), np.log1p(np.mean(top)),
-            np.log1p(np.median(baseline)), np.log1p(np.sum(baseline)),
-            *rate_shape(baseline),
-            *rate_shape(video_rate[cluster]), *rate_shape(interaction_rate[cluster]), np.log1p(correlated.sum()),
-        ])
-    return np.asarray(structure, dtype=np.float32), contexts
+def engagement_features(store, months, examples, membership, size):
+    views = pl.col("view_count").cast(pl.Float64)
+    snapshots = (pl.concat([store.scan("stats", month=month) for month in months]).group_by("bvid").agg(
+        views.sort_by("date").last().clip(0).log1p().alias("reach"),
+        (views.sort_by("date").last() - views.sort_by("date").first()).clip(0).log1p().alias("growth"),
+        (pl.col("share_count").sort_by("date").last() / views.sort_by("date").last().replace(0, None)).alias("sharing"),
+        (pl.col("like_count").sort_by("date").last() / views.sort_by("date").last().replace(0, None)).alias("approval"),
+        (pl.col("date").n_unique() > 1).alias("serial"),
+    ))
+    videos = examples.filter(pl.col("channel") == "video").select("node", "bvid")
+    representative = videos.with_columns(pl.Series("cluster", membership[videos["node"].to_numpy()])).drop("node").unique()
+    results = (representative.lazy().join(snapshots, on="bvid", how="left").group_by("cluster").agg(
+        pl.col("reach", "growth", "sharing", "approval").mean(),
+        pl.col("reach").is_not_null().mean().alias("observed_stats"),
+        pl.col("serial").fill_null(False).mean().alias("observed_change"),
+    ))
+    return (pl.LazyFrame({"cluster": np.arange(size, dtype=np.int32)}).join(results, on="cluster", how="left")
+            .sort("cluster").drop("cluster").fill_null(0.0).collect(engine="streaming").to_numpy().astype(np.float32))
 
 
 def training_instances(matches):
     by_cluster = defaultdict(list)
-    for record in matches:
-        if record["cluster"] is not None:
-            by_cluster[record["cluster"]].append(record)
-    clean = [max(bag, key=lambda r: r["aligned_score"]) for bag in by_cluster.values()
-             if len({r["family"] for r in bag}) == 1 and len({r["label"] for r in bag}) == 1]
-    return sorted(clean, key=lambda row: row["id"])
+    for row in matches:
+        if row["cluster"] is not None:
+            by_cluster[row["cluster"]].append(row)
+    return [max(group, key=lambda r: r["aligned_score"]) for _, group in sorted(by_cluster.items())
+            if len({row["family"] for row in group}) == 1 and len({row["label"] in POSITIVE for row in group}) == 1]
 
 
-def classify(structured, contexts, matches, *, text_features=44):
+def project_contexts(texts, matcher, idf):
+    # Scan all fitted character n-grams once. The separator is outside the
+    # normalized alphabet, so matches cannot cross from one use to another.
+    _, rows, hits = match_utf8_documents(texts, matcher, overlapping=True)
+    counts = csr_matrix((np.ones(len(rows), dtype=np.float32), (rows, hits[:, 0])),
+                        shape=(len(texts), len(idf)))
+    counts.data *= idf[counts.indices]
+    return normalize(counts, copy=False)
+
+
+def usage_context_features(training, examples, size):
+    rows = examples.select("cluster", "channel", "norm", "term", "literal")
+    cases = training_instances(training)
+    lookup = pl.LazyFrame({
+        "cluster": np.asarray([r["cluster"] for r in cases], dtype=np.int32),
+        "family": [r["family"] for r in cases], "label": [r["label"] for r in cases],
+    })
+    reference = (rows.join(lookup, on="cluster").group_by("family", "label", "norm").agg(
+        pl.col("term").sort_by(["literal", pl.col("term").str.len_chars(), "term"],
+                                descending=[True, True, False]).first())
+        .sort("family", "label", "norm").collect(engine="streaming"))
+    def masked_text(frame):
+        contexts = []
+        for text, term in frame.select("norm", "term").iter_rows():
+            before, anchor, after = text.replace(" ", "").lower().partition(term)
+            contexts.append(before[-24:] + " " + after[:24] if anchor else before)
+        return contexts
+
+    tfidf = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), min_df=3, dtype=np.float32)
+    recorded = tfidf.fit_transform(masked_text(reference))
+    matcher = BytesAhoCorasick([gram.encode() for gram in tfidf.get_feature_names_out()])
+    idf = tfidf.idf_
+    family_ids = reference["family"].to_numpy()
+    labels = reference["label"].to_numpy()
+    signatures, categories = [], []
+    excluded = defaultdict(list)
+    for family, label in reference.select("family", "label").unique().sort("family", "label").iter_rows():
+        excluded[family].append(len(signatures))
+        signatures.append(np.asarray(recorded[(family_ids == family) & (labels == label)].mean(axis=0)).ravel())
+        categories.append(label)
+    exemplars = normalize(np.asarray(signatures, dtype=np.float32))
+    categories = np.asarray(categories)
+    by_category = [np.flatnonzero(categories == label) for label in LABELS]
+    families = {r["cluster"]: r["family"] for r in cases}
+    training_clusters = np.fromiter(families, dtype=np.int32)
+    total = np.zeros((size, len(LABELS)), dtype=np.float32)
+    contrast_sum = np.zeros(size, dtype=np.float32)
+    contrast_square = np.zeros(size, dtype=np.float32)
+    contrast_top = np.full(size, -np.inf, dtype=np.float32)
+    title_sum = np.zeros(size, dtype=np.float32)
+    count = np.zeros(size, dtype=np.int32)
+    title_count = np.zeros(size, dtype=np.int32)
+    processed = 0
+    for part in rows.collect_batches(chunk_size=32_000, engine="streaming"):
+        projection = project_contexts(masked_text(part), matcher, idf)
+        affinity = projection @ exemplars.T
+        ids = part["cluster"].to_numpy()
+        for cluster in np.unique(ids[np.isin(ids, training_clusters)]):
+            held_out = ids == cluster
+            affinity[np.ix_(held_out, excluded[families[cluster]])] = 0
+        similarity = np.column_stack([affinity[:, indices].max(axis=1) if len(indices)
+                                      else np.zeros(len(ids), dtype=np.float32) for indices in by_category])
+        compare = similarity[:, -2:].max(axis=1) - similarity[:, :-2].max(axis=1)
+        is_title = (part["channel"] == "video").to_numpy()
+        np.add.at(count, ids, 1)
+        np.add.at(total, ids, similarity)
+        np.add.at(contrast_sum, ids, compare)
+        np.add.at(contrast_square, ids, compare ** 2)
+        np.maximum.at(contrast_top, ids, compare)
+        np.add.at(title_count, ids[is_title], 1)
+        np.add.at(title_sum, ids[is_title], compare[is_title])
+        if (processed + len(part)) // 5_000_000 > processed // 5_000_000:
+            print(f"{processed + len(part):,} representative uses projected", flush=True)
+        processed += len(part)
+    covered = np.maximum(1, count)
+    mean = contrast_sum / covered
+    variance = np.maximum(0, contrast_square / covered - mean ** 2)
+    return np.column_stack([total / covered[:, None], mean, np.sqrt(variance),
+                            np.where(count, contrast_top, 0), title_sum / np.maximum(1, title_count)]).astype(np.float32)
+
+
+def source_spread_features(examples, size):
+    video = pl.col("channel") == "video"
+    sources = examples.group_by("cluster", "bvid").agg(
+        video.any().alias("video"), (~video).any().alias("reply"),
+        pl.col("category").filter(video & pl.col("category").ne("")).first(),
+    )
+    reach = sources.group_by("cluster").agg(
+        pl.len().log1p().alias("work_support"),
+        ((~pl.col("video") & pl.col("reply")).sum() / pl.col("reply").sum().clip(lower_bound=1)).alias("new_hosts"),
+        (pl.col("category").is_not_null().sum() / pl.col("video").sum().clip(lower_bound=1)).alias("category_coverage"),
+    )
+    share = pl.col("amount") / pl.col("amount").sum().over("cluster")
+    spread = (sources.drop_nulls("category").group_by("cluster", "category").len(name="amount")
+              .with_columns(share.alias("share")).group_by("cluster").agg(
+                  pl.len().log1p().alias("category_count"),
+                  (-(pl.col("share") * pl.col("share").log()).sum()).alias("category_entropy"),
+                  pl.col("share").max().alias("largest_category")))
+    return (pl.LazyFrame({"cluster": np.arange(size, dtype=np.int32)}).join(reach, on="cluster", how="left")
+            .join(spread, on="cluster", how="left").sort("cluster").drop("cluster").fill_null(0.0)
+            .collect(engine="streaming").to_numpy().astype(np.float32))
+
+
+def variant_spread_features(mapping, size):
+    forms = (mapping.lazy().group_by("cluster", "term").agg(pl.col("n").sum(), pl.col("window").n_unique())
+             .with_columns(pl.col("term").sort_by(["n", "term"], descending=[True, False])
+                           .first().over("cluster").alias("anchor")))
+    distinct = ~(pl.col("term").str.contains(pl.col("anchor"), literal=True)
+                 | pl.col("anchor").str.contains(pl.col("term"), literal=True))
+    use = pl.col("n").filter(distinct).sum()
+    measures = forms.group_by("cluster").agg(
+        distinct.sum().log1p().alias("distinct_forms"),
+        use.log1p().alias("variant_activity"),
+        (use / pl.col("n").sum().clip(1)).alias("variant_share"),
+        pl.col("window").filter(distinct).max().log1p().alias("variant_periods"),
+    )
+    return (pl.LazyFrame({"cluster": np.arange(size, dtype=np.int32)}).join(measures, on="cluster", how="left")
+            .sort("cluster").drop("cluster").fill_null(0.0).collect(engine="streaming").to_numpy().astype(np.float32))
+
+
+def temporal_anchors(mapping):
+    return (mapping.lazy().group_by("cluster").agg(
+        pl.struct("term", "year").sort_by(["n", "term", "year"], descending=[True, False, False]).first().alias("form")
+    ).unnest("form"))
+
+
+def archive_temporal_features(store, inventory, mapping, size, *, background):
+    """Compare the complete community trajectory with its leading expression's background."""
+    videos, replies = (archive_counts(store, table) for table in ("videos", "interactions"))
+    months = sorted(videos)
+    exposure = pl.LazyFrame({"month": months, "video_total": [videos[m] for m in months],
+                             "reply_total": [replies.get(m, 0) for m in months]})
+    def monthly_rates(frame):
+        return (frame.select("term", "month", "title", "interaction").join(exposure, on="month")
+                .with_columns(pl.col("month").str.slice(0, 4).cast(pl.Int32).alias("year"),
+                              (100_000 * pl.col("title").cast(pl.Float32) / pl.col("video_total").clip(1)).alias("v"),
+                              (100_000 * pl.col("interaction").cast(pl.Float32) / pl.col("reply_total").clip(1)).alias("i")))
+
+    usage = monthly_rates(pl.scan_parquet(inventory))
+    anchors = temporal_anchors(mapping).collect(engine="streaming").lazy()
+    history = monthly_rates(background.join(anchors.select("term").unique(), on="term", how="semi"))
+    annual = (history.group_by("term", "year").agg(
+        pl.col("v").sum().alias("annual_v"), pl.col("i").sum().alias("annual_i"),
+        pl.col("v").max().alias("peak_v"), pl.col("i").max().alias("peak_i"),
+        (pl.col("title") > 0).sum().alias("active_v"), (pl.col("interaction") > 0).sum().alias("active_i"),
+    ).with_columns(pl.col("annual_v", "annual_i", "active_v", "active_i").sum().over("term").name.suffix("_all"),
+                   pl.col("peak_v", "peak_i").max().over("term").name.suffix("_all")))
+    attributes = []
+    for channel in ("v", "i"):
+        year, total = (pl.col(f"annual_{channel}{suffix}") for suffix in ("", "_all"))
+        peak, history_peak = (pl.col(f"peak_{channel}{suffix}") for suffix in ("", "_all"))
+        life = pl.col(f"active_{channel}_all")
+        attributes.extend([
+            year.log1p().alias(f"relative_{channel}"),
+            (year / total.clip(0.01)).alias(f"annual_share_{channel}"),
+            (peak / history_peak.clip(0.01)).alias(f"peak_share_{channel}"),
+            (peak / year.clip(0.01)).alias(f"burst_{channel}"),
+            life.log1p().alias(f"months_{channel}"),
+            (total / life.clip(1)).log1p().alias(f"background_{channel}"),
+        ])
+    background = anchors.join(annual, on=["term", "year"], how="left").select("cluster", *attributes)
+    periods = mapping.lazy().select("cluster", "term", "start", "end").unique()
+    monthly = (usage.join(periods, on="term")
+               .filter(pl.col("month").is_between(pl.col("start"), pl.col("end")))
+               .group_by("cluster", "month").agg(pl.col("v", "i").max())
+               .filter((pl.col("v") + pl.col("i")) > 0)
+               .with_columns((pl.col("month").str.slice(0, 4).cast(pl.Int32) * 12
+                              + pl.col("month").str.slice(5, 2).cast(pl.Int32)).alias("position")))
+    time = pl.col("position")
+    video_rate, reply_rate = pl.col("v"), pl.col("i")
+    span = (time.max() - time.min() + 1).clip(1)
+    trajectory = monthly.group_by("cluster").agg(
+        pl.len().log1p().alias("observed_months"),
+        (pl.len() / span).alias("continuity"),
+        (video_rate.max() / video_rate.sum().clip(0.01)).alias("video_concentration"),
+        (reply_rate.max() / reply_rate.sum().clip(0.01)).alias("reply_concentration"),
+        (video_rate * reply_rate).sqrt().sum().log1p().alias("joint_activity"),
+        ((time.sort_by(video_rate + reply_rate, descending=True).first() - time.min()) / span).alias("peak_position"),
+    )
+    data = pl.LazyFrame({"cluster": np.arange(size, dtype=np.int32)})
+    return (data.join(background, on="cluster", how="left").join(trajectory, on="cluster", how="left")
+            .sort("cluster").drop("cluster").fill_null(0.0).collect(engine="streaming").to_numpy().astype(np.float32))
+
+
+def classify(structured, contextual, matches):
     cases = training_instances(matches)
-    y = [row["label"] for row in cases]
-    chosen = np.asarray([row["cluster"] for row in cases], dtype=np.int32)
-    if text_features:
-        tfidf = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), min_df=4, max_df=0.87,
-                                 max_features=3200, dtype=np.float32)
-        values = tfidf.fit_transform([contexts[k] for k in chosen])
-        selector = SelectKBest(chi2, k=min(text_features, values.shape[1])).fit(
-            values, [label in POSITIVE for label in y])
-        lexical = selector.transform(tfidf.transform(contexts)).toarray()
-        matrix = np.c_[structured, lexical]
-    else:
-        tfidf = selector = None
-        matrix = structured
-    class_counts = Counter(y)
-    kinds = Counter(label in POSITIVE for label in class_counts)
-    weights = [r.get("fit_weight", 1.0) / (class_counts[label] * kinds[label in POSITIVE])
-               for r, label in zip(cases, y)]
-    forest = RandomForestClassifier(n_estimators=480, n_jobs=6, max_features=0.65, min_samples_leaf=2,
-                                    max_depth=12, random_state=1333)
-    forest.fit(matrix[chosen], y, sample_weight=np.asarray(weights) * len(y))
-    p = forest.predict_proba(matrix)
-    positive = np.array([label in POSITIVE for label in forest.classes_])
-    scores = p[:, positive].sum(axis=1)
-    kind = forest.classes_[positive][p[:, positive].argmax(axis=1)]
-    return scores, kind, (forest, tfidf, selector), dict(class_counts)
+    ids = np.asarray([row["cluster"] for row in cases], dtype=np.int32)
+    labels = [row["label"] for row in cases]
+    y = np.asarray([kind in POSITIVE for kind in labels])
+    weights = np.asarray([row.get("fit_weight", 1.0) for row in cases])
+    weights = weights / np.where(y, weights[y].sum(), weights[~y].sum()) * len(y) / 2
+    data = np.c_[structured[ids], contextual[ids]]
+    forest = RandomForestClassifier(n_estimators=320, n_jobs=5, min_samples_leaf=2,
+                                    max_features=0.65, random_state=3111)
+    forest.fit(data, y, sample_weight=weights)
+    scores = np.empty(len(structured), dtype=np.float32)
+    classes = np.empty(len(structured), dtype=bool)
+    # The subtype distribution uses the same forest's positive leaves.
+    is_trend = np.asarray([label == "潮流" for label, active in zip(labels, y) if active], dtype=np.float32)
+    leaf_subtypes = []
+    for tree in forest.estimators_:
+        got = tree.apply(data[y])
+        count = np.bincount(got, minlength=tree.tree_.node_count)
+        yes = np.bincount(got, weights=is_trend, minlength=tree.tree_.node_count)
+        leaf_subtypes.append((yes + is_trend.mean()) / (count + 1))
+    for offset in range(0, len(structured), 48_000):
+        stop = min(len(structured), offset + 48_000)
+        projected = np.c_[structured[offset:stop], contextual[offset:stop]]
+        scores[offset:stop] = forest.predict_proba(projected)[:, 1]
+        trend = np.zeros(stop - offset, dtype=np.float32)
+        for tree, subtypes in zip(forest.estimators_, leaf_subtypes):
+            trend += subtypes[tree.apply(projected)]
+        classes[offset:stop] = trend / len(forest.estimators_) >= 0.5
+    typ = np.where(classes, "潮流", "热梗")
+    return scores, typ, (forest, leaf_subtypes), dict(Counter(labels))
 
 
 def choose_cutoff(validation, scores):
-    choices = []
-    # The annotation set is case-control. Its apparent precision omits most
-    # ordinary proposals, so choose within the high-score band.
-    for cut in np.arange(0.90, 0.981, 0.005).round(3):
-        result = metrics(validation, scores, cut)
+    observed = sorted({float(scores[r["cluster"]]) for r in validation if r["cluster"] is not None})
+    trials = []
+    for boundary in observed:
+        result = metrics(validation, scores, boundary)
         precision, recall = result["precision"] or 0.0, result["recall"] or 0.0
-        merit = 1.25 * precision * recall / (0.25 * precision + recall) if precision + recall > 0 else 0
-        choices.append(((precision >= 0.90 and result["true_positive"] >= 3, merit, precision, recall), float(cut), result))
-    _, threshold, outcome = max(choices, key=lambda row: row[0])
-    return threshold, outcome
+        balance = 1.49 * precision * recall / max(1e-12, 0.49 * precision + recall)
+        trials.append(((precision >= 0.90 and recall >= 0.80, balance, recall, precision), boundary, result))
+    _, boundary, result = max(trials)
+    return boundary, result
 
 
 def candidates_table(mapping, scores, kind, cutoff):
-    return (mapping.with_columns(pl.col("cluster").map_elements(
-        lambda id_: float(scores[id_]), return_dtype=pl.Float64).alias("score"))
-        .filter(pl.col("score") >= cutoff)
-        .with_columns(pl.col("cluster").map_elements(
-            lambda id_: str(kind[id_]), return_dtype=pl.String).alias("type")))
+    keyed = pl.DataFrame({"cluster": np.arange(len(scores), dtype=np.int32), "score": scores, "type": kind})
+    return mapping.join(keyed.filter(pl.col("score") >= cutoff), on="cluster")

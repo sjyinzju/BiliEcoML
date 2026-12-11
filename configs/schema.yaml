@@ -59,16 +59,16 @@ tables:
       peak_date: {type: date, description: 主要传播峰值日}
       end_date: {type: date, description: 回落后结束日期}
       lifecycle: {type: string, description: 生命周期状态}
-      video_count: {type: int64, description: 关联稿件数}
-      independent_video_count: {type: int64, description: 合并同源后的独立稿件数}
+      video_count: {type: int64, description: 相关稿件及发表相关评论或弹幕的宿主稿件数}
+      independent_video_count: {type: int64, description: 关联稿件按同源组归并后的作品数}
       comments: {type: int64, description: 已收录关联评论数}
       danmaku: {type: int64, description: 已收录关联弹幕数}
       peak_intensity: {type: float64, description: 峰值日传播指数}
-      regions: {type: 'list[string]', description: 观测稿件最多的分区}
+      regions: {type: 'list[string]', description: 关联稿件及互动宿主最多的分区}
       example_bvids: {type: 'list[string]', description: 代表原文所属稿件}
       examples: {type: 'list[string]', description: 与稿件编号同序的代表原文}
-      model_score: {type: float64, description: 热梗与潮流的概率之和}
-      outside_workbook: {type: bool, description: 归并结果未匹配已有监督标注}
+      model_score: {type: float64, description: 模型对热梗或潮流的判定分数}
+      rediscovered: {type: bool, description: 自主发现结果匹配已有监督正例}
 
   culture_daily:
     unit: 文化现象-日期

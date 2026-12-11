@@ -1,174 +1,462 @@
-"""Learn phrase relationships from independent contexts and cluster them with Leiden."""
+"""Learn relations between observed uses and organize their expression families."""
 
 from collections import Counter, defaultdict
-from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import combinations
+import math
+from pathlib import Path
 import random
+import sys
 
+from gensim.models import KeyedVectors, Word2Vec
 import igraph as ig
 import numpy as np
 import polars as pl
 from pypinyin import lazy_pinyin
-from scipy.spatial import cKDTree
-from sklearn.decomposition import PCA
+from rapidfuzz import process
+from rapidfuzz.distance import Indel
+from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import precision_recall_curve
 from sklearn.preprocessing import normalize
 
-from processing.culture_corpus import words
+from processing.culture_corpus import reply_body, text_expr, words
+from processing.culture_observations import USE_CUES, aggregate_block, prepare_documents
 
 
-def sound(term):
-    return tuple(lazy_pinyin(term, errors=lambda value: list(value)))
+STATS = ("records", "hosts", "origins", "shapes", "direct", "copies", "quoted", "days", "length",
+         "standalone", "direct_quoted", *(f"usage_{i}" for i in range(len(USE_CUES))))
 
 
-def context_view(nodes, examples, model):
-    terms = nodes["term"].to_list()
-    contexts = [""] * len(terms)
-    for node, lines in examples.sort(["node", "selection"]).group_by("node").agg("norm").iter_rows():
-        contexts[node] = " ".join(line[:88].replace(terms[node], " ") for line in lines[:7])
-    matrix = TfidfVectorizer(analyzer="char", ngram_range=(2, 2), min_df=3,
-                             max_features=34_000, dtype=np.float32).fit_transform(contexts)
-    dense = np.zeros((len(terms), model.vector_size), dtype=np.float32)
-    vocabulary = model.key_to_index
-    for node, text in enumerate(contexts):
-        tokens = {vocabulary[token] for token in words(terms[node] + " " + text[:480])
-                  if token in vocabulary}
-        if tokens:
-            dense[node] = model.vectors[sorted(tokens)].mean(axis=0)
-    return matrix, normalize(dense)
+def contextual_forms(nodes, examples):
+    """Recover recurrent quoted or punctuated forms around an observed expression."""
+    candidates = (examples.lazy().filter("literal").join(nodes.select("node", "term").lazy(), on="node")
+                  .with_columns(pl.col("text").str.replace_all(r"[\p{P}\n]+", "\x01")
+                                .str.split("\x01").alias("form"))
+                  .explode("form").with_columns(text_expr(pl.col("form")).alias("form"))
+                  .filter((pl.col("form").str.len_chars() > pl.col("term").str.len_chars())
+                          & pl.col("form").str.contains(pl.col("term"), literal=True))
+                  .drop("term", "node").rename({"form": "term"})
+                  .join(nodes.select("term", "year").unique().lazy(), on=["term", "year"], how="anti")
+                  .unique(["term", "bvid", "date", "text"])
+                  .filter(pl.col("bvid").n_unique().over("term", "year") > 1)
+                  .with_columns(pl.col("date").dt.strftime("%Y-%m").alias("month"))
+                  .collect(engine="streaming"))
+    if candidates.is_empty():
+        return None
+    labels = (candidates.group_by("term", "year").agg(
+        pl.col("month").min().alias("start"), pl.col("month").max().alias("end"),
+        pl.len().alias("n"), pl.col("host").unique().bottom_k(24).alias("sources"),
+        (pl.col("channel") == "video").sum().alias("title"),
+        (pl.col("channel") != "video").sum().alias("interaction"),
+    ).with_columns(pl.lit(0).alias("episode"), pl.lit(0).alias("metadata"), pl.lit(0).alias("search"),
+                   pl.col("n").log1p().alias("support"), pl.lit(0.0).alias("gain"))
+        .sort("term", "year").with_row_index("node", offset=nodes.height))
+    joined = candidates.join(labels.select("term", "node", "year"), on=["term", "year"])
+    batches = []
+    for (month, year), part in joined.partition_by("month", "year", as_dict=True).items():
+        data = part.with_columns(pl.col("text").alias("body"), pl.lit(None, dtype=pl.String).alias("source_bvid"))
+        measured = aggregate_block(prepare_documents(data)).select("term", "channel", *STATS)
+        batches.append(measured.join(labels.filter(pl.col("year") == year).select("term", "node"), on="term")
+                       .with_columns(pl.lit(month).alias("month")).select("node", "month", "channel", *STATS))
+    return labels.select(pl.col(col).cast(dtype) for col, dtype in nodes.schema.items()), pl.concat(batches), joined
+
+
+def collect_uses(months, work, inventory):
+    position = pl.col("month").str.slice(0, 4).cast(pl.Int32) * 12 + pl.col("month").str.slice(5, 2).cast(pl.Int32)
+    active = (inventory.filter(pl.col("month").is_in(months)).sort(["term", "month"])
+              .with_columns(position.alias("slot"))
+              .with_columns((pl.col("slot").diff().over("term").fill_null(1) > 1).alias("separated"))
+              .with_columns(pl.col("separated").cum_sum().over("term").alias("episode")))
+    labels = active.group_by("term", "episode").agg(
+        pl.col("support").max(), pl.col("title", "interaction", "metadata", "search").sum(),
+        pl.col("gain").max(),
+        pl.col("month").first().alias("start"), pl.col("month").last().alias("end"),
+        pl.col("month").sort_by("gain", descending=True).first().str.slice(0, 4).cast(pl.Int32).alias("year"),
+    )
+    observed = (pl.concat([pl.scan_parquet(work / "observed" / f"{month}.parquet")
+                           .with_columns(pl.lit(month).alias("month")) for month in months])
+                .join(active.select("term", "month", "episode").lazy(), on=["term", "month"]))
+    origins = observed.group_by("term", "episode").agg(
+        pl.col("sources").explode().unique().bottom_k(24), pl.col("records").sum().alias("n"))
+    nodes = (labels.lazy().join(origins, on=["term", "episode"]).sort(["year", "term", "episode"])
+             .collect(engine="streaming").with_row_index("node"))
+    keyed = observed.join(nodes.select("term", "episode", "year", "node").lazy(), on=["term", "episode"])
+    history = keyed.select("node", "month", "channel", *STATS).collect(engine="streaming")
+    examples = (keyed.select("node", "year", "term", "examples").explode("examples").unnest("examples")
+                .with_columns(reply_body(pl.col("text"), pl.col("channel")).alias("content"))
+                .filter((pl.col("text") == pl.col("content"))
+                        | text_expr(pl.col("content")).str.contains(pl.col("term"), literal=True))
+                .drop("term", "text").rename({"content": "text"})
+                .unique(["node", "bvid", "text"]).with_columns(
+                    text_expr(pl.col("text"), separated=True).alias("norm"),
+                    pl.col("bvid").hash(seed=982).alias("host")).collect(engine="streaming"))
+    additions = contextual_forms(nodes, examples)
+    if additions is not None:
+        extra_nodes, extra_history, extra_examples = additions
+        nodes = pl.concat([nodes, extra_nodes])
+        history = pl.concat([history, extra_history], how="vertical_relaxed")
+        examples = pl.concat([examples, extra_examples.select(examples.columns)])
+    return nodes, history, examples
+
+
+class ContextSentences:
+    def __init__(self, months, work):
+        self.paths = [work / "observed" / f"{month}.parquet" for month in months]
+
+    def __iter__(self):
+        for path in self.paths:
+            example = pl.col("examples").struct
+            text = reply_body(example.field("text"), example.field("channel"))
+            contexts = (pl.scan_parquet(path).select("examples").explode("examples")
+                        .select(text_expr(text, separated=True).alias("norm")).unique())
+            for batch in contexts.collect_batches(chunk_size=80_000, engine="streaming"):
+                for value in batch["norm"]:
+                    yield words(value)
+
+
+def learn_embeddings(months, work, observations, *, complete=True):
+    saved = work / "word2vec.kv"
+    if saved.is_file():
+        return KeyedVectors.load(str(saved))
+    checkpoint = work / "word2vec.model"
+    model = (Word2Vec.load(str(checkpoint)) if checkpoint.is_file() else
+             Word2Vec(vector_size=32, window=6, min_count=5, epochs=2, workers=4, sg=0, seed=665))
+    completed = getattr(model, "archive_months", [])
+    contexts_per_period = np.asarray([
+        (observations / "observed" / f"{m}.parquet").stat().st_size for m in months], dtype=np.float64)
+    reference = getattr(model, "archive_context_bytes", float(np.median(contexts_per_period)))
+    model.archive_context_bytes = reference
+    corpus = work / "word2vec.corpus.tmp"
+    for month, volume in zip(months, contexts_per_period):
+        if month in completed:
+            continue
+        try:
+            with corpus.open("w", encoding="utf-8", newline="\n") as stream:
+                for sentence in ContextSentences([month], observations):
+                    if sentence:
+                        stream.write(" ".join(sentence) + "\n")
+            model.build_vocab(corpus_file=str(corpus), update=bool(completed))
+            step = model.alpha * min(1.0, np.sqrt(reference / volume))
+            model.train(corpus_file=str(corpus), total_words=model.corpus_total_words, epochs=model.epochs,
+                        start_alpha=step, end_alpha=step * 0.12)
+        finally:
+            corpus.unlink(missing_ok=True)
+        completed.append(month)
+        model.archive_months = completed
+        temporary = checkpoint.with_suffix(".tmp")
+        model.save(str(temporary), separately=[], sep_limit=sys.maxsize)
+        temporary.replace(checkpoint)
+        print(f"{month} context embedding, {len(model.wv):,} tokens", flush=True)
+    if complete:
+        temporary = Path(str(saved) + ".tmp")
+        model.wv.save(str(temporary), separately=[], sep_limit=sys.maxsize)
+        temporary.replace(saved)
+        checkpoint.unlink()
+    return model.wv
+
+
+def representations(nodes, examples, vectors_model):
+    original = nodes["term"].to_list()
+    # Keep the lexical shape and masked context as separate representations.
+    embeddings = vectors_model.vectors
+    background = embeddings.mean(axis=0)
+    vocabulary = vectors_model.key_to_index
+    vectors = np.zeros((len(original), vectors_model.vector_size), dtype=np.float32)
+    boundaries = np.zeros((len(original), 6), dtype=np.float32)
+    for node, utterances in examples.group_by("node").agg("norm").iter_rows():
+        term = original[node]
+        uses = list(dict.fromkeys(utterances))
+        left, right = Counter(), Counter()
+        readings = 0
+        for utterance in uses:
+            masked = utterance.replace(" ", "").replace(term, " ")
+            indices = {vocabulary[w] for w in words(masked) if w in vocabulary}
+            if indices:
+                vector = embeddings[list(indices)].mean(axis=0) - background
+                length = np.linalg.norm(vector)
+                if length:
+                    vectors[node] += vector / length
+                    readings += 1
+            start = utterance.find(term)
+            if start >= 0:
+                end = start + len(term)
+                left[utterance[start - 1] if start else " "] += 1
+                right[utterance[end] if end < len(utterance) else " "] += 1
+        for index, side in enumerate((left, right)):
+            total = sum(side.values())
+            if total:
+                boundaries[node, index * 2] = side[" "] / total
+                boundaries[node, index * 2 + 1] = -sum(n / total * math.log(n / total) for n in side.values())
+        if readings > 1:
+            boundaries[node, 4] = (vectors[node] @ vectors[node] - readings) / (readings * (readings - 1))
+        boundaries[node, 5] = math.log1p(readings)
+    tfidf = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), min_df=2, dtype=np.float32)
+    return tfidf.fit_transform(original), normalize(vectors), boundaries
+
+
+def usage_rates(nodes, history, months, exposures):
+    position = {m: i for i, m in enumerate(months)}
+    rates = np.zeros((nodes.height, len(months), 2), dtype=np.float32)
+    total = np.zeros_like(rates)
+    counts = history.select("node", pl.col("month").replace_strict(position, return_dtype=pl.UInt32).alias("slot"),
+                            (pl.col("channel") != "video").cast(pl.UInt8).alias("interaction"),
+                            pl.when(pl.col("channel") == "video").then(pl.col("origins"))
+                            .otherwise(pl.col("records")).alias("observed"))
+    np.add.at(total, tuple(counts[name].to_numpy() for name in ("node", "slot", "interaction")),
+              counts["observed"].to_numpy())
+    video = np.asarray([exposures[m].get("video", 0) for m in months])
+    replies = np.asarray([exposures[m].get("comment", 0) + exposures[m].get("danmaku", 0) for m in months])
+    rates[:, :, 0] = total[:, :, 0] / np.maximum(1, video) * 1e6
+    rates[:, :, 1] = total[:, :, 1] / np.maximum(1, replies) * 1e6
+    return rates, total
 
 
 def ordered_pair(a, b):
     return (a, b) if a < b else (b, a)
 
 
-def propose_edges(nodes, examples, phones, vectors, periods):
-    terms, years = nodes["term"].to_list(), nodes["year"].to_numpy()
-    co_use = Counter()
-    # A single heavily sampled host gets one vote for each node pair.
-    for (local,) in (examples.select("host", "year", "node").unique()
-                     .group_by("host", "year").agg("node").select("node").iter_rows()):
-        if len(local) > 1:
-            representatives = sorted(local, key=lambda node: (-len(terms[node]), node))[:18]
-            co_use.update(ordered_pair(a, b) for a, b in combinations(representatives, 2))
-    co_use = Counter({pair: strength for pair, strength in co_use.items() if strength >= 2})
-    edges = set(co_use)
+@lru_cache(maxsize=32_768)
+def spoken_character(character):
+    return lazy_pinyin(character, errors=lambda value: [value])[0]
+
+
+def pronunciation(term):
+    return " ".join(spoken_character(character) for character in term)
+
+
+def edge_keys(a, b):
+    left = np.minimum(a, b).astype(np.uint64)
+    return (left << 32) | np.maximum(a, b).astype(np.uint64)
+
+
+def unpack_edges(keys):
+    return (keys >> 32).astype(np.int32), (keys & 0xFFFFFFFF).astype(np.int32)
+
+
+def common_uses(rows, size):
+    if rows.is_empty():
+        return np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.uint32)
+    column = (rows["use"].rank("dense") - 1).cast(pl.UInt32).to_numpy()
+    use = csr_matrix((np.ones(rows.height, dtype=np.uint32),
+                      (rows["node"].to_numpy(), column)), shape=(size, int(column.max()) + 1))
+    reverse = use.T.tocsr()
+    degrees = np.diff(reverse.indptr).astype(np.int64)
+    # Bound temporary products by the number of pair contributions, including
+    # the many one-use edges discarded before they enter the graph.
+    work = np.r_[0, np.cumsum(use @ degrees)]
+    keys, counts = [], []
+    start = 0
+    while start < size:
+        stop = max(start + 1, np.searchsorted(work, work[start] + 6_000_000, side="right") - 1)
+        related = (use[start:stop] @ reverse).tocoo(copy=False)
+        left = related.row + start
+        keep = (related.col > left) & (related.data > 1)
+        packed = edge_keys(left[keep], related.col[keep])
+        order = packed.argsort()
+        keys.append(packed[order])
+        counts.append(related.data[keep][order])
+        start = stop
+    return np.concatenate(keys), np.concatenate(counts)
+
+
+def propose_edges(nodes, examples):
     term_nodes = defaultdict(list)
-    blocks = defaultdict(list)
-    for node, (term, phone, year) in enumerate(zip(terms, phones, years)):
-        term_nodes[term].append(node)
-        if len(phone) >= 3:
-            blocks[(int(year), phone)].append(node)
-            if len(phone) >= 4:
-                blocks[(int(year), phone[:-1])].append(node)
-                blocks[(int(year), phone[1:])].append(node)
-    edges.update(pair for group in term_nodes.values() for pair in combinations(group, 2))
-    for group in blocks.values():
-        if 1 < len(group) < 25:
-            edges.update(ordered_pair(a, b) for a, b in combinations(sorted(set(group)), 2))
-    literal_phrases = [term for term in term_nodes if len(term) >= 3]
-    contains = (pl.DataFrame({"term": terms}).select(
-        pl.col("term").str.extract_many(literal_phrases, overlapping=True).list.unique()).to_series())
-    for node, parts in enumerate(contains):
-        for fragment in parts:
-            if len(fragment) >= max(3, len(terms[node]) * 0.55):
-                edges.update(ordered_pair(node, child) for child in term_nodes[fragment]
-                             if node != child and abs(years[node] - years[child]) <= 1)
-    peaks = np.argmax(periods, axis=1)
-    compact_vectors = PCA(n_components=12, random_state=813).fit_transform(vectors)
-    for peak in np.unique(peaks):
-        current = np.where(peaks == peak)[0]
-        local = np.where(np.abs(peaks - peak) <= 1)[0]
-        if len(local) < 2:
-            continue
-        tree = cKDTree(compact_vectors[local])
-        distances, nearest = tree.query(compact_vectors[current], k=min(7, len(local)), workers=5)
-        for i, row in enumerate(nearest):
-            edges.update(ordered_pair(int(current[i]), int(local[j])) for d, j in zip(distances[i], row)
-                         if current[i] != local[j] and d < 0.82 and d > 0)
-    return edges, co_use
+    sounds = defaultdict(list)
+    labels = nodes["term"].to_list()
+    phonetic = []
+    for i, term in enumerate(labels):
+        term_nodes[term].append(i)
+        pron = pronunciation(term)
+        phonetic.append(pron)
+        if len(term) >= 3:
+            sounds[pron].append(i)
+    proposals = []
+    for collection in (term_nodes, sounds):
+        proposals.append(np.fromiter(((a << 32) | b for values in collection.values()
+                                     for a, b in combinations(values, 2)), dtype=np.uint64))
+    origin = nodes.select("node", pl.col("sources").alias("use")).explode("use").drop_nulls()
+    shared = common_uses(origin, nodes.height)
+    print(f"{len(shared[0]):,} repeated origins", flush=True)
+    quoted = examples.filter("literal").select("node", pl.col("order").alias("use")).unique()
+    quote_support = np.bincount(quoted["node"].to_numpy(), minlength=nodes.height)
+    # A literal co-use in the same utterance is more specific than a shared video.
+    repeated = quoted.filter(pl.len().over("use") > 1)
+    same_utterance = common_uses(repeated, nodes.height)
+    print(f"{len(same_utterance[0]):,} repeated literal co-uses", flush=True)
+    proposals.extend([shared[0], same_utterance[0]])
+    lexicon = [t for t in term_nodes if len(t) >= 3]
+    contained = pl.DataFrame({"term": labels}).select(
+        pl.col("term").str.extract_many(lexicon, overlapping=True).list.unique())["term"]
+    proposals.append(np.fromiter(
+        ((min(a, b) << 32) | max(a, b) for a, contained_here in enumerate(contained.to_list())
+         for part in contained_here if 2 * len(part) >= len(labels[a]) and part != labels[a]
+         for b in term_nodes[part]), dtype=np.uint64))
+    return np.unique(np.concatenate(proposals)), shared, same_utterance, quote_support, phonetic
 
 
-def learn_pairs(nodes, lexical, train, proposed):
-    matches = defaultdict(list)
-    positive = set()
-    years = nodes["year"].to_numpy()
-    for row in train:
-        choices = sorted((n for n, strength in lexical[row["id"]].items() if strength >= 0.91),
-                         key=lambda n: (-lexical[row["id"]][n], n))[:12]
-        for node in choices:
-            matches[node].append(row["family"])
-        positive.update(ordered_pair(a, b) for a, b in combinations(choices, 2))
-    # Skip terms which align to more than one annotation family.
-    families = {node: next(iter(family)) for node, labels in matches.items()
-                if len(family := set(labels)) == 1}
-    positive = {pair for pair in positive if pair[0] in families and pair[1] in families}
-    negative = {pair for pair in proposed if pair[0] in families and pair[1] in families
-                and families[pair[0]] != families[pair[1]]}
-    others = [pair for pair in combinations(sorted(families), 2)
-              if years[pair[0]] == years[pair[1]] and families[pair[0]] != families[pair[1]] and pair not in negative]
-    rng = random.Random(991)
-    negative.update(rng.sample(others, min(len(others), max(60, 2 * len(positive) - len(negative)))))
-    return sorted(positive), sorted(negative)
-
-
-def pair_features(pairs, nodes, phones, text, vectors, rates, co_use, hosts):
+def relation_examples(training, lexical, examples, nodes, edges):
+    reference_hosts = defaultdict(set)
+    target = {bvid for example in training for bvid in example["bvids"]}
+    for node, bvid in (examples.filter(pl.col("bvid").is_in(sorted(target)))
+                       .select("node", "bvid").unique().iter_rows()):
+        reference_hosts[node].add(bvid)
+    assignment = defaultdict(set)
+    same = set()
     terms = nodes["term"].to_list()
-    pairs = np.asarray(pairs, dtype=np.int32).reshape(-1, 2)
-    settings = np.zeros((len(pairs), 9), dtype=np.float32)
-    for start in range(0, len(pairs), 8_192):
-        end = min(len(pairs), start + 8_192)
-        left, right = pairs[start:end].T
-        settings[start:end, 0] = np.asarray(text[left].multiply(text[right]).sum(axis=1)).ravel()
-        settings[start:end, 1] = np.einsum("ij,ij->i", vectors[left], vectors[right])
-        settings[start:end, 2] = np.einsum("ij,ij->i", rates[left], rates[right])
-        gap = np.abs(np.argmax(rates[left], axis=1) - np.argmax(rates[right], axis=1))
-        settings[start:end, 3] = np.log1p(gap)
-        for offset, (a, b) in enumerate(zip(left, right), start):
-            word, other = terms[a], terms[b]
-            settings[offset, 4] = SequenceMatcher(None, word, other, autojunk=False).ratio()
-            settings[offset, 5] = SequenceMatcher(None, phones[a], phones[b], autojunk=False).ratio()
-            settings[offset, 6] = float(word in other or other in word)
-            count = co_use[(a, b)]
-            settings[offset, 7] = np.log1p(count)
-            settings[offset, 8] = count / max(1.0, (hosts[a] * hosts[b]) ** 0.5)
-    return settings
+    usage = nodes["n"].to_numpy()
+    all_aliases = Counter(alias for row in training for alias in row["aliases"])
+    for record in training:
+        actual = set(record["bvids"])
+        matches = lexical[record["id"]]
+        witnessed = {i: {k for k, context in enumerate(record["witnesses"]) if terms[i] in context}
+                     for i, score in matches.items() if score >= 0.94}
+        grounded = [i for i, support in witnessed.items() if
+                    (reference_hosts[i] & actual or len(support) >= 2 or
+                     (support and terms[i] in record["aliases"] and all_aliases[terms[i]] == 1))]
+        for i in grounded:
+            assignment[i].add(record["family"])
+        aliases = set(record["aliases"])
+        for a, b in combinations(grounded, 2):
+            u, v = ordered_pair(a, b)
+            distinct_use = bool(witnessed[u] and witnessed[v]) and len(witnessed[u] | witnessed[v]) > 1
+            same_phrase = terms[u] in terms[v] or terms[v] in terms[u]
+            explicit = terms[u] in aliases and terms[v] in aliases
+            comparable = max(usage[u], usage[v]) < 30 * max(1, min(usage[u], usage[v]))
+            if (distinct_use and explicit and comparable) or (same_phrase and witnessed[u] & witnessed[v]):
+                same.add((u, v))
+    clean = {i: next(iter(families)) for i, families in assignment.items() if len(families) == 1}
+    same = sorted(edge for edge in same if all(i in clean for i in edge))
+    labels = np.full(nodes.height, -1, dtype=np.int32)
+    labels[list(clean)] = list(clean.values())
+    a, b = unpack_edges(edges)
+    disagree = (labels[a] >= 0) & (labels[b] >= 0) & (labels[a] != labels[b])
+    different = set(zip(a[disagree].tolist(), b[disagree].tolist()))
+    rng = random.Random(702)
+    letters = sorted(clean)
+    # Contrast distinct annotated families with weaker background examples
+    # from edges that attach much more common expressions to the same works.
+    size = int(np.ceil(np.sqrt(max(1, len(same)))))
+    adjacent = defaultdict(list)
+    nearby = (labels[a] >= 0) ^ (labels[b] >= 0)
+    for left, right in zip(a[nearby], b[nearby]):
+        one, two = (left, right) if labels[left] >= 0 else (right, left)
+        if usage[two] > 6 * usage[one] and terms[two] not in all_aliases:
+            adjacent[int(one)].append(int(two))
+    for index in letters:
+        other = adjacent[index]
+        if other:
+            different.update(ordered_pair(index, j) for j in rng.sample(other, min(size, len(other))))
+    if len(letters) > 1 and len(different) < 2 * len(same):
+        for i in letters:
+            different.update(ordered_pair(i, j) for j in rng.sample(letters, min(size, len(letters)))
+                             if clean[j] != clean[i])
+    return np.asarray(same, dtype=np.int32).reshape(-1, 2), np.asarray(sorted(different), dtype=np.int32).reshape(-1, 2)
 
 
-def cluster_nodes(nodes, examples, vocab_vectors, video_rate, interaction_rate, train, lexical, resolution):
-    matrix, dense = context_view(nodes, examples, vocab_vectors)
-    phones = [sound(term) for term in nodes["term"]]
-    signals = np.log1p(video_rate) + np.log1p(interaction_rate)
-    ranges = normalize(signals, norm="l2")
-    edges, co_use = propose_edges(nodes, examples, phones, dense, signals)
-    print(f"Graph: {nodes.height:,} nodes, {len(edges):,} proposed links", flush=True)
-    supports = np.bincount(examples["node"].to_numpy(), minlength=nodes.height)
-    positive, negative = learn_pairs(nodes, lexical, train, edges)
-    features = lambda pairs: pair_features(pairs, nodes, phones, matrix, dense, ranges, co_use, supports)
-    model = LogisticRegression(class_weight="balanced", C=1.2, max_iter=400, random_state=2026)
-    model.fit(features(positive + negative), [1] * len(positive) + [0] * len(negative))
-    edge_list = sorted(edges)
-    weights = model.predict_proba(features(edge_list))[:, 1]
-    degree = Counter()
-    retained = []
-    for k in np.argsort(-weights, kind="stable"):
-        a, b = edge_list[k]
-        prob = float(weights[k])
-        if prob < 0.60:
-            break
-        if degree[a] < 7 and degree[b] < 7:
-            retained.append(((a, b), prob))
-            degree[a] += 1
-            degree[b] += 1
-    graph = ig.Graph(n=nodes.height, edges=[pair for pair, _ in retained])
-    ig.set_random_number_generator(random.Random(1170))
-    communities = graph.community_leiden(objective_function="CPM", weights=[p for _, p in retained],
-                                         resolution=resolution, n_iterations=3)
-    membership = np.array(communities.membership, dtype=np.int32)
-    total = len(communities)
-    print(f"Leiden: {len(retained):,} links, {total:,} communities, {len(positive)} positive relation pairs", flush=True)
-    return membership, {
-        "nodes": nodes.height, "proposed_links": len(edges), "links": len(retained), "clusters": total,
-        "training_pairs_same": len(positive), "training_pairs_different": len(negative),
+def pair_support(keys, known):
+    pairs, counts = known
+    if not len(pairs):
+        return np.zeros(len(keys), dtype=np.float32)
+    slots = np.minimum(np.searchsorted(pairs, keys), len(pairs) - 1)
+    return np.where(pairs[slots] == keys, counts[slots], 0)
+
+
+def link_features(a, b, terms, sizes, sources, text, embeddings, profiles, shared, same_utterance,
+                  quote_support, phones, peaks):
+    ta, tb = [terms[i] for i in a], [terms[i] for i in b]
+    pa, pb = [phones[i] for i in a], [phones[i] for i in b]
+    same_shape = process.cpdist(ta, tb, scorer=Indel.normalized_similarity)
+    same_sound = process.cpdist(pa, pb, scorer=Indel.normalized_similarity)
+    contained = np.fromiter((min(len(x), len(y)) / max(len(x), len(y))
+                             if x in y or y in x else 0 for x, y in zip(ta, tb)), dtype=np.float32)
+    keys = edge_keys(a, b)
+    overlap = pair_support(keys, shared)
+    co_use = pair_support(keys, same_utterance)
+    low, high = np.minimum(sources[a], sources[b]), np.maximum(sources[a], sources[b])
+    return np.column_stack([
+        np.asarray(text[a].multiply(text[b]).sum(axis=1)).ravel(),
+        np.einsum("ij,ij->i", embeddings[a], embeddings[b]),
+        np.einsum("ij,ij->i", profiles[a], profiles[b]), np.log1p(np.abs(peaks[a] - peaks[b])),
+        same_shape, same_sound, contained, np.log1p(overlap),
+        np.log1p(np.maximum(sizes[a], sizes[b]) / np.maximum(1, np.minimum(sizes[a], sizes[b]))),
+        overlap / np.maximum(1, low), overlap / np.maximum(1, high),
+        np.log1p(co_use), co_use / np.maximum(1, np.minimum(quote_support[a], quote_support[b])),
+    ]).astype(np.float32)
+
+
+def degree_pressure(left, right, size):
+    degree = np.bincount(left, minlength=size) + np.bincount(right, minlength=size)
+    typical = max(1, np.log1p(np.median(degree)))
+    return np.maximum(1, np.sqrt(np.log1p(degree) / typical))
+
+
+def density_partition(size, left, right, weights, reference, pressure):
+    ig.set_random_number_generator(random.Random(555))
+    graph = ig.Graph(n=size, edges=np.column_stack([left, right]))
+    communities = graph.community_leiden(objective_function="CPM", weights=weights, node_weights=pressure,
+                                         resolution=reference, n_iterations=4)
+    return np.asarray(communities.membership, dtype=np.int32)
+
+
+def community_features(membership, left, right, weights, uses):
+    count = np.bincount(membership).astype(np.float64)
+    inside = membership[left] == membership[right]
+    community = membership[left[inside]]
+    edges = np.bincount(community, minlength=len(count))
+    relatedness = np.bincount(community, weights=weights[inside], minlength=len(count))
+    observed = pair_support(edge_keys(left[inside], right[inside]), uses)
+    utterances = np.bincount(community, weights=observed > 0, minlength=len(count))
+    return np.column_stack([
+        2 * edges / np.maximum(count * (count - 1), 1),
+        relatedness / np.maximum(edges, 1),
+        utterances / np.maximum(edges, 1),
+    ]).astype(np.float32)
+
+
+def cluster_uses(nodes, examples, rates, training, lexical, vectors_model, learned=None):
+    tfidf, vectors, boundaries = representations(nodes, examples, vectors_model)
+    print(f"{tfidf.nnz:,} sparse text features", flush=True)
+    profiles = normalize(np.log1p(rates).sum(axis=2))
+    possible, shared, same_utterance, quote_support, phones = propose_edges(nodes, examples)
+    print(f"{nodes.height:,} expression uses, {len(possible):,} candidate relationships", flush=True)
+    terms = nodes["term"].to_list()
+    sizes = nodes["n"].to_numpy()
+    sources = nodes["sources"].list.len().to_numpy()
+    peaks = np.argmax(profiles, axis=1)
+    def features(left, right):
+        return link_features(left, right, terms, sizes, sources, tfidf, vectors, profiles,
+                             shared, same_utterance, quote_support, phones, peaks)
+    left, right = unpack_edges(possible)
+    pressure = degree_pressure(left, right, nodes.height)
+    same, different = [], []
+    if learned is None:
+        same, different = relation_examples(training, lexical, examples, nodes, possible)
+        labelled = np.vstack([same, different])
+        predictor = LogisticRegression(C=0.8, max_iter=300, random_state=405)
+        trained = features(*labelled.T)
+        judgement = np.r_[np.ones(len(same), dtype=np.int8), np.zeros(len(different), dtype=np.int8)]
+        predictor.fit(trained, judgement)
+        probability = predictor.predict_proba(trained)[:, 1] / pressure[labelled].prod(axis=1)
+        precision, recall, thresholds = precision_recall_curve(judgement, probability)
+        value = 1.49 * precision[:-1] * recall[:-1] / np.maximum(1e-8, 0.49 * precision[:-1] + recall[:-1])
+        reference = float(thresholds[np.argmax(value)])
+        learned = predictor, reference
+    predictor, reference = learned
+    if not len(possible):
+        return (np.arange(nodes.height, dtype=np.int32), vectors, boundaries,
+                np.zeros((nodes.height, 3), dtype=np.float32), learned, {"links": 0})
+    weights = np.empty(len(possible), dtype=np.float32)
+    for base in range(0, len(possible), 48_000):
+        stop = min(len(possible), base + 48_000)
+        a, b = left[base:stop], right[base:stop]
+        weights[base:stop] = predictor.predict_proba(features(a, b))[:, 1]
+    # Penalize unsupported pairs inside a cluster. Modularity gave a high
+    # reward to sparse chains through frequent words even when their uses varied.
+    membership = density_partition(nodes.height, left, right, weights, reference, pressure)
+    cohesion = community_features(membership, left, right, weights, same_utterance)
+    print(f"{membership.max() + 1:,} communities, {len(same):,} grounded same-phenomenon pairs; density {reference:.4f}", flush=True)
+    return membership, vectors, boundaries, cohesion, learned, {
+        "links": len(possible), "same_pairs": len(same), "different_pairs": len(different), "density": reference,
     }
