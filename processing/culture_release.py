@@ -8,15 +8,14 @@ import unicodedata
 
 from ahocorasick_rs import BytesAhoCorasick, MatchKind
 from filelock import FileLock
+from gensim.models import KeyedVectors
 import numpy as np
 import polars as pl
 from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
-from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.preprocessing import normalize
 
-from processing.culture_corpus import compact
+from processing.culture_corpus import compact, words
 from processing.culture_observations import (
     USE_CUES, example_group, match_documents, prepare_documents, raw_blocks, scan_cluster_examples,
 )
@@ -69,37 +68,69 @@ def choose_names(selected, representative):
     return names
 
 
-class UsageAttribution:
-    """Assign a mention to its learned use of an expression."""
+def closest_context(char, semantic, reference_char, reference_semantic, *, calibrating=False):
+    scores = np.empty(char.shape[0], dtype=np.float32)
+    reference_size = reference_char.shape[0]
+    step = max(1, 1_000_000 // reference_size)
+    reference_lexical = reference_char.T
+    reference_meaning = reference_semantic.T
+    for start in range(0, char.shape[0], step):
+        stop = min(start + step, char.shape[0])
+        sim = (char[start:stop] @ reference_lexical).toarray()
+        np.maximum(sim, semantic[start:stop] @ reference_meaning, out=sim)
+        if calibrating:
+            sim[np.arange(stop - start), np.arange(start, stop)] = -1
+        scores[start:stop] = sim.max(axis=1)
+    return scores
 
-    def __init__(self, selected, membership, examples):
+
+class UsageAttribution:
+    """Assign observed mentions using lexical and learned context examples."""
+
+    def __init__(self, selected, membership, examples, embeddings):
         self.links = (selected.group_by("term", "cluster").agg(pl.col("n").sum(), pl.col("start").min(),
                                                               pl.col("end").max())
                       .join(membership.group_by("term").agg(pl.col("n").sum().alias("all_uses")), on="term")
                       .with_columns((pl.col("n") / pl.col("all_uses")).alias("purity")))
         self.terms = self.links["term"].unique().sort()
         self.matcher = BytesAhoCorasick([t.encode("utf-8") for t in self.terms], matchkind=MatchKind.LeftmostLongest)
-        self.keys = sorted(set(selected["cluster"]))
-        self.slot = {c: i for i, c in enumerate(self.keys)}
+        self.embeddings = embeddings
+        self.mean_embedding = embeddings.vectors.mean(axis=0)
         grouped = selected.group_by("cluster").agg("term")
         aliases = {c: sorted(set(t), key=len, reverse=True) for c, t in grouped.iter_rows()}
-        clean = examples.select("cluster", "text").unique()
+        clean = examples.select("cluster", "term", "text").unique().sort("cluster", "text", "term")
         contexts = []
-        for cluster, title in clean.iter_rows():
+        for cluster, term, title in clean.iter_rows():
             actual = compact(title)
-            for term in aliases[cluster]:
-                if term in actual:
-                    actual = actual.replace(term, " ", 1)
-                    break
-            contexts.append(actual)
+            if term not in actual:
+                term = next((word for word in aliases[cluster] if word in actual), term)
+            contexts.append(actual.replace(term, " ", 1))
         self.vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), min_df=2, dtype=np.float32)
-        matrix = self.vectorizer.fit_transform(contexts)
-        slots = np.array([self.slot[c] for c in clean["cluster"]])
-        ones = csr_matrix((np.ones(len(slots), dtype=np.float32), (slots, np.arange(len(slots)))),
-                          shape=(len(self.keys), len(slots)))
-        self.centres = normalize(ones @ matrix)
-        within = np.asarray(matrix.multiply(self.centres[slots]).sum(axis=1)).ravel()
-        self.background = np.asarray([np.quantile(within[slots == i], 0.25) for i in range(len(self.keys))])
+        lexical = self.vectorizer.fit_transform(contexts)
+        semantic = self.semantic_contexts(contexts)
+        self.profiles = {}
+        clusters, counts = np.unique(clean["cluster"].to_numpy(), return_counts=True)
+        offset = 0
+        for cluster, count in zip(clusters, counts):
+            span = slice(offset, offset + count)
+            char, meaning = lexical[span], semantic[span]
+            reference = (float(np.quantile(closest_context(char, meaning, char, meaning, calibrating=True), 0.25))
+                         if count > 1 else 0.0)
+            self.profiles[cluster] = char, meaning, reference
+            offset += count
+
+    def semantic_contexts(self, texts):
+        model = self.embeddings
+        lookup = model.key_to_index
+        projections = np.zeros((len(texts), model.vector_size), dtype=np.float32)
+        for index, text in enumerate(texts):
+            used = {lookup[token] for token in words(text) if token in lookup}
+            if used:
+                context = model.vectors[list(used)].mean(axis=0) - self.mean_embedding
+                length = np.linalg.norm(context)
+                if length:
+                    projections[index] = context / length
+        return projections
 
     def attribute(self, docs, month):
         hits = match_documents(docs, self.terms, self.matcher).join(self.links, on="term")
@@ -107,14 +138,18 @@ class UsageAttribution:
             return hits.select("cluster", pl.lit([], dtype=pl.List(pl.String)).alias("variants"),
                                "bvid", "date", "channel", "category", "source_bvid", "origin")
         context = [caption.replace(term, " ", 1) for caption, term in hits.select("caption", "term").iter_rows()]
-        slots = np.array([self.slot[c] for c in hits["cluster"]])
-        vectors = self.vectorizer.transform(context)
-        similarity = np.asarray(vectors.multiply(self.centres[slots]).sum(axis=1)).ravel()
+        char = self.vectorizer.transform(context)
+        meaning = self.semantic_contexts(context)
+        clusters = hits["cluster"].to_numpy()
+        ordered = np.argsort(clusters, kind="stable")
+        boundaries = np.flatnonzero(np.diff(clusters[ordered])) + 1
+        relative = np.zeros(len(context), dtype=np.float32)
+        for order in np.split(ordered, boundaries):
+            ref_char, ref_meaning, reference = self.profiles[clusters[order[0]]]
+            relative[order] = closest_context(char[order], meaning[order], ref_char, ref_meaning) - reference
         in_period = hits.select((pl.col("start") <= month) & (pl.col("end") >= month)).to_series().to_numpy()
         lexical = hits["purity"].to_numpy()
-        # Standalone, distinctive uses carry their own context. Shared words
-        # get most of their attribution from the corpus context prototypes.
-        affinity = similarity - self.background[slots] + (lexical - 0.5) * np.where(in_period, 0.18, 0.06)
+        affinity = relative + (lexical - 0.5) * np.where(in_period, 0.18, 0.06)
         standalone = hits.select((pl.col("caption") == pl.col("term")).alias("standalone")).to_series().to_numpy()
         admissible = (affinity >= 0) | (standalone & (lexical > 0.5))
         return (hits.with_columns(pl.Series("observed", admissible), pl.Series("affinity", affinity)).filter("observed")
@@ -211,7 +246,7 @@ def replay_partitions(store, months, work, selected, samples):
     replay = work / "replay"
     replay.mkdir(exist_ok=True)
     selection = (work / "selected.parquet").stat()
-    version = f"{selection.st_mtime_ns}:{selection.st_size}"
+    version = f"context-examples:{selection.st_mtime_ns}:{selection.st_size}"
     epoch = replay / "selection.txt"
     if not epoch.is_file() or epoch.read_text(encoding="utf-8") != version:
         for previous in replay.glob("????-??.parquet"):
@@ -219,7 +254,8 @@ def replay_partitions(store, months, work, selected, samples):
         epoch.write_text(version, encoding="utf-8")
     uses = (pl.scan_parquet(work / "membership.parquet").filter(pl.col("term").is_in(
         selected["term"].unique().implode())).collect(engine="streaming"))
-    attribution = UsageAttribution(selected, uses, samples)
+    embeddings = KeyedVectors.load(str(work / "word2vec.kv"), mmap="r")
+    attribution = UsageAttribution(selected, uses, samples, embeddings)
     for month in months:
         path = replay / f"{month}.parquet"
         if path.is_file():
