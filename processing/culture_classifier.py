@@ -149,15 +149,31 @@ def usage_context_features(training, examples, size):
     idf = tfidf.idf_
     family_ids = reference["family"].to_numpy()
     labels = reference["label"].to_numpy()
-    signatures, categories = [], []
-    excluded = defaultdict(list)
+    by_family = defaultdict(list)
+    class_counts = np.zeros((len(LABELS), recorded.shape[1]), dtype=np.float32)
+    masses = []
     for family, label in reference.select("family", "label").unique().sort("family", "label").iter_rows():
-        excluded[family].append(len(signatures))
-        signatures.append(np.asarray(recorded[(family_ids == family) & (labels == label)].mean(axis=0)).ravel())
-        categories.append(label)
-    exemplars = normalize(np.asarray(signatures, dtype=np.float32))
-    categories = np.asarray(categories)
-    by_category = [np.flatnonzero(categories == label) for label in LABELS]
+        observed = (family_ids == family) & (labels == label)
+        profile = np.asarray(recorded[observed].mean(axis=0)).ravel()
+        label_index = LABELS.index(label)
+        by_family[family].append((label_index, profile))
+        class_counts[label_index] += profile
+        masses.append(profile.sum())
+    prior = max(np.finfo(np.float32).eps, np.median(masses))
+
+    def context_weights(leave_out=None):
+        counts = class_counts
+        if leave_out is not None:
+            counts = class_counts.copy()
+            for label_index, profile in by_family[leave_out]:
+                counts[label_index] -= profile
+            np.maximum(counts, 0, out=counts)
+        background = counts.sum(axis=0) + prior / counts.shape[1]
+        background /= background.sum()
+        conditional = (counts + prior * background) / (counts.sum(axis=1, keepdims=True) + prior)
+        return np.log(conditional / background).astype(np.float32)
+
+    weights = context_weights()
     families = {r["cluster"]: r["family"] for r in cases}
     training_clusters = np.fromiter(families, dtype=np.int32)
     total = np.zeros((size, len(LABELS)), dtype=np.float32)
@@ -170,13 +186,11 @@ def usage_context_features(training, examples, size):
     processed = 0
     for part in rows.collect_batches(chunk_size=32_000, engine="streaming"):
         projection = project_contexts(masked_text(part), matcher, idf)
-        affinity = projection @ exemplars.T
+        similarity = projection @ weights.T
         ids = part["cluster"].to_numpy()
         for cluster in np.unique(ids[np.isin(ids, training_clusters)]):
             held_out = ids == cluster
-            affinity[np.ix_(held_out, excluded[families[cluster]])] = 0
-        similarity = np.column_stack([affinity[:, indices].max(axis=1) if len(indices)
-                                      else np.zeros(len(ids), dtype=np.float32) for indices in by_category])
+            similarity[held_out] = projection[held_out] @ context_weights(families[cluster]).T
         compare = similarity[:, -2:].max(axis=1) - similarity[:, :-2].max(axis=1)
         is_title = (part["channel"] == "video").to_numpy()
         np.add.at(count, ids, 1)
