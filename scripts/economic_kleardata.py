@@ -19,6 +19,7 @@ API_ORIGIN = "https://api.kleardata.ai"
 LEVELS = ("category_l1", "category_l2", "category_l3")
 PLATFORM_LABELS = {"jd": "京东", "tmall": "天猫", "douyin": "抖音", "pdd": "拼多多"}
 PLATFORMS = tuple(PLATFORM_LABELS)
+TASK_QUERY = "BiliEcoML 网络文化潮流与电商需求研究的历史商品定向补采"
 DETAILS = {
     "jd": {
         "metrics": ("units", "gmv"),
@@ -165,11 +166,12 @@ def rows_for_store(record, contract, start, end):
         if volume is None and amount is None:
             issues["missing_demand"] += 1
             continue
-        if selection.get("stage") == "facts_bulk":
+        if selection.get("stage") in {"facts_bulk", "target_facts"}:
             if not name or volume is None or amount is None:
                 issues["incomplete_product_month"] += 1
                 continue
-            raw = {**raw, "gmv_recovery": "direct"}
+            if selection["stage"] == "facts_bulk":
+                raw = {**raw, "gmv_recovery": "direct"}
         reported_price = measure(raw.get("asp"), issues)
         computed_price = amount / volume if amount is not None and volume else None
         if reported_price is not None and computed_price is not None and not math.isclose(
@@ -268,13 +270,13 @@ class KlearCollector:
         self.pending = store.state_dir / "kleardata_pending"
         self.last_request = 0.0
         self.contracts = {}
-        self.months = {}
         self.balance = None
         self.requests_left = None
-        self.reserve_requests = 0
+        self.reset_at = None
+        self.approval_threshold = 300
 
     def get_balance(self):
-        reply = self.request("GET", "/v1/usage")
+        reply = self.request("GET", "/v1/usage", business=False)
         reply.raise_for_status()
         result = reply.json()
         document = result.get("data", result)
@@ -282,24 +284,34 @@ class KlearCollector:
             self.balance = document["balance"]
         credits = document.get("credits") or {}
         usage = document.get("usage") or {}
-        self.requests_left = (usage.get("daily") or {}).get("remaining")
+        daily = usage.get("daily") or {}
+        self.requests_left = daily.get("remaining")
+        self.reset_at = daily.get("reset_at")
+        self.approval_threshold = credits.get("approval_threshold_credits") or self.approval_threshold
         print(encode({"stage": "usage", "balance": self.balance, "reserved": credits.get("daily_reserved_credits"),
                       "daily_charged_credits": credits.get("daily_charged_credits"),
                       "daily_requests": usage.get("daily")}), flush=True)
         return self.balance
 
-    def request(self, method, path, **kwargs):
+    def request(self, method, path, *, business=True, **kwargs):
+        if business and self.requests_left == 0:
+            raise RequestsReserved(f"KlearData 日请求已用完，重置时间 {self.reset_at}")
         wait = 6.2 - (time.monotonic() - self.last_request)
         if wait > 0:
             time.sleep(wait)
         self.last_request = time.monotonic()
         reply = self.client.request(method, path, **kwargs)
         retry_after = reply.headers.get("retry-after", "")
-        if reply.status_code == 429 and retry_after.isdigit() and int(retry_after) <= 60:
-            time.sleep(max(6.2, int(retry_after)))
-            self.last_request = time.monotonic()
-            reply = self.client.request(method, path, **kwargs)
-        if self.requests_left is not None and reply.status_code != 429:
+        if reply.status_code == 429:
+            error = (reply.json().get("error") or {})
+            if error.get("metric") in {"daily_quota", "monthly_quota"}:
+                self.requests_left = 0
+                self.reset_at = error.get("reset_at") or self.reset_at
+            elif retry_after.isdigit() and int(retry_after) <= 60:
+                time.sleep(max(6.2, int(retry_after)))
+                self.last_request = time.monotonic()
+                reply = self.client.request(method, path, **kwargs)
+        if business and self.requests_left is not None and reply.status_code != 429:
             self.requests_left = max(0, self.requests_left - 1)
         return reply
 
@@ -335,7 +347,7 @@ class KlearCollector:
         item = body["idempotency_key"]
         result = record["response"]
         meta = result.get("meta", {})
-        billing = meta.get("billing", {})
+        billing = meta.get("billing") or result.get("billing") or {}
         error = result.get("error")
         rows = result.get("data")
         status = record["http"]
@@ -425,44 +437,24 @@ class KlearCollector:
         record.update(http=200, response=saved)
         return True
 
-    def import_pending(self):
+    def import_pending(self, *, remote=False, run=None):
         self.contracts.update(
             (dataset, json.loads(document))
             for dataset, document in self.state.execute("SELECT dataset, contract FROM kleardata_contracts WHERE http=200")
         )
         paths = sorted(self.pending.glob("*.json"))
-        first = self.store.state_dir / "kleardata_first_request.json"
-        if first.is_file():
-            paths.insert(0, first)
         for path in paths:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if record["http"] == 0 and record.get("selection", {}).get("run") and "max_credits" in record["payload"]:
+            selected = record.get("selection", {}).get("run") == run
+            if record["http"] == 0 and remote and selected and self.requests_left:
                 self.execute(record)
-                if record["http"] == 0:
-                    continue
-            if record["http"] in {202, 409}:
+            if record["http"] in {202, 409} and remote and selected and self.requests_left:
                 self.recover_result(record)
+            if not 200 <= record["http"] < 300 or record["http"] == 202:
+                continue
             evidence = self.ingest(record)
-            if record["http"] not in {202, 409} and (not evidence["task_ref"] or evidence.get("settled")):
+            if not evidence["task_ref"] or evidence.get("settled"):
                 path.unlink()
-        for item, operation, args, selection, request_id, details in self.state.execute("""
-            SELECT item, operation, inputs, selection, request_id, evidence FROM kleardata_receipts
-            WHERE http = 409 AND json_extract(selection, '$.run') IS NOT NULL
-            AND json_extract(evidence, '$.error.code') = 'idempotency_in_progress'
-        """).fetchall():
-            if not (self.pending / f"{item}.json").exists():
-                record = {"payload": {"operation": operation, "input": json.loads(args), "idempotency_key": item},
-                          "selection": json.loads(selection), "http": 409,
-                          "request_id": request_id, "response": {"error": json.loads(details)["error"]}}
-                if self.recover_result(record):
-                    self.ingest(record)
-
-    def cached(self, operation, inputs):
-        row = self.state.execute(
-            "SELECT evidence FROM kleardata_receipts WHERE item=? AND http=200",
-            (request_key(operation, inputs),),
-        ).fetchone()
-        return json.loads(row[0]) if row else None
 
     def fetch(self, operation, inputs, selection, cap, preview=False):
         item = request_key(operation, inputs)
@@ -470,62 +462,47 @@ class KlearCollector:
         if prior and prior[0] not in {0, 402, 429, 502, 503, 504}:
             status, stored = prior
             return json.loads(stored)
-        if self.reserve_requests and self.requests_left is not None and self.requests_left <= self.reserve_requests:
-            raise RequestsReserved
+        if self.requests_left == 0:
+            raise RequestsReserved(f"KlearData 日请求已用完，重置时间 {self.reset_at}")
         if self.balance is not None:
             if self.balance <= 0:
                 raise CreditsRequired("账户可用 Credits 已用完")
             cap = min(cap, self.balance)
-        digest = None
+        cap = min(cap, self.approval_threshold)
         if preview:
-            quote_ceiling = cap if selection["stage"] == "facts_bulk" else 1
-            quoted_input = {**inputs, "dry_run": True, "max_credits": quote_ceiling}
+            quoted_input = {**inputs, "dry_run": True}
             quote = self.request("POST", "/v1/agent/run", json={
                 "operation": operation, "input": quoted_input,
                 "idempotency_key": request_key(operation, quoted_input),
-                "wait_seconds": 0, "max_credits": quote_ceiling,
+                "wait_seconds": 0, "max_credits": cap, "task_query": TASK_QUERY,
             })
             if quote.status_code == 429:
-                quote.raise_for_status()
+                raise RequestsReserved(f"KlearData 暂停请求，重置时间 {self.reset_at}")
             report = quote.json()
             quote_error = report.get("error") or {}
             if not quote.is_success and quote_error.get("code") != "cap_exceeded":
                 print(encode({"quote_http": quote.status_code, "dataset": inputs["dataset"],
                               "stage": selection["stage"], "error": quote_error}), flush=True)
-                return {}
+                return {"error": quote_error}
             meta = report.get("meta") or {}
             estimate = report.get("estimate") or meta.get("estimate") or {}
             plan = report.get("plan") or meta.get("plan") or {}
-            price = next((value for value in (estimate.get("credits"), quote_error.get("upper_bound_credits"), estimate.get("upper_bound_credits"),
-                         plan.get("estimated_credits"), plan.get("upper_bound_credits"))
+            price = next((value for value in (quote_error.get("upper_bound_credits"), estimate.get("upper_bound_credits"),
+                         plan.get("upper_bound_credits"), estimate.get("credits"), plan.get("estimated_credits"))
                          if isinstance(value, (int, float))), None)
             if price is None or price > cap:
                 print(encode({"dataset": inputs["dataset"], "stage": selection["stage"],
                               "quote_credits": price, "batch_ceiling": cap,
                               "quote_keys": sorted(report)}), flush=True)
-                return {}
-            control = report.get("control") or {}
-            digest = report.get("plan_digest") or meta.get("plan_digest") or plan.get("plan_digest") or control.get("plan_digest")
-            if selection["stage"] == "facts_bulk" and price >= 300 and not digest:
-                print(encode({"stage": "facts_bulk", "quote_credits": price, "status": "缺少官方计划摘要"}), flush=True)
-                return {}
-            cap = price
-        status, evidence = self.submit(operation, inputs, selection, cap=cap, plan_digest=digest)
+                return {"error": {"code": "quote_above_cap", "upper_bound_credits": price}}
+            cap = min(cap, max(1, math.ceil(price)))
+        # The dry-run plan describes a different payload. Send the exact live query under the cap.
+        status, evidence = self.submit(operation, inputs, selection, cap=cap)
         if status == 429:
-            raise RuntimeError(f"KlearData API 额度暂时用完，已保留断点 {evidence.get('error')}")
+            raise RequestsReserved(f"KlearData 暂停请求，重置时间 {self.reset_at}")
         return evidence
 
-    def fetch_bundle(self, jobs):
-        inputs, _, _ = jobs[0]
-        bundle = {**inputs, "main_query_name": "q0", "additional_queries": [
-            {"name": f"q{index}", **{k: v for k, v in query.items() if k != "dataset"}}
-            for index, (query, _, _) in enumerate(jobs[1:], 1)
-        ]}
-        selection = {"run": jobs[0][1]["run"], "stage": "facts_bundle", "defer": True,
-                     "children": [choice for _, choice, _ in jobs]}
-        return self.fetch("query_metrics", bundle, selection, sum(cap for _, _, cap in jobs))
-
-    def submit(self, operation, inputs, selection=None, *, cap=None, plan_digest=None):
+    def submit(self, operation, inputs, selection=None, *, cap=None):
         item = request_key(operation, inputs)
         previous = self.state.execute(
             "SELECT http, evidence FROM kleardata_receipts WHERE item=?", (item,),
@@ -533,11 +510,10 @@ class KlearCollector:
         if previous and previous[0] not in ({0, 402, 429, 502, 503, 504} if cap is not None else {402, 429}):
             return previous[0], json.loads(previous[1])
 
-        body = {"operation": operation, "input": inputs, "idempotency_key": item, "wait_seconds": 25}
+        body = {"operation": operation, "input": inputs, "idempotency_key": item, "wait_seconds": 25,
+                "task_query": TASK_QUERY}
         if cap is not None:
             body["max_credits"] = cap
-        if plan_digest:
-            body["approved_plan_digest"] = plan_digest
         receipt = {
             "payload": body, "selection": selection or {}, "http": 0,
             "response": {"error": {"code": "outcome_unknown", "message": "No settled response was captured"}},
@@ -551,9 +527,12 @@ class KlearCollector:
         scratch.write_text(encode(receipt), encoding="utf-8")
         scratch.replace(path)
         evidence = self.ingest(receipt)
-        if receipt["http"] not in {0, 202, 409} and (not evidence["task_ref"] or evidence.get("settled")):
-            path.unlink()
         error = evidence["error"] or {}
+        if (
+            receipt["http"] not in {0, 202, 409} and (not evidence["task_ref"] or evidence.get("settled"))
+            or error.get("code") == "approval_stale"
+        ):
+            path.unlink()
         if error.get("code") in {"insufficient_credits", "daily_credit_limit_exceeded"}:
             raise CreditsRequired(encode({"dataset": inputs["dataset"], "input": inputs, "error": error,
                                           "request_id": receipt.get("request_id")}))
@@ -607,13 +586,24 @@ def metadata_rows(store, dataset, *, where="TRUE", parameters=(), columns="*"):
 def collect(store, sources):
     store.state_dir.mkdir(parents=True, exist_ok=True)
     datasets = [dataset for dataset in PLATFORMS if f"kleardata_{dataset}" in sources]
+    from scripts.economic_kleardata_panel import RUN, run_market_panel
+
+    if store.kleardata_plan:
+        with FileLock(store.state_dir / "kleardata.lock", timeout=0):
+            collector = KlearCollector(store)
+            collector.import_pending()
+            run_market_panel(collector, datasets)
+        return
     with FileLock(store.state_dir / "kleardata.lock", timeout=0), httpx.Client(
-        base_url=API_ORIGIN, headers={"Authorization": "Bearer " + token()}, timeout=60,
+        base_url=API_ORIGIN, headers={"Authorization": "Bearer " + token(), "Accept-Language": "zh-CN"},
+        timeout=60,
     ) as client:
         collector = KlearCollector(store, client)
+        collector.get_balance()
+        collector.import_pending(remote=True, run=RUN)
         for dataset in datasets:
-            collector.describe(dataset)
-        collector.import_pending()
+            if dataset not in collector.contracts and collector.requests_left != 0:
+                collector.describe(dataset)
         active = tuple(dataset for dataset in datasets if dataset in collector.contracts
                        and not collector.contracts[dataset].get("catalog_only"))
         deferred = []
@@ -649,7 +639,6 @@ def collect(store, sources):
                             "metrics": ["gmv", "units"], "limit": len(part) * len(block),
                         }))
         else:
-            from scripts.economic_kleardata_panel import run_market_panel
             try:
                 run_market_panel(collector, tuple(dataset for dataset in active if dataset != "pdd"))
             except CreditsRequired as exc:

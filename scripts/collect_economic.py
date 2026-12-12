@@ -29,7 +29,8 @@ OUTSIDE_REGION_CODE = re.compile(r"-(?:71|81|82)[0-9]{4}(?:-|$)")
 
 
 class EconomicStore:
-    def __init__(self, root: Path = ROOT, years=None, objects=None, *, kleardata_final_day=False):
+    def __init__(self, root: Path = ROOT, years=None, objects=None, *, kleardata_plan=False,
+                 kleardata_budget=26946, kleardata_rebuild_candidates=False):
         root = Path(root)
         research = yaml.safe_load((root / "configs/research.yaml").read_text(encoding="utf-8"))
         economic = research["economic_data"]
@@ -43,7 +44,9 @@ class EconomicStore:
         self.start, self.end = self.study_start, self.study_end
         self.years = set(years or ())
         self.objects = set(objects or ())
-        self.kleardata_final_day = kleardata_final_day
+        self.kleardata_plan = kleardata_plan
+        self.kleardata_budget = kleardata_budget
+        self.kleardata_rebuild_candidates = kleardata_rebuild_candidates
         if self.years:
             self.start = max(self.start, date(min(self.years), 1, 1))
             self.end = min(self.end, date(max(self.years), 12, 31))
@@ -263,14 +266,27 @@ def main() -> None:
         collect.add_argument("--year", action="append", type=int)
         collect.add_argument("--object", action="append", help="正式 entity_id，可重复指定")
         if category == "products":
-            collect.add_argument("--kleardata-final-day", action="store_true", help="保留少量日配额用于重点历史缺口的较大批次")
+            collect.add_argument("--kleardata-plan", action="store_true", help="仅用本地数据库和已付回执构建事件面板")
+            collect.add_argument("--kleardata-budget", type=int, default=26946, help="本轮累计 Credits 上限")
+            collect.add_argument("--kleardata-rebuild-candidates", action="store_true", help="更新 B 站原文与采购候选")
     commands.add_parser("audit")
     commands.add_parser("audit-kleardata")
     commands.add_parser("clean-regions")
     commands.add_parser("query").add_argument("sql")
     args = parser.parse_args()
+    budget = getattr(args, "kleardata_budget", 26946)
+    if budget <= 0:
+        parser.error("KlearData 采购额度须为正数")
+    plan = getattr(args, "kleardata_plan", False)
+    if plan and args.object:
+        parser.error("定向面板计划按 B 站事件生成")
+    if plan and not args.source:
+        args.source = ["kleardata_jd", "kleardata_tmall", "kleardata_douyin"]
+    if plan and any(not source.startswith("kleardata_") for source in args.source):
+        parser.error("离线事件面板只读取 KlearData 商品来源")
     store = EconomicStore(years=getattr(args, "year", None), objects=getattr(args, "object", None),
-                          kleardata_final_day=getattr(args, "kleardata_final_day", False))
+                          kleardata_plan=plan, kleardata_budget=budget,
+                          kleardata_rebuild_candidates=getattr(args, "kleardata_rebuild_candidates", False))
     if any(year < store.study_start.year or year > store.study_end.year for year in store.years):
         parser.error("年份须在研究期内")
     if store.objects and any(not entity_id.startswith(f"{args.command}:") for entity_id in store.objects):

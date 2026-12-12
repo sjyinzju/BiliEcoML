@@ -1,63 +1,32 @@
-"""Cost-capped sampling of historical KlearData product panels."""
+"""Resume and collect historical product panels around documented Bilibili events."""
 
-import math
 import json
-import random
+import math
 from collections import Counter, defaultdict
 from itertools import islice
 
+import polars as pl
+
+from analysis.economic_culture import ProductSimilarity, event_candidates, title_matches
+from processing.culture_corpus import compact
 from scripts.economic_kleardata import (
-    CATEGORY, FREQUENCY, LEVELS, CreditsRequired, RequestsReserved, encode, eq_filter, metadata_rows,
-    month_span, rows_for_store, windows, write_metadata,
+    CATEGORY, DETAILS, FREQUENCY, LEVELS, CreditsRequired, RequestsReserved,
+    encode, eq_filter, month_span, part_key, rows_for_store, windows, write_metadata,
 )
 
-RUN = "2026-12-08-panel"
-FLAGS = ("is_live", "has_bybt", "bc_type")
+RUN = "culture-targeted"
 BASE_DIMS = ["month", "product_id", "product_url", "shop_id"]
-THEMES = (
-    ("动漫游戏及IP周边", "动漫|卡通|游戏|徽章|立牌|卡牌|二次元|手办|谷子"),
-    ("潮玩文创", "玩具|潮玩|模玩|积木|毛绒|公仔|文创|民俗|工艺|模型"),
-    ("食品饮料", "食品|零食|饮料|水饮|咖啡|茶饮|粮油|方便速食"),
-    ("服装鞋包", "服饰|服装|女装|男装|箱包|鞋|内衣"),
-    ("数码电子", "数码|键盘|耳机|电脑|办公耗材|手机|平板"),
-    ("图书文娱", "书籍|图书|漫画|文娱|音乐|文具|文教|文化用品|乐器"),
-    ("美妆个护", "美妆|个护|护肤|香水|护理|彩妆"),
-    ("珠宝饰品", "珠宝|时尚饰品|黄金|饰品"),
-    ("体育户外", "运动|体育|户外"),
-    ("家居日用", "家居|居家|生活日用|厨房|餐饮厨具|杯具"),
-    ("宠物用品", "宠物"),
-    ("其他对照品类", "清洁|收纳|纸品|家庭|家用耗材"),
-)
-ANCHORS = {
-    "jd": (("电脑、办公", "办公耗材", "硒鼓"), ("玩具乐器", "潮玩/动漫/IP周边", "手办/人偶"),
-           ("玩具乐器", "潮玩/动漫/IP周边", "卡通/动漫周边"), ("食品饮料", "休闲食品", "熟食腊味")),
-    "tmall": (("书籍/杂志/报纸", "考试/教材/教辅/论文", "小学教辅"),
-              ("书籍/杂志/报纸", "儿童读物/童书", "儿童文学"),
-              ("潮玩模玩/动漫娱乐周边/三坑娃圈", "卡通/动漫周边", "动漫徽章/立牌")),
-    "douyin": (("休闲食品", "糕点/点心", "其他糕点/点心"), ("休闲食品", "其他零食", "其他零食"),
-               ("休闲食品", "坚果炒货", "即食板栗")),
-}
-
-
-def domain(path):
-    if path and "宠物" in path[0]:
-        return "宠物用品"
-    for value in reversed(path):
-        for name, words in THEMES:
-            if any(word in value for word in words.split("|")):
-                return name
-    return "其他对照品类"
-
-
-def chunks(items, size):
-    it = iter(items)
-    while part := list(islice(it, size)):
-        yield part
+FLAGS = ("is_live", "has_bybt", "bc_type")
+ATTRS = ("title", "brand", "shop", "product_url", "shop_id", *FLAGS)
+DIRECT = {"direct", "derivative", "collaboration"}
+PRIORITY = ("jd", "tmall", "douyin")
+UNCLASSIFIED_BRANDS = {None, "", "其他", "其它", "无品牌", "其他/OTHER", "其他品牌"}
 
 
 def unique_amount(units, asp):
-    """Invert the provider's Float64 GMV/units only when the amount is unique."""
-    if not all(isinstance(value, (int, float)) and math.isfinite(value) and value > 0 for value in (units, asp)):
+    """Invert Float64 GMV/units only when the source amount is unique."""
+    if not all(isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+               for value in (units, asp)):
         return None
     middle = float(units) * float(asp)
     if not math.isfinite(middle) or middle < 2.2250738585072014e-308:
@@ -68,661 +37,582 @@ def unique_amount(units, asp):
         lower = math.nextafter(lower, -math.inf)
         upper = math.nextafter(upper, math.inf)
         candidates.update((lower, upper))
-    matches = [value for value in candidates if value > 0 and value / units == asp]
-    return matches[0] if len(matches) == 1 else None
+    matching = [value for value in candidates if value > 0 and value / units == asp]
+    return matching[0] if len(matching) == 1 else None
 
 
-def month_of(row):
-    return str(row.get("month", ""))[:7]
+def chunks(items, size):
+    iterator = iter(items)
+    while part := list(islice(iterator, size)):
+        yield part
 
 
-def identity(row):
-    return str(row.get("product_id", "")), month_of(row)
+def month_key(raw):
+    return str(raw.get("product_id") or ""), str(raw.get("month") or "")[:7]
 
 
-def category_scope(path):
-    return [eq_filter(field, value) for field, value in zip(LEVELS, path)]
+def category_path(raw):
+    return tuple(str(raw.get(field) or "") for field in LEVELS)
 
 
-def spec(dataset, first, last, inputs):
-    return {"dataset": dataset, "time": {"start": first, "end": last}, **inputs}
+def scope(path, flags=()):
+    return ([eq_filter(field, value) for field, value in zip(LEVELS, path) if value]
+            + [eq_filter(field, value) if value is not None else {"field": field, "op": "is_unknown"}
+               for field, value in flags])
 
 
-def id_filter(ids):
-    return {"field": "product_id", "op": "in", "values": sorted(ids)}
+def args_for(dataset, months, **fields):
+    return {"dataset": dataset, "time": {"start": months[0], "end": months[-1]}, **fields}
 
 
-def flag_values(flags):
-    return {item: None for item in flags} if flags and isinstance(flags[0], str) else dict(flags)
+def write_json(path, value):
+    staging = path.with_suffix(".tmp")
+    staging.write_text(encode(value), encoding="utf-8")
+    staging.replace(path)
 
 
-def flag_filters(flags):
-    return [eq_filter(field, value) if value is not None else {"field": field, "op": "is_unknown"}
-            for field, value in flag_values(flags).items()]
+def window(month, calendar, available):
+    if month not in available:
+        return (), ""
+    pivot = calendar.index(month)
+    for radius in (6, 3):
+        if pivot >= radius and pivot + radius < len(calendar):
+            block = calendar[pivot - radius:pivot + radius + 1]
+            if set(block) <= available:
+                return block, f"±{radius}"
+    bounds = calendar[max(0, pivot - 6):pivot + 7]
+    block = next(block for block in windows(set(bounds) & available, 13) if month in block)
+    return block, "可用区间"
 
 
 class Panel:
     def __init__(self, collector, active):
         self.collector = collector
         self.store = collector.store
+        self.root = self.store.state_dir.parent.parent
+        self.active = [dataset for dataset in PRIORITY if dataset in active]
+        self.settings = {dataset: self.store.tables[CATEGORY]["sources"][f"kleardata_{dataset}"]["panel"]
+                         for dataset in PRIORITY}
+        self.calendar = list(month_span(self.store.study_start, self.store.study_end))
+        self.catalogue = defaultdict(list)
         self.known = defaultdict(set)
-        self.attempts = defaultdict(set)
-        self.paths = defaultdict(set)
-        self.existing = defaultdict(lambda: defaultdict(set))
-        self.anchors = Counter()
-        self.new = Counter()
-        self.layers = defaultdict(set)
+        self.baseline = set()
+        self.new = set()
+        self.available = {}
+        self.facts = defaultdict(list)
+        self.amounts = defaultdict(list)
+        self.searched = defaultdict(set)
+        self.attempted = defaultdict(set)
+        self.pending_amounts = {}
         self.buffer = defaultdict(list)
-        self.bundle_unavailable = set()
-        self.missing_amounts = {}
-        self.amounts = defaultdict(lambda: defaultdict(list))
-        self.started = self.collector.get_balance()
-        with self.store.connect() as connection:
-            if not any(self.store.data_root.joinpath("products", "_metadata").glob("kleardata_*")):
-                return
-            for source, pid, month, layer, run, *path in connection.execute("""
-              SELECT source, raw_product_id, strftime(date, '%Y-%m'), layer,
-                     json_extract_string(attributes, '$.selection.run'), category_l1, category_l2, category_l3
-              FROM products_kleardata_metadata
-            """).fetchall():
-                dataset = source.removeprefix("kleardata_")
-                if dataset not in active:
+        self.load()
+
+    def add_catalogue(self, dataset, row, source, request, published=False):
+        pid, month = month_key(row)
+        if pid and row.get("title"):
+            self.catalogue[dataset, pid].append({
+                **{field: row[field] for field in (*ATTRS, "ip_name", "is_first_seen") if field in row},
+                "path": category_path(row), "source": source, "request_id": request,
+                "month": month, "published": published,
+                "available_months": row.get("available_months") or [],
+                "attribute_span": row.get("attribute_span"),
+            })
+
+    def load(self):
+        dates = defaultdict(set)
+        if any((self.store.data_root / CATEGORY / "_metadata").glob("kleardata_*")):
+            with self.store.connect() as connection:
+                for source, pid, month, name, brand, ip, l1, l2, l3, request, attributes in connection.execute("""
+                    SELECT p.source, m.raw_product_id, strftime(p.date, '%Y-%m'), p.name, p.brand, p.ip_name,
+                           m.category_l1, m.category_l2, m.category_l3, m.request_id, m.attributes
+                    FROM products p JOIN products_kleardata_metadata m USING (source,frequency,entity_id,date)
+                    WHERE m.layer='product' AND p.name IS NOT NULL
+                      AND p.sales_volume IS NOT NULL AND p.sales_amount IS NOT NULL
+                """).fetchall():
+                    dataset = source.removeprefix("kleardata_")
+                    if dataset not in self.active or not pid:
+                        continue
+                    document = json.loads(attributes) if attributes else {}
+                    target = self.new if document.get("selection", {}).get("run") == RUN else self.baseline
+                    target.add((dataset, pid, month))
+                    self.known[dataset, pid].add(month)
+                    dates[dataset].add(month)
+                    self.add_catalogue(dataset, {
+                        **document.get("provider", {}), **dict(zip(LEVELS, (l1, l2, l3))),
+                        "product_id": pid, "month": month, "title": name, "brand": brand, "ip_name": ip,
+                    }, "数据库", request, True)
+        for dataset in self.active:
+            contract = self.collector.contracts.get(dataset, {})
+            limits = contract.get("time_range") or {}
+            period = contract.get("available_months") or dates[dataset] or self.calendar
+            self.available[dataset] = {m for m in period if m in self.calendar
+                                       and (not self.store.years or int(m[:4]) in self.store.years)
+                                       and max(self.settings[dataset]["start"], limits.get("from") or "") <= m
+                                       <= (limits.get("to") or "9999-99")}
+        for dataset, operation, inputs, selection, request, evidence in self.collector.state.execute("""
+            SELECT dataset,operation,inputs,selection,request_id,evidence FROM kleardata_receipts
+            WHERE http=200 AND (operation='search_products' OR json_extract(selection,'$.stage') IN
+              ('facts','catalogue','amount','facts_bundle','target_facts','target_amount'))
+        """):
+            if dataset not in self.active:
+                continue
+            args, chosen, info = map(json.loads, (inputs, selection, evidence))
+            info.setdefault("request_id", request)
+            if chosen.get("stage") != "facts_bundle":
+                self.index_receipt(dataset, operation, args, chosen, info)
+                continue
+            queries = [args, *args["additional_queries"]]
+            for result in info.get("subresults", []):
+                name = result.get("name") or result.get("query_name") or ""
+                child = result.get("result") or result.get("response") or result
+                if name.startswith("q") and name[1:].isdigit() and isinstance(child.get("data"), list):
+                    index = int(name[1:])
+                    self.index_receipt(dataset, operation, queries[index], chosen["children"][index],
+                                       {**info, "result_rows": child["data"], "result_meta": child.get("meta", {})})
+
+    def index_receipt(self, dataset, operation, args, selection, info):
+        start = args.get("time", {}).get("start")
+        end = args.get("time", {}).get("end")
+        request = info.get("request_id")
+        if operation == "search_products":
+            self.searched[dataset, args["query"]].add((start, end))
+            for row in info.get("product_search", ()):
+                self.add_catalogue(dataset, {**row, "month": start if start == end else None}, "已付商品检索", request)
+            return
+        path = tuple(selection.get("categories", ()))
+        stage = selection.get("stage")
+        filters = args.get("filters", ())
+        flags = {field["field"]: field.get("value") for field in filters if field["field"] in FLAGS}
+        if stage == "target_facts" and not info.get("truncated"):
+            ids = next((f["values"] for f in filters if f["field"] == "product_id" and f["op"] == "in"), ())
+            for pid in ids:
+                self.attempted[dataset, pid, path].update(m for m in self.available[dataset] if start <= m <= end)
+        rows = info.get("result_rows", ())
+        cohort_size = Counter(month_key(row)[0] for row in rows) if stage == "catalogue" else {}
+        cutoff = (month_key(rows[-1])[0] if rows and
+                  (info.get("truncated") or len(rows) >= args.get("limit", math.inf)) else None)
+        for raw in rows:
+            row = {**raw, **dict(zip(LEVELS, path)), **flags}
+            pid, month = month_key(row)
+            attrs = selection.get("attrs", {}).get(pid, {})
+            if stage == "target_facts":
+                attrs = attrs.get(month, {})
+            row = {**attrs, **{key: value for key, value in row.items() if value is not None or key in FLAGS}}
+            if operation == "query_details":
+                details = DETAILS[dataset]
+                volume, amount = details["metrics"]
+                row.update(units=raw.get(volume), gmv=raw.get(amount))
+            if stage in {"facts", "catalogue", "target_facts"}:
+                span = [start, end] if cohort_size.get(pid) == 1 and pid != cutoff and start != end else None
+                self.add_catalogue(dataset, {**row, "month": month or (start if start == end else ""),
+                                             "attribute_span": span}, "已付历史属性", request)
+            if not pid or not month or month in self.known[dataset, pid]:
+                continue
+            key = dataset, pid, month
+            if stage in {"amount", "target_amount"} and row.get("gmv") is not None:
+                self.amounts[key].append((row, request))
+            elif stage in {"facts", "target_facts"} and row.get("units") is not None:
+                self.facts[key].append((row, info, stage == "target_facts"))
+
+    def dated_attributes(self, key, path, month):
+        versions = [r for r in self.catalogue[key] if r["path"] == path]
+        historical = [r for r in versions if r["month"]]
+        exact = [r for r in historical if r["month"] == month]
+        spans = [r for r in versions if r["attribute_span"]
+                 and r["attribute_span"][0] <= month <= r["attribute_span"][1]]
+        if (not exact and not spans
+                and (not historical or not min(r["month"] for r in historical) < month < max(r["month"] for r in historical))):
+            return {}
+        selection = exact or (historical + spans)
+        fields = ATTRS if exact else tuple(f for f in ATTRS if f not in FLAGS)
+        if len({tuple(r.get(f) for f in fields) for r in selection}) != 1:
+            return {}
+        return {**{f: selection[0][f] for f in fields if f in selection[0]},
+                "attribute_months": sorted({r["month"] for r in selection if r["month"]}),
+                "attribute_spans": sorted({tuple(r["attribute_span"]) for r in selection if r["attribute_span"]}),
+                "attribute_requests": sorted({r["request_id"] for r in selection if r["request_id"]})}
+
+    def recovered(self, key, row):
+        candidates = [(other, ref) for other, ref in self.amounts[key]
+                      if all(row.get(field) == other.get(field) for field in (*LEVELS, *FLAGS, "shop_id"))]
+        values = {other["gmv"]: ref for other, ref in candidates if other.get("product_url") == row.get("product_url")}
+        if len(values) == 1:
+            return next(iter(values.items()))
+        if not values and len(candidates) == 1 and row.get("units"):
+            other, ref = candidates[0]
+            if (None in (other.get("product_url"), row.get("product_url"))
+                    and other["gmv"] / row["units"] == row.get("asp")):
+                return other["gmv"], ref
+        return None, None
+
+    def restore(self, targets):
+        for key, target in targets.items():
+            dataset, pid, month = key
+            if month in self.known[dataset, pid]:
+                continue
+            resolved, pending = {}, {}
+            for raw, info, targeted in self.facts.get(key, ()):
+                row = {**target["attrs"], **raw}
+                if not row.get("title") or (not targeted and category_path(row) != target["path"]):
                     continue
-                exact = tuple(x for x in path if x)
-                if exact and not any("测试" in x for x in exact):
-                    self.paths[dataset].add(exact)
-                if pid is not None:
-                    self.known[dataset].add((pid, month))
-                    self.new[dataset] += run == RUN
-                    if exact:
-                        self.existing[dataset][exact].add(pid)
-                        self.anchors[dataset, exact, month] += 1
+                identity = tuple(row.get(f) for f in (*LEVELS, *ATTRS, "units"))
+                gmv, ref, method = row.get("gmv"), None, "raw"
+                if gmv is None:
+                    gmv, method = unique_amount(row.get("units"), row.get("asp")), "float64_unique"
+                if gmv is None:
+                    (gmv, ref), method = self.recovered(key, row), "direct_lookup"
+                if gmv is None:
+                    pending[identity] = row
                 else:
-                    self.layers[dataset].add((layer, exact, month))
+                    resolved[identity, gmv] = row, info, gmv, ref, method
+            if len(resolved) == 1 and set(pending) <= {next(iter(resolved))[0]}:
+                row, info, amount, ref, method = next(iter(resolved.values()))
+                self.save(key, target, row, info, amount, ref, method)
+            elif not resolved and len(pending) == 1:
+                self.pending_amounts[key] = next(iter(pending.values()))
+
+    def save(self, key, target, raw, info, amount, ref, method):
+        dataset, pid, month = key
+        links = sorted(target["links"], key=lambda pair: (pair[1] not in DIRECT, pair))
+        row = {**raw, "gmv": amount, "gmv_recovery": method, "gmv_lookup_request_id": ref}
+        name, role = links[0]
+        if role in {"derivative", "collaboration"} and name in target["ips"] and (
+            compact(target["ips"][name]) in compact(row["title"])
+        ):
+            row["ip_name"] = name
+        evidence = {
+            "payload": {"operation": "query_metrics", "input": args_for(dataset, (month,), group_by=BASE_DIMS)},
+            "selection": {"run": RUN, "stage": "target_facts", "role": role,
+                          "events": [{"name": n, "role": r} for n, r in links]},
+            "request_id": info.get("request_id"),
+            "response": {"data": [row], "meta": info.get("result_meta", {})},
+        }
+        pairs, _ = rows_for_store(evidence, self.collector.contracts.get(dataset, {}),
+                                  self.store.study_start, self.store.study_end)
+        if pairs:
+            self.buffer[dataset].extend(pairs)
+            self.known[dataset, pid].add(month)
+            self.new.add(key)
+            self.pending_amounts.pop(key, None)
+        if len(self.buffer[dataset]) >= 400:
+            self.flush()
 
     def flush(self):
         for dataset, pairs in self.buffer.items():
-            if not pairs:
-                continue
-            records, metadata = zip(*pairs)
-            source = f"kleardata_{dataset}"
-            self.store.write(CATEGORY, source, FREQUENCY, records)
-            write_metadata(self.store, source, metadata)
-            pairs.clear()
+            if pairs:
+                records, metadata = zip(*pairs)
+                source = f"kleardata_{dataset}"
+                self.store.write(CATEGORY, source, FREQUENCY, records)
+                write_metadata(self.store, source, metadata)
+                pairs.clear()
 
-    def fetch(self, operation, inputs, stage, path=(), cap=20, **selection):
-        selection = sample_selection(stage, path, **selection)
-        if stage in {"facts", "amount", "roster", "facts_bundle"}:
-            return self.collector.fetch(operation, inputs, selection, cap)
-        return self.collector.fetch(operation, inputs, selection, cap, preview=True)
+    def fees(self):
+        return dict(self.collector.state.execute("""
+            SELECT json_extract(selection,'$.stage'),sum(coalesce(credits,0)) FROM kleardata_receipts
+            WHERE json_extract(selection,'$.run')=? GROUP BY 1
+        """, (RUN,)))
 
-    def save(self, dataset, path, rows, part, month, role="D"):
-        for row in rows:
-            if identity(row) in self.known[dataset]:
-                continue
-            key = identity(row)
-            if not row.get("title") or row.get("gmv") is None or row.get("units") is None:
-                continue
-            row = dict(row)
-            row.update(zip(LEVELS, path))
-            if (ip := cultural_ip(str(row["title"]))) is not None:
-                row["ip_name"] = ip
-            sample_role = "A_candidate" if ip and role == "D" else role
-            normalized, _ = rows_for_store({
-                "payload": {"operation": "query_metrics", "input": spec(dataset, month, month, {"group_by": BASE_DIMS})},
-                "selection": {"role": sample_role, "run": RUN, "stage": "facts", "domain": domain(path), "categories": path,
-                              "selection": "类目分层历史商品队列，按自然月补齐"},
-                "request_id": part.get("request_id"), "response": {"data": [row], "meta": part.get("result_meta", {})},
-            }, self.collector.contracts[dataset], self.store.study_start, self.store.study_end)
-            if normalized:
-                self.buffer[dataset].extend(normalized)
-                self.known[dataset].add(key)
-                self.new[dataset] += 1
-                self.anchors[dataset, tuple(path), month] += 1
-        if len(self.buffer[dataset]) >= 600:
-            self.flush()
+    def fetch(self, operation, args, stage, cap, preview=False, **choice):
+        cap = min(cap, self.store.kleardata_budget - sum(self.fees().values()))
+        if cap <= 0:
+            raise CreditsRequired("本轮采购额度已用完")
+        selection = {"run": RUN, "stage": stage, "defer": True, **choice}
+        info = self.collector.fetch(operation, args, selection, cap, preview=preview)
+        if info.get("settled"):
+            self.index_receipt(args["dataset"], operation, args, selection, info)
+        return info
 
-    def restore(self):
-        for dataset, inputs_json, selection_json, evidence_json in self.collector.state.execute("""
-            SELECT dataset, inputs, selection, evidence FROM kleardata_receipts
-            WHERE http = 200 AND json_extract(selection, '$.run') = ?
-              AND json_extract(selection, '$.stage') = 'amount'
-        """, (RUN,)):
-            inputs, selection, info = map(json.loads, (inputs_json, selection_json, evidence_json))
-            flags = tuple((f["field"], f.get("value")) for f in inputs.get("filters", ()) if f["field"] in FLAGS)
-            self.keep_amounts(dataset, tuple(selection["categories"]), flags, info)
-        receipts = self.collector.state.execute("""
-            SELECT dataset, inputs, selection, evidence FROM kleardata_receipts
-            WHERE http = 200 AND json_extract(selection, '$.run') = ?
-              AND json_extract(selection, '$.stage') IN ('facts', 'facts_bundle')
-        """, (RUN,)).fetchall()
-        for dataset, inputs_json, selection_json, evidence_json in receipts:
-            if dataset not in self.collector.months:
+def get_events(panel):
+    path = panel.store.state_dir / "kleardata_culture_candidates.json"
+    if panel.store.kleardata_rebuild_candidates or not path.is_file():
+        first = min(setting["start"] for setting in panel.settings.values())
+        months = [month for month in panel.calendar if month >= first]
+        write_json(path, event_candidates(panel.root, months))
+    return json.loads(path.read_text(encoding="utf-8"))["events"]
+
+
+def search(panel, events, matches):
+    budget = round(0.10 * panel.store.kleardata_budget)
+    for dataset in panel.active:
+        ranks = sorted(events, key=lambda event: (
+            event["open_candidate"],
+            window(event["event_month"], panel.calendar, panel.available[dataset])[1] not in {"±6", "±3"},
+            -event["event_titles"],
+        ))
+        for event in ranks:
+            month, name = event["event_month"], event["name"]
+            if month not in panel.available[dataset] or (dataset == "tmall" and event["kind"] == "product"):
                 continue
-            inputs, selection, info = map(json.loads, (inputs_json, selection_json, evidence_json))
-            if selection["stage"] == "facts_bundle":
-                queries = [inputs, *inputs["additional_queries"]]
-                for query, choice, child in zip(queries, selection["children"], bundle_children(info, len(queries))):
-                    self.apply_facts({**query, "dataset": dataset}, choice, child)
+            existing = [item for key, item in matches.get(name, {}).items()
+                        if key[0] == dataset and (month in panel.known[key] or month == item["item"]["month"]
+                                                  or month in item["item"]["available_months"])]
+            target = 12 if dataset == "jd" else 7
+            if len(existing) >= target or (event["open_candidate"] and not existing):
+                continue
+            aliases = event["aliases"]
+            if event["kind"] == "collaboration":
+                aliases = [f"{aliases[-1]}联名", f"{aliases[0]}{aliases[-1]}"]
+            eligible = [alias for alias in aliases if len(alias) >= 3 and not any(
+                start and end and start <= month <= end for start, end in panel.searched[dataset, alias])]
+            if not eligible:
+                continue
+            query = eligible[0]
+            filters = []
+            if existing and (len(query) <= 4 or event["kind"] == "collaboration"):
+                candidates = Counter((v["item"]["path"], v["item"].get("brand"), v["item"].get("shop"))
+                                     for v in existing)
+                (path, brand, shop), count = candidates.most_common(1)[0]
+                if count >= 2:
+                    filters = scope(path)
+                    if event["kind"] == "collaboration" and brand:
+                        filters.append(eq_filter("brand", brand))
+                    if event["kind"] == "collaboration" and shop:
+                        filters.append(eq_filter("shop", shop))
+            cap = min(42 if dataset == "tmall" else 28, budget - panel.fees().get("target_search", 0))
+            if cap < 1:
+                return
+            args = args_for(dataset, (month,), query=query, limit=min(18, max(6, target - len(existing))))
+            if filters:
+                args["filters"] = filters
+            panel.fetch("search_products", args, "target_search", cap, preview=True, event=name)
+
+
+def choose_cohorts(panel, events, matches):
+    local = {key: latest for key, rows in panel.catalogue.items()
+             if (latest := max((r for r in rows if r["published"]), key=lambda r: r["month"], default=None))}
+    by_path = defaultdict(list)
+    for key, row in local.items():
+        if any(row["path"]):
+            by_path[key[0], row["path"]].append(key)
+    associated = {key for group in matches.values() for key in group}
+    semantic = ProductSimilarity(panel.root, events, local)
+    cohorts = []
+    for event in events:
+        name, month = event["name"], event["event_month"]
+        for dataset in panel.active:
+            months, span = window(month, panel.calendar, panel.available[dataset])
+            if not months:
+                continue
+            linked = [(key, ref) for key, ref in matches.get(name, {}).items()
+                      if key[0] == dataset and (ref["item"]["month"] in months or not ref["item"]["month"]
+                                               or panel.known[key].intersection(months))]
+            linked.sort(key=lambda item: (item[1]["role"] not in DIRECT,
+                                          -len(panel.known[item[0]].intersection(months)),
+                                          -item[1]["quality"][0], item[0]))
+            reference_paths = defaultdict(list)
+            for key, match in linked[:20 if dataset == "jd" else 12]:
+                attr = match["item"]
+                cohorts.append((event, key, match["role"], attr, match["alias"], months, span))
+                if any(attr["path"]):
+                    reference_paths[attr["path"]].append(attr)
+            taken = Counter()
+            for path, series in sorted(reference_paths.items(), key=lambda p: (-len(p[1]), p[0])):
+                options = [key for key in by_path[dataset, path]
+                           if key not in associated and panel.known[key].intersection(months)]
+                scores = semantic.scores([row["title"] for row in series], options)
+                brands = {row.get("brand") for row in series} - UNCLASSIFIED_BRANDS
+                for key in sorted(options, key=lambda key: (-len(panel.known[key].intersection(months)),
+                                                            -scores[key], key)):
+                    item = local[key]
+                    if item.get("brand") in brands:
+                        role = "brand_spillover"
+                    elif scores[key] >= 0.48:
+                        role = "substitute"
+                    elif any(m < month for m in panel.known[key]):
+                        role = "control"
+                    else:
+                        continue
+                    if taken[role] < 6:
+                        cohorts.append((event, key, role, item, path[-1], months, span))
+                        taken[role] += 1
+    return cohorts, getattr(semantic, "semantic_source", "")
+
+
+def missing_targets(panel, cohorts):
+    result = {}
+    for event, (dataset, pid), role, item, expression, months, span in cohorts:
+        if role == "control":
+            continue
+        known = panel.known[dataset, pid]
+        covered = len(known.intersection(months))
+        priority = (role not in DIRECT, span not in {"±6", "±3"}, panel.active.index(dataset),
+                    -covered, -event["event_titles"])
+        for month in months:
+            if month in known:
+                continue
+            key = dataset, pid, month
+            target = result.get(key)
+            if target is None:
+                target = result[key] = {"links": set(), "ips": {}, "priority": priority, "path": item["path"]}
+            if priority < target["priority"]:
+                target["priority"], target["path"] = priority, item["path"]
+            target["links"].add((event["name"], role))
+            if event["kind"] == "ip" and role in DIRECT:
+                target["ips"][event["name"]] = expression
+    for (dataset, pid, month), target in result.items():
+        target["attrs"] = panel.dated_attributes((dataset, pid), target["path"], month)
+    return result
+
+
+def batches(panel, targets, amount):
+    by_product = defaultdict(set)
+    for (dataset, pid, month), target in targets.items():
+        if month in panel.known[dataset, pid]:
+            continue
+        raw = panel.pending_amounts.get((dataset, pid, month))
+        if amount != (raw is not None):
+            continue
+        path = category_path(raw) if amount else target["path"]
+        if not amount and month in panel.attempted[dataset, pid, path]:
+            continue
+        attrs = raw if amount else target["attrs"]
+        flags = tuple((f, attrs[f]) for f in FLAGS) if dataset == "tmall" and all(f in attrs for f in FLAGS) else ()
+        stable = bool(attrs) and dataset != "douyin" and not amount
+        by_product[dataset, path, flags, stable, pid].add(month)
+    grouped = defaultdict(list)
+    for (dataset, path, flags, stable, pid), months in by_product.items():
+        for block in windows(months, 1 if dataset == "douyin" else 6):
+            grouped[dataset, path, flags, stable, tuple(block)].append(pid)
+    return sorted(grouped.items(), key=lambda group: (
+        min(targets[group[0][0], pid, month]["priority"] for pid in group[1] for month in group[0][-1]),
+        -len(group[1]) * len(group[0][-1]), group[0][-1],
+    ))
+
+
+def buy(panel, targets, amount=False):
+    for (dataset, path, flags, stable, block), ids in batches(panel, targets, amount):
+        dims = BASE_DIMS + ([f for f in FLAGS if f not in dict(flags)] if dataset == "tmall" else [])
+        cap = panel.settings[dataset]["facts_max_credits"]
+        if amount:
+            limit, cap = (25 if len(dims) > len(BASE_DIMS) else 40), 27 if dataset == "tmall" else 16
+            stage, operation = "target_amount", "query_metrics"
+        elif dataset == "douyin":
+            limit = 40
+            stage, operation = "target_facts", "query_details"
+        else:
+            limit = (25 if stable else 16) if dataset == "jd" else ((25 if flags else 18) if stable else 13)
+            stage, operation = "target_facts", "query_metrics"
+
+        def purchase(selected, months):
+            if operation == "query_details":
+                columns = {"fields": BASE_DIMS + ["volume", "sales", "seller_id", "category_l1_id",
+                                                  "category_l2_id", "category_l3_id", "title", "brand", "shop"]}
             else:
-                self.apply_facts(inputs, selection, info)
-        self.flush()
-
-    def keep_amounts(self, dataset, path, flags, info):
-        months = self.collector.months.get(dataset, ())
-        for row in info.get("result_rows", ()):
-            pid, month = identity(row)
-            if pid and month in months and row.get("gmv") is not None:
-                value = {**row, **flag_values(flags), "gmv_lookup_request_id": info.get("request_id")}
-                alternatives = self.amounts[dataset, path, month][pid]
-                if value not in alternatives:
-                    alternatives.append(value)
-
-    def recover_amounts(self):
-        groups = defaultdict(dict)
-        for (dataset, path, pid, month), (row, info, flags) in self.missing_amounts.items():
-            if (pid, month) not in self.known[dataset]:
-                groups[dataset, path, flags][pid, month] = row, info
-        for (dataset, path, flags), records in groups.items():
-            rows = [row for row, _ in records.values()]
-            for row in lookup(self, dataset, path, rows, flags):
-                pid, month = identity(row)
-                self.save(dataset, path, [row], records[pid, month][1], month)
-                if (pid, month) in self.known[dataset]:
-                    self.missing_amounts.pop((dataset, path, pid, month), None)
-
-    def apply_facts(self, inputs, selection, info):
-        dataset, month = inputs["dataset"], inputs["time"]["start"]
-        if not info.get("settled") or month not in self.collector.months[dataset]:
-            return
-        path = tuple(selection["categories"])
-        ids = next((f["values"] for f in inputs.get("filters", ())
-                    if f["field"] == "product_id" and f["op"] == "in"), ())
-        rows = info["result_rows"]
-        finish_facts(self, dataset, path, month, rows, info, selection.get("attrs", {}),
-                     selection.get("fixed_flags", ()))
-        if not info.get("truncated"):
-            self.attempts[dataset].update((pid, month, path) for pid in ids)
-
-
-def sample_selection(stage, path, **selection):
-    return {"run": RUN, "stage": stage, "categories": path, "domain": domain(path), "defer": True, **selection}
-
-
-def bundle_children(info, count):
-    found = {}
-    for result in info.get("subresults", []):
-        if not isinstance(result, dict):
-            continue
-        name = result.get("name") or result.get("query_name")
-        child = result.get("result") or result.get("response") or result
-        rows = child.get("data") if isinstance(child, dict) else child
-        if name and isinstance(rows, list):
-            meta = child.get("meta", {}) if isinstance(child, dict) else {}
-            found[name] = {"result_rows": rows, "result_meta": meta, "settled": True,
-                           "truncated": meta.get("truncated"), "request_id": info.get("request_id")}
-        elif name and result.get("error"):
-            found[name] = {"error": result["error"]}
-    return [found.get(f"q{index}", {}) for index in range(count)]
-
-
-def cultural_ip(title):
-    for token, name in (("哪吒之魔童闹海", "哪吒之魔童闹海"), ("哪吒2", "哪吒之魔童闹海"),
-                        ("赛马娘", "赛马娘"), ("Uma Musume", "赛马娘"),
-                        ("绝区零", "绝区零"), ("Zenless Zone Zero", "绝区零")):
-        if token.casefold() in title.casefold():
-            return name
-    return None
-
-
-def panel_settings(store, dataset):
-    return store.tables[CATEGORY]["sources"][f"kleardata_{dataset}"]["panel"]
-
-
-def ready_months(store, dataset):
-    since = panel_settings(store, dataset)["start"]
-    return [m for m in month_span(store.start, store.end) if m >= since
-            and (not store.years or int(m[:4]) in store.years)]
-
-
-def aggregate(panel, dataset, months, path, group, limit=160, **extra):
-    inputs = spec(dataset, months[0], months[-1], {
-        "group_by": list(group), "metrics": ["units", "gmv"],
-        "filters": category_scope(path), "limit": limit, **extra,
-    })
-    return panel.fetch("query_metrics", inputs, "auxiliary", path, 285, defer=False)
-
-
-def supplement(panel, dataset, months, scopes):
-    coverage = panel.layers[dataset]
-    for root in dict.fromkeys(path[:1] for path in scopes[:14]):
-        missing = [m for m in months if ("category1", root, m) not in coverage]
-        for block in windows(missing, 6):
-            aggregate(panel, dataset, block, root, ("month", "category_l1"), len(block))
-    for path in scopes[:2]:
-        for depth in (2, 3):
-            layer = f"category{depth}"
-            target = path[:depth]
-            missing = [m for m in months if (layer, target, m) not in coverage]
-            for block in windows(missing, 6):
-                aggregate(panel, dataset, block, target, ("month", *LEVELS[:depth]), len(block))
-    for path in scopes[:3]:
-        candidates = ("brand-category3", path)
-        sample = [m for m in months if (*candidates, m) not in coverage]
-        for month in dict.fromkeys(sample[:1] + sample[-2:]):
-            aggregate(panel, dataset, [month], path, ("month", *LEVELS, "brand"), 45)
-
-
-def lookup(panel, dataset, path, rows, fixed_flags):
-    dynamic_flags = [f for f in FLAGS if f not in flag_values(fixed_flags)] if dataset == "tmall" else []
-    dims = BASE_DIMS + dynamic_flags
-    filters = category_scope(path)
-    filters.extend(flag_filters(fixed_flags))
-    flags = FLAGS if dataset == "tmall" else ()
-
-    def amount(raw):
-        pid, month = identity(raw)
-        candidates = [value for value in panel.amounts[dataset, path, month].get(pid, ())
-                      if value.get("shop_id") == raw.get("shop_id")
-                      and all(flag in value and flag in raw and value[flag] == raw[flag] for flag in flags)]
-        values = {v["gmv"]: v for v in candidates if v.get("product_url") == raw.get("product_url")}
-        if len(values) == 1:
-            return next(iter(values.values()))
-        if not values and len(candidates) == 1 and raw.get("units"):
-            value = candidates[0]
-            if (value.get("product_url") is None or raw.get("product_url") is None) and value["gmv"] / raw["units"] == raw.get("asp"):
-                return value
-        return None
-
-    limit = 25 if dynamic_flags else 40
-    need = defaultdict(set)
-    targets = {identity(row): row for row in rows if amount(row) is None}
-    for pid, month in targets:
-        need[pid].add(month)
-    batches_by_months = defaultdict(list)
-    for pid, months in sorted(need.items()):
-        for block in windows(months, limit):
-            batches_by_months[tuple(block)].append(pid)
-
-    def fetch_amounts(ids, months):
-        inputs = spec(dataset, months[0], months[-1], {
-            "group_by": dims, "metrics": ["gmv"], "filters": filters + [id_filter(ids)],
-            "limit": len(ids) * len(months),
-        })
-        result = panel.fetch("query_metrics", inputs, "amount", path, (11 if dataset == "jd" else 22) + 5)
-        panel.keep_amounts(dataset, path, fixed_flags, result)
-        return result
-
-    for months, ids in sorted(batches_by_months.items()):
-        for sub in chunks(ids, limit // len(months)):
-            result = fetch_amounts(sub, months)
-            error = (result.get("error") or {}).get("code")
-            if len(months) > 1 and (result.get("truncated") or error in {
-                "data_executor_unavailable", "data_executor_execution_failed", "data_executor_capacity_exceeded",
-            }):
+                columns = {"group_by": dims + ([] if stable or amount else ["title", "brand", "shop"]),
+                           "metrics": ["gmv"] if amount else ["units", "asp"]}
+            choices = {(dataset, pid, m): targets[dataset, pid, m] for pid in selected for m in months}
+            filters = scope(path, flags) + [{"field": "product_id", "op": "in", "values": sorted(selected)}]
+            args = args_for(dataset, months, **columns, filters=filters, limit=len(selected) * len(months))
+            attrs = {pid: {m: choices[dataset, pid, m]["attrs"] for m in months} for pid in selected} if stable else {}
+            info = panel.fetch(operation, args, stage, cap, preview=len(months) > 1,
+                               categories=path, attrs=attrs, fixed_flags=flags)
+            panel.restore(choices)
+            reason = (info.get("error") or {}).get("code")
+            if len(months) > 1 and (reason in {"cap_exceeded", "quote_above_cap", "approval_stale",
+                                               "data_executor_unavailable", "data_executor_execution_failed",
+                                               "data_executor_capacity_exceeded"} or info.get("truncated")):
                 for month in months:
-                    missing = [pid for pid in sub if amount(targets[pid, month]) is None]
-                    if missing:
-                        fetch_amounts(missing, (month,))
-    for raw in rows:
-        if (value := amount(raw)) is not None:
-            yield {**raw, "gmv": value["gmv"], "gmv_recovery": "direct_lookup",
-                   "gmv_lookup_request_id": value["gmv_lookup_request_id"]}
+                    pending = [pid for pid in selected if month not in panel.known[dataset, pid]
+                               and ((dataset, pid, month) in panel.pending_amounts) == amount]
+                    if pending:
+                        purchase(pending, (month,))
+
+        for group in chunks(sorted(ids), max(1, limit // len(block))):
+            purchase(group, block)
 
 
-def finish_facts(panel, dataset, path, month, rows, info, known_attributes, fixed_flags):
-    prepared = []
-    flags = tuple(sorted(flag_values(fixed_flags).items()))
-    for row in rows:
-        row = dict(row)
-        pid, returned = identity(row)
-        if not pid or returned != month or (pid, month) in panel.known[dataset]:
-            continue
-        attrs = known_attributes.get(pid)
-        if attrs:
-            for field, value in attrs.items():
-                if field in ("title", "brand", "shop", "product_url", "shop_id", "seller_id", "is_first_seen"):
-                    row.setdefault(field, value)
-        row.update(flags)
-        if dataset == "douyin":
-            if row.get("volume") is not None and row.get("sales") is not None:
-                row.update(units=row["volume"], gmv=row["sales"], gmv_recovery="raw")
-        else:
-            amount = unique_amount(row.get("units"), row.get("asp"))
-            row.update(gmv=amount, gmv_recovery="float64_unique" if amount is not None else None)
-        prepared.append(row)
-    frequencies = Counter(identity(row) for row in prepared)
-    ready = [row for row in prepared if frequencies[identity(row)] == 1]
-    panel.save(dataset, path, (row for row in ready if row.get("gmv") is not None), info, month)
-    if dataset != "douyin":
-        for row in ready:
-            if row.get("gmv") is None:
-                pid, _ = identity(row)
-                panel.missing_amounts[dataset, path, pid, month] = row, info, flags
-
-
-def facts(panel, dataset, path, months, ids, attributes=None, roster=None, fixed_flags=()):
-    attributes = attributes or {}
-    scope = category_scope(path)
-    # Use dated title/brand when the historical catalogue returns multiple variants.
-    dynamic = not attributes
-    scope.extend(flag_filters(fixed_flags))
-    if dataset == "douyin":
-        limit = 40
-        fields = BASE_DIMS + ["volume", "sales", "seller_id", "category_l1_id", "category_l2_id", "category_l3_id"]
-        if dynamic:
-            fields += ["title", "brand", "shop"]
-    else:
-        if dataset == "tmall":
-            limit = 13 if dynamic else 25 if fixed_flags else 18
-        else:
-            limit = 16 if dynamic else 25
-        fields = BASE_DIMS + (["title", "brand", "shop"] if dynamic else [])
-        if dataset == "tmall":
-            fields += [flag for flag in FLAGS if flag not in flag_values(fixed_flags)]
-    def requests():
-        for month in sorted(months, key=lambda m: -panel.anchors[dataset, path, m]):
-            selected = roster.get(month, ()) if roster is not None else ids
-            missing = sorted(pid for pid in selected if (pid, month) not in panel.known[dataset]
-                             and (pid, month, path) not in panel.attempts[dataset])
-            for sub in chunks(missing, limit):
-                common = {"limit": len(sub), "filters": scope + [id_filter(sub)]}
-                if dataset == "douyin":
-                    inputs = spec(dataset, month, month, {**common, "fields": fields})
-                else:
-                    inputs = spec(dataset, month, month, {**common, "group_by": fields, "metrics": ["units", "asp"]})
-                attrs = {pid: attributes[pid] for pid in sub if pid in attributes}
-                yield inputs, sample_selection("facts", path, attrs=attrs, fixed_flags=fixed_flags), cap
-
-    operation = "query_details" if dataset == "douyin" else "query_metrics"
-    cap = panel_settings(panel.store, dataset)["facts_max_credits"]
-    failed = 0
-    for jobs in chunks(requests(), 1 if dataset == "douyin" else 4):
-        if failed >= 3:
-            return
-        if len(jobs) == 1 or dataset in panel.bundle_unavailable:
-            for inputs, selection, ceiling in jobs:
-                info = panel.collector.fetch(operation, inputs, selection, ceiling)
-                panel.apply_facts(inputs, selection, info)
-                failed = 0 if info.get("settled") else failed + 1
-                if failed >= 3:
-                    return
-            continue
-        outer = panel.collector.fetch_bundle(jobs)
-        if outer.get("settled") or outer.get("subresults"):
-            children = bundle_children(outer, len(jobs))
-            for (inputs, selection, _), info in zip(jobs, children):
-                panel.apply_facts(inputs, selection, info)
-            if not all(child for child in children):
-                panel.bundle_unavailable.add(dataset)
-                print(encode({"stage": "facts_bundle", "response_fields": sorted(outer),
-                              "result_fields": [sorted(x) for x in outer.get("subresults", []) if isinstance(x, dict)],
-                              "request_id": outer.get("request_id")}), flush=True)
-            failed = 0 if any(child.get("settled") for child in children) else failed + 1
-        else:
-            panel.bundle_unavailable.add(dataset)
-            if (outer.get("error") or {}).get("code") in {"invalid_arguments", "cap_exceeded", "data_executor_unavailable",
-                                                       "data_executor_execution_failed"} and not outer.get("task_ref"):
-                for inputs, selection, ceiling in jobs:
-                    info = panel.collector.fetch(operation, inputs, selection, ceiling)
-                    panel.apply_facts(inputs, selection, info)
-                    failed = 0 if info.get("settled") else failed + 1
-                    if failed >= 3:
-                        return
-
-
-def recent_candidates(panel, dataset, path, month, direction):
-    dims = BASE_DIMS + ["title", "brand", "shop"]
-    if dataset == "tmall":
-        dims += list(FLAGS)
-    limit, cap = (25, 28) if dataset == "jd" else (18, 39)
-    filters = category_scope(path)
-    inputs = spec(dataset, month, month, {
-        "group_by": dims, "metrics": ["units", "asp"], "limit": limit,
-        "order_by": [{"field": "product_id", "dir": direction}], "filters": filters,
-    })
-    info = panel.fetch("query_metrics", inputs, "facts", path, cap)
-    rows = info.get("result_rows", [])
-    if rows:
-        finish_facts(panel, dataset, path, month, rows, info, {}, ())
-    return {identity(row)[0] for row in rows if identity(row)[0]}
-
-
-def one_cohort(panel, dataset, path, months, limit, direction):
-    ordering = [{"field": "product_id", "dir": direction}]
-    dims = ["product_id", "title", "brand", "shop_id", "shop", "product_url"]
-    if dataset == "tmall":
-        dims += list(FLAGS)
-    periods = (months, [months[-1]]) if len(months) > 1 else (months,)
-    for period in periods:
-        inputs = spec(dataset, period[0], period[-1], {
-            "group_by": dims, "metrics": ["asp"], "limit": limit, "order_by": ordering, "filters": category_scope(path),
-        })
-        result = panel.collector.cached("query_metrics", inputs)
-        if not result:
-            if dataset == "tmall":
-                inputs["limit"] = min(33, limit)
-            result = panel.fetch("query_metrics", inputs, "catalogue", path, 140 if dataset == "tmall" else 190)
-        rows = result.get("result_rows", [])
-        if not rows:
-            if len(period) == 1:
-                break
-            continue
-        by_product = defaultdict(list)
-        for row in rows:
-            if row.get("product_id") and row.get("title"):
-                by_product[str(row["product_id"])].append(row)
-        if (len(rows) >= inputs["limit"] or result.get("truncated")) and rows[-1].get("product_id"):
-            by_product.pop(str(rows[-1]["product_id"]), None)
-        ids = sorted(by_product)
-        # Keep low, middle and high price bands and reproducible samples from each.
-        ids.sort(key=lambda pid: (by_product[pid][0].get("asp") or -1, pid))
-        rng = random.Random(encode([dataset, path, period, direction]))
-        sample = []
-        for band in chunks(ids, max(1, math.ceil(len(ids) / 3))):
-            rng.shuffle(band)
-            sample.extend(band)
-        single = {pid: by_product[pid][0] for pid in sample if len(by_product[pid]) == 1}
-        if dataset == "tmall":
-            stable = defaultdict(dict)
-            for pid, row in single.items():
-                if all(f in row for f in FLAGS):
-                    stable[tuple((f, row[f]) for f in FLAGS)][pid] = row
-            covered = set()
-            for flags, records in stable.items():
-                facts(panel, dataset, path, period, list(records), records, fixed_flags=flags)
-                covered.update(records)
-            single = {pid: raw for pid, raw in single.items() if pid not in covered}
-        else:
-            covered = set()
-        facts(panel, dataset, path, period, list(single), single)
-        facts(panel, dataset, path, period, [pid for pid in sample if pid not in single and pid not in covered])
-        return
-    candidates = set()
-    for index in sorted({0, len(months) // 2, len(months) - 1}):
-        candidates.update(recent_candidates(panel, dataset, path, months[index], direction))
-    if candidates:
-        facts(panel, dataset, path, months, sorted(candidates))
-
-
-def roster_cohort(panel, path, months, direction, size):
-    selected = defaultdict(set)
-    fields = BASE_DIMS + ["category_l1_id", "category_l2_id", "category_l3_id"]
-    unknown = {}
-    known, attempted = panel.known["douyin"], panel.attempts["douyin"]
-
-    def include(month, info):
-        for row in info.get("result_rows", []):
-            if row.get("product_id") and month_of(row) == month:
-                selected[str(row["product_id"])].add(month)
-
-    def missing_products():
-        return sorted(pid for pid, observed in selected.items()
-                      if any((pid, month) not in known and (pid, month, path) not in attempted for month in observed))
-
-    for month in months:
-        inputs = spec("douyin", month, month, {"fields": fields, "filters": category_scope(path), "limit": 1000})
-        info = panel.collector.cached("query_details", inputs)
-        if info is None:
-            unknown[month] = inputs
-        else:
-            include(month, info)
-    ids = missing_products()
-    if not ids and direction == "asc":
-        for month, inputs in unknown.items():
-            include(month, panel.fetch("query_details", inputs, "roster", path, 2))
-        ids = missing_products()
-    if not ids:
-        return
-    random.Random(encode([path, months])).shuffle(ids)
-    ids.sort(key=lambda pid: -len(selected[pid]))
-    ids = ids[:size]
-    monthly_roster = {m: [pid for pid in ids if m in selected[pid]] for m in months}
-    facts(panel, "douyin", path, months, ids, roster=monthly_roster)
-
-
-def expand_taxonomy(panel, dataset, months):
-    counts = Counter(domain(p) for p in panel.paths[dataset] if len(p) == 3)
-    parents = defaultdict(list)
-    for p in sorted(panel.paths[dataset]):
-        if len(p) == 1 and (theme := domain(p)) != "其他对照品类":
-            parents[theme].append(p)
-    for theme, pp in parents.items():
-        if theme in ("动漫游戏及IP周边", "潮玩文创") or counts[theme] < 2:
-            for parent in pp[:2]:
-                result = aggregate(panel, dataset, months[-1:], parent, ("month", *LEVELS), limit=65,
-                                   order_by=[{"field": "units", "dir": "desc"}])
-                for row in result.get("result_rows", []):
-                    path = tuple(row.get(key) for key in LEVELS if row.get(key))
-                    if path:
-                        panel.paths[dataset].add(path)
-
-
-def supported_scopes(panel, dataset):
-    tiers = defaultdict(list)
-    for p in sorted(panel.paths[dataset]):
-        if len(p) == 3:
-            tiers[domain(p)].append(p)
-    for k, paths in tiers.items():
-        paths.sort(key=lambda p: (not any(k in p[-1] for k in ("周边","联名","手办","徽章","盲盒","卡牌")), p))
-    scopes = [path for path in ANCHORS[dataset] if path in panel.paths[dataset]]
-    for i in range(max(map(len, tiers.values()), default=0)):
-        for theme, _ in THEMES:
-            if i < len(tiers[theme]):
-                path = tiers[theme][i]
-                if path not in scopes:
-                    scopes.append(path)
-    return scopes
-
-
-def collect_product_scopes(panel, active, scopes, weights):
-    collector = panel.collector
-    for direction in ("asc", "desc"):
-        for i in range(max(map(len, scopes.values()), default=0)):
-            for dataset in sorted(active, key=lambda d: (panel.new[d] / weights[d], d)):
-                months = collector.months[dataset]
-                if not months or i >= len(scopes[dataset]):
-                    continue
-                path = scopes[dataset][i]
-                if dataset == "douyin":
-                    roster_cohort(panel, path, months, direction, 200)
-                else:
-                    for period in (months[:10], months[10:]):
-                        if period:
-                            one_cohort(panel, dataset, path, period, 105, direction)
-                panel.recover_amounts()
-                panel.flush()
-                print(encode({"progress": RUN, "new_product_months": dict(panel.new),
-                              "remaining_credits": collector.balance}), flush=True)
-
-def fill_priority_jd(panel, scopes):
-    collector = panel.collector
-    available = set(collector.months["jd"])
-    benchmark = {
-        "宠物生活": ("2025-10", "desc", 600),
-        "食品饮料": ("2025-04", "asc", 480),
-        "电脑、办公": ("2025-11", "asc", 600),
+def publish_cohorts(panel, events, cohorts, semantic, targets):
+    records, groups, role_products = [], defaultdict(list), defaultdict(set)
+    unique_months, direct, potential, covered = set(), set(), set(), set()
+    for event, key, role, item, reason, months, span in cohorts:
+        dataset, pid = key
+        seen = sorted(panel.known[key].intersection(months))
+        observed = {(dataset, pid, m) for m in seen}
+        unique_months.update(observed)
+        if seen:
+            role_products[role].add(key)
+            if role in DIRECT:
+                direct.add(key)
+                covered.add(event["name"])
+            elif role != "control":
+                potential.add(key)
+        record = {
+            "event": event["name"], "event_month": event["event_month"], "kind": event["kind"], "dataset": dataset,
+            "product_id": pid, "entity_id": f"products:kleardata-{dataset}-product-{part_key(pid)}",
+            "role": role, "name": item["title"], "brand": item.get("brand"),
+            "category": list(item["path"]), "expression": reason, "title_source": item["source"],
+            "title_month": item["month"], "attribute_request_id": item["request_id"],
+            "window": span, "target_months": months, "observed_months": seen,
+            "reused_months": [m for m in seen if (dataset, pid, m) in panel.baseline],
+            "months_before": sum(m < event["event_month"] for m in seen),
+            "months_after": sum(m > event["event_month"] for m in seen),
+            "longest_streak": max(map(len, windows(seen, 13)), default=0),
+            "first_observed_month": min(panel.known[key], default=None),
+            "reported_first_seen": item.get("is_first_seen") is True,
+            "complete": len(seen) == len(months),
+        }
+        groups[event["name"], dataset].append(record)
+        records.append(record)
+    if records:
+        path = panel.store.state_dir / "kleardata_culture_cohorts.parquet"
+        scratch = path.with_suffix(".tmp")
+        pl.from_dicts(records, infer_schema_length=None).write_parquet(scratch, compression="zstd")
+        scratch.replace(path)
+    complete, bounded = [], []
+    for key, rows in groups.items():
+        balanced = [r for r in rows if r["complete"] and r["window"] in {"±6", "±3"}]
+        treated = sum(r["role"] in DIRECT for r in balanced)
+        if treated >= 5 and len(balanced) - treated >= 5:
+            complete.append(key)
+        available = [r for r in rows if r["complete"] and r["window"] == "可用区间"
+                     and r["months_before"] and r["months_after"]]
+        treated = sum(r["role"] in DIRECT for r in available)
+        if treated >= 5 and len(available) - treated >= 5:
+            bounded.append(key)
+    new_keys = {k[:2] for k in panel.new} - {k[:2] for k in panel.baseline}
+    fees = panel.fees()
+    exposure = [r for r in records if r["role"] in DIRECT and r["observed_months"]]
+    missing = sum(month not in panel.known[dataset, pid] for dataset, pid, month in targets)
+    stats = {
+        "candidates": len(events), "cohort_portfolios": len(groups), "events_with_data": sorted(covered),
+        "complete_panels": sorted(complete), "bounded_panels": sorted(bounded), "direct_products": len(direct),
+        "potential_products": len(potential - direct), "products_by_role": {r: len(p) for r, p in role_products.items()},
+        "observed_ip_events": sorted({r["event"] for r in exposure if r["kind"] == "ip"}),
+        "observed_brands": sorted({r["brand"] for r in exposure} - UNCLASSIFIED_BRANDS),
+        "observed_root_categories": sorted({r["category"][0] for r in exposure if r["category"][0]}),
+        "linked_product_months": len(unique_months), "reused_product_months": len(unique_months & panel.baseline),
+        "new_product_months": len(panel.new), "new_products": len(new_keys),
+        "new_direct_products": len({k[:2] for k in panel.new} & direct),
+        "new_potential_products": len({k[:2] for k in panel.new} & (potential - direct)),
+        "new_linked_product_months": len(unique_months & panel.new), "unobserved_priority_product_months": missing,
+        "fees_by_stage": fees, "spent_credits": sum(fees.values()),
+        "semantic_source": semantic, "available_months": {k: sorted(v) for k, v in panel.available.items()},
+        "quota_reset": panel.collector.reset_at, "requests_remaining": panel.collector.requests_left,
     }
-    roots = [(name,) for name in benchmark if (name,) in panel.paths["jd"]
-             or any(path[:1] == (name,) for path in panel.paths["jd"])]
-    # Fine classes keep culture and comparison samples available when a parent is partly filled.
-    paths = roots + scopes
-    covered = {(path, month) for dataset, path, month in panel.anchors if dataset == "jd" and path}
-    candidates = []
-    for path in paths:
-        occupied = {month for seen, month in covered if seen[:len(path)] == path}
-        preferred, order, size = benchmark.get(path[0], ("", "asc", 240))
-        if len(path) > 1:
-            size = 240
-        blocks = list(windows(available - occupied, 3))
-        blocks.sort(key=lambda block: (preferred not in block, block[0]))
-        candidates.append((path, order, size, blocks))
-
-    for index in range(max((len(blocks) for _, _, _, blocks in candidates), default=0)):
-        for path, order, size, blocks in candidates:
-            if collector.requests_left is not None and collector.requests_left < 2:
-                return
-            if collector.balance is None or collector.balance < 325:
-                return
-            if index >= len(blocks):
-                continue
-            block = blocks[index]
-            if any(month in block and (seen[:len(path)] == path or path[:len(seen)] == seen)
-                   for seen, month in covered):
-                continue
-            limit = min(size, int(collector.balance / 3.25))
-            inputs = spec("jd", block[0], block[-1], {
-                "group_by": BASE_DIMS + ["title", "brand", "shop", *LEVELS], "metrics": ["gmv", "units"],
-                "filters": category_scope(path), "limit": limit,
-                "order_by": [{"field": "product_id", "dir": order}, {"field": "month", "dir": "asc"}],
-            })
-            info = panel.fetch("query_metrics", inputs, "facts_bulk", path, math.ceil(3.25 * limit),
-                               role="D", defer=False)
-            if info.get("settled") and info.get("returned"):
-                covered.update((path, month) for month in block)
-                for row in info["result_rows"]:
-                    panel.known["jd"].add(identity(row))
+    write_json(panel.store.state_dir / "kleardata_culture_summary.json", stats)
+    print(encode(stats), flush=True)
 
 
 def run_market_panel(collector, active):
-    for dataset in active:
-        collector.months[dataset] = ready_months(collector.store, dataset)
+    if not active:
+        return
     panel = Panel(collector, active)
-    weights = {dataset: panel_settings(panel.store, dataset)["weight"] for dataset in active}
+    events = get_events(panel)
     try:
-        # Publish already-paid pending facts before making another request.
-        panel.restore()
-        panel.recover_amounts()
-        if "douyin" in active:
-            for (path,) in collector.state.execute("""
-                SELECT DISTINCT json_extract(selection, '$.categories')
-                FROM kleardata_receipts
-                WHERE http = 200 AND dataset = 'douyin'
-                  AND json_extract(selection, '$.run') = ?
-                  AND json_extract(selection, '$.stage') = 'roster'
-                  AND json_extract(evidence, '$.returned') > 0
-            """, (RUN,)):
-                panel.paths["douyin"].add(tuple(json.loads(path)))
-        scopes = {d: supported_scopes(panel, d) for d in active}
-        final_day = panel.store.kleardata_final_day and "jd" in active
-        if final_day:
-            collector.reserve_requests = 80
-        try:
-            collect_product_scopes(panel, active, scopes, weights)
-        except RequestsReserved:
-            collector.reserve_requests = 0
-        finally:
-            collector.reserve_requests = 0
-        if final_day:
-            panel.recover_amounts()
-            panel.flush()
-            fill_priority_jd(panel, scopes["jd"])
-            if collector.requests_left and collector.balance:
-                collect_product_scopes(panel, active, scopes, weights)
-        for dataset in active:
-            months = collector.months[dataset]
-            if months:
-                expand_taxonomy(panel, dataset, months)
-                supplement(panel, dataset, months, supported_scopes(panel, dataset))
+        if not panel.store.kleardata_plan and collector.requests_left != 0:
+            search(panel, events, title_matches(events, panel.catalogue))
+    except (CreditsRequired, RequestsReserved) as exc:
+        print(str(exc), flush=True)
+
+    cohorts, semantic = choose_cohorts(panel, events, title_matches(events, panel.catalogue))
+    targets = missing_targets(panel, cohorts)
+    try:
+        panel.restore(targets)
+        if not panel.store.kleardata_plan and collector.requests_left != 0:
+            buy(panel, targets)
+            buy(panel, targets, amount=True)
+    except (CreditsRequired, RequestsReserved) as exc:
+        print(str(exc), flush=True)
     finally:
         panel.flush()
+        publish_cohorts(panel, events, cohorts, semantic, targets)

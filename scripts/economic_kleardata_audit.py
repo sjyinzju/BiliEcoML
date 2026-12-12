@@ -203,8 +203,10 @@ def run_kleardata_audit(store, *, include_requests=True):
         {"dataset": dataset, "http": status, "request_id": request_id, "contract": json.loads(raw)}
         for dataset, status, request_id, raw in state.execute("SELECT * FROM kleardata_contracts ORDER BY dataset")
     ]
+    targeted = store.state_dir / "kleardata_culture_summary.json"
     return {
         "study_months": study_months, **data,
+        **({"culture_targeted": json.loads(targeted.read_text(encoding="utf-8"))} if targeted.is_file() else {}),
         "contracts": contracts, "confirmed_credits": confirmed_credits,
         "receipt_summary": [
             {"run": run, "dataset": dataset, "stage": stage, "operation": operation, **counts}
