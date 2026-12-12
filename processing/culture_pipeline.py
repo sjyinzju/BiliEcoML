@@ -560,7 +560,8 @@ def main():
     if args.preset == "full":
         train.extend(load_partition(files[2]))
     if refresh_study(work) or not (work / "membership.parquet").is_file() or not feature_path(work).is_file():
-        relation_stage(store, months, base, work, train)
+        # Judgements of complete output groups train the classifier only.
+        relation_stage(store, months, base, work, [r for r in train if r.get("source") != "cluster"])
     prepare(store, months, base)
     inventory = base / "full" / "inventory.parquet"
     classification_stage(work, train, validation,
