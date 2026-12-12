@@ -37,9 +37,12 @@ $py = '.\.venv\Scripts\python.exe'
 KlearData 历史采集通过显式来源启用。采集器读取现有环境变量 ASKLEAR_API_KEY 或 KLEARDATA_CODEX_MCP_TOKEN。按平台和统计月保留监测销量、销售额与加权均价。DuckDB 的 products_kleardata_metadata 通过 source、frequency、entity_id 和 date 与 products 关联，提供层级、原始标识、版本及采集依据。
 
 ~~~powershell
-& $py -X utf8 -B -m scripts.collect_economic products --source kleardata_jd --source kleardata_tmall --source kleardata_douyin --source kleardata_pdd
+& $py -X utf8 -B -m scripts.collect_economic products --kleardata-plan
+& $py -X utf8 -B -m scripts.collect_economic products --source kleardata_jd --source kleardata_tmall --source kleardata_douyin --kleardata-budget 26946
 & $py -X utf8 -B -m scripts.collect_economic audit-kleardata
 ~~~
+
+离线面板复用本地商品月和已结算回执。加 `--kleardata-rebuild-candidates` 可从原文重新计算事件月。定向采购先找已有关联商品，再按历史月检索，按同商品、类目和缺口合批。研究关系保存在 `.state/economic/kleardata_culture_cohorts.parquet`，以 `entity_id` 连接 `products`，用 `observed_months` 选取已观测月份。原文和 BV 号见同目录的 `kleardata_culture_candidates.json`。
 
 初始化命令创建缺少的经济数据目录，可重复运行。
 
