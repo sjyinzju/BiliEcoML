@@ -17,6 +17,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 from processing.culture_corpus import compact, matching_text, normalized, text_expr, words
 from processing.culture_graph import embedding_center
+from processing.culture_supervision import POSITIVE, align, mixed_clusters
 from processing.culture_observations import (
     USE_CUES, example_group, match_documents, prepare_documents, raw_blocks, scan_cluster_examples,
 )
@@ -87,6 +88,20 @@ def closest_context(char, semantic, reference_char, reference_semantic, *, calib
     return scores
 
 
+def short_anchors(selected, membership):
+    """Distinguish productive two-character anchors from pieces of longer words."""
+    uses = selected.group_by("cluster", "term").agg(pl.col("n").sum())
+    anchors = uses.filter((pl.col("term").str.len_chars() == 2)
+                          & (pl.col("n") == pl.col("n").max().over("cluster")))
+    terms = anchors["term"].unique().to_list()
+    if not terms:
+        return []
+    competition = (membership.filter(pl.col("term").str.contains_any(terms))
+                   .group_by("cluster", "term").agg(pl.col("n").sum()))
+    return [t for t, n in anchors.select("term", "n").iter_rows()
+            if n >= competition.filter(pl.col("term").str.contains(t, literal=True))["n"].max()]
+
+
 class UsageAttribution:
     """Assign observed mentions using lexical and learned context examples."""
 
@@ -95,6 +110,7 @@ class UsageAttribution:
                                                               pl.col("end").max())
                       .join(membership.group_by("term").agg(pl.col("n").sum().alias("all_uses")), on="term")
                       .with_columns((pl.col("n") / pl.col("all_uses")).alias("purity")))
+        self.inline = short_anchors(selected, membership)
         self.terms = self.links["term"].unique().sort()
         self.matcher = BytesAhoCorasick([t.encode("utf-8") for t in self.terms], matchkind=MatchKind.LeftmostLongest)
         self.embeddings = embeddings
@@ -137,11 +153,11 @@ class UsageAttribution:
 
     def attribute(self, docs, month):
         hits = match_documents(docs, self.terms, self.matcher).filter("literal").join(self.links, on="term")
-        # At the minimum n-gram length, a match inside an unbroken phrase
-        # is frequently part of an ordinary word rather than a standalone use.
+        # When a longer expression dominates, require an explicit boundary.
         spaced = pl.concat_str(pl.lit(" "), text_expr(pl.col("text"), separated=True), pl.lit(" "))
         unit = pl.concat_str(pl.lit(" "), pl.col("term"), pl.lit(" "))
-        hits = hits.filter((pl.col("term").str.len_chars() > 2) | spaced.str.contains(unit, literal=True))
+        hits = hits.filter((pl.col("term").str.len_chars() > 2) | pl.col("term").is_in(self.inline)
+                           | spaced.str.contains(unit, literal=True))
         if hits.is_empty():
             return hits.select("cluster", pl.lit([], dtype=pl.List(pl.String)).alias("variants"),
                                "bvid", "date", "channel", "category", "source_bvid", "origin")
@@ -259,14 +275,17 @@ def replay_partitions(store, months, work, selected, samples):
     replay = work / "replay"
     replay.mkdir(exist_ok=True)
     selection = (work / "selected.parquet").stat()
-    version = f"principal-context:{selection.st_mtime_ns}:{selection.st_size}"
+    version = f"contextual-boundary:{selection.st_mtime_ns}:{selection.st_size}"
     epoch = replay / "selection.txt"
     if not epoch.is_file() or epoch.read_text(encoding="utf-8") != version:
         for previous in replay.glob("????-??.parquet"):
             previous.unlink()
         epoch.write_text(version, encoding="utf-8")
-    uses = (pl.scan_parquet(work / "membership.parquet").filter(pl.col("term").is_in(
-        selected["term"].unique().implode())).collect(engine="streaming"))
+    terms = selected["term"].unique()
+    short = terms.filter(terms.str.len_chars() == 2).to_list()
+    uses = (pl.scan_parquet(work / "membership.parquet").select("cluster", "term", "n")
+            .filter(pl.col("term").is_in(terms.implode()) | pl.col("term").str.contains_any(short))
+            .collect(engine="streaming"))
     embeddings = KeyedVectors.load(str(work / "word2vec.kv"), mmap="r")
     attribution = UsageAttribution(selected, uses, samples, embeddings)
     for month in months:
@@ -288,7 +307,36 @@ def replay_partitions(store, months, work, selected, samples):
     return replay
 
 
-def publish(store, months, work, metrics, rediscovered):
+def observed_coverage(known, selected, samples, observations, rejected):
+    """Report correspondence after scoring. Only returned clusters can count."""
+    members = selected.drop("node").with_row_index("node")
+    aligned = align(known, members, samples.lazy())
+    missed = [r for r in aligned if r["label"] in POSITIVE and r["cluster"] is None]
+    # The representative sample can omit all examples of a specific use.
+    # Require the same form in independent reference videos and in their quotes.
+    references = {bv for row in missed for bv in row["bvids"]}
+    main = (selected.group_by("cluster", "term").agg(pl.col("n").sum())
+            .filter(pl.col("n") == pl.col("n").max().over("cluster"))
+            .select("cluster", pl.col("term").alias("variants")))
+    uses = (observations.filter(pl.col("channel") == "video", pl.col("bvid").is_in(sorted(references)))
+            .select("cluster", "bvid", "variants").explode("variants").unique()
+            .join(main.lazy(), on=["cluster", "variants"], how="semi")
+            .collect(engine="streaming"))
+    for row in missed:
+        pairs = (uses.filter(pl.col("bvid").is_in(row["bvids"]))
+                 .group_by("cluster", "variants").agg(pl.col("bvid").n_unique().alias("works")))
+        matches = {cluster for cluster, term, count in pairs.iter_rows()
+                   if count >= 2 and term in compact(row["name"])
+                   and sum(term in text for text in row["witnesses"]) >= 2}
+        if len(matches) == 1:
+            row["cluster"] = matches.pop()
+    excluded = rejected | mixed_clusters(aligned)
+    return {row["cluster"]: row["year"] for row in aligned
+            if row["label"] in POSITIVE and row["cluster"] is not None
+            and row["cluster"] not in excluded}
+
+
+def publish(store, months, work, metrics, known, mismatches):
     selected = pl.read_parquet(work / "selected.parquet")
     samples = (scan_cluster_examples(work, clusters=selected["cluster"].unique())
                .join(selected.select("cluster", "term").lazy(), on=["cluster", "term"], how="semi")
@@ -349,6 +397,8 @@ def publish(store, months, work, metrics, rediscovered):
         pl.col("comment_exposure").fill_null(0) + pl.col("danmaku_exposure").fill_null(0)).replace(0, None)
     day = day.with_columns(video_rate.alias("video_ppm"), interaction_rate.alias("interaction_ppm")).with_columns(
         (pl.col("video_ppm").log1p().fill_null(0) + 0.6 * pl.col("interaction_ppm").log1p().fill_null(0)).alias("intensity"))
+    rediscovered = observed_coverage(known, selected, samples, observed, {r["cluster"] for r in mismatches})
+    metrics["observed_by_label_year"] = dict(sorted(Counter(rediscovered.values()).items()))
     catalog = summaries(occurrences, day, selected, quote_group, names, store.end, rediscovered, categories)
     lookup = pl.DataFrame([(key, value[0]) for key, value in names.items()],
                           schema={"cluster": pl.Int32, "phenomenon_id": pl.String}, orient="row")

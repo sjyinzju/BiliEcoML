@@ -23,7 +23,7 @@ from processing.culture_graph import (
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
-    align, field_cases, final_audit_ids, load_partition, metrics, seal_split, window_subset,
+    align, field_cases, final_audit_ids, load_partition, metrics, mixed_clusters, seal_split, window_subset,
 )
 from scripts.database import ParquetStore
 
@@ -438,7 +438,6 @@ def evaluate(work, known, independent, mismatches):
     scores = pl.read_parquet(work / "predictions.parquet").sort("cluster")["score"].to_numpy()
     summary = json.loads((work / "validation.json").read_text(encoding="utf-8"))
     chosen = set(selected["cluster"])
-    found = set()
     for name, labels in (("workbook", known), ("independent", independent)):
         called = align(labels, mapping, quotes)
         # A verified mismatch changes only the correspondence with the
@@ -449,17 +448,14 @@ def evaluate(work, known, independent, mismatches):
             called = [dict(row, cluster=None) if row["cluster"] in rejected else row for row in called]
         summary[name] = metrics(called, scores, summary["cutoff"])
         if name == "workbook":
-            families = {}
-            for row in called:
-                families.setdefault(row["cluster"], set()).add(row["family"])
+            mixed = mixed_clusters(called)
             recovered = [row for row in called if row["cluster"] in chosen
-                         and row["label"] in ("热梗", "潮流") and len(families[row["cluster"]]) == 1]
-            found.update(row["cluster"] for row in recovered)
+                         and row["label"] in ("热梗", "潮流") and row["cluster"] not in mixed]
             totals = Counter(row["year"] for row in labels if row["label"] in ("热梗", "潮流"))
             hits = Counter(row["year"] for row in recovered)
             summary["workbook_by_year"] = {year: {"positive": total, "recovered": hits[year]}
                                           for year, total in sorted(totals.items())}
-    return summary, found
+    return summary
 
 
 def main():
@@ -495,7 +491,8 @@ def main():
         accuracy = correct / len(audited)
         records = [row for file in files for row in load_partition(file)]
         independent = load_partition(args.independent)
-        summary, found = evaluate(work, records, independent, review.get("mismatches", ()))
+        mismatches = review.get("mismatches", ())
+        summary = evaluate(work, records, independent, mismatches)
         summary["audit"] = {"size": len(audited), "correct": correct, "accuracy": accuracy}
         (work / "final_metrics.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False), flush=True)
@@ -505,7 +502,7 @@ def main():
         if accuracy < 0.90 or existing is None or existing < 0.90 or unobserved is None or unobserved < 0.80:
             parser.error("冻结评估未达到发布目标。结果已写入 final_metrics.json。")
         from processing.culture_release import publish
-        publish(store, months, work, summary, found)
+        publish(store, months, work, summary, records, mismatches)
         return
     train, validation = (window_subset(load_partition(f), months) for f in files[:2])
     train.extend(window_subset(field_cases(), months))

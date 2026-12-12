@@ -273,16 +273,21 @@ def align(annotations, mapping, examples):
     return matches
 
 
+def mixed_clusters(matched):
+    matching = defaultdict(set)
+    for row in matched:
+        if row["cluster"] is not None:
+            matching[row["cluster"]].add(row["family"])
+    return {cluster for cluster, families in matching.items() if len(families) > 1}
+
+
 def metrics(matched, scores, cutoff):
     positives = [r for r in matched if r["label"] in POSITIVE]
     negatives = [r for r in matched if r["label"] not in POSITIVE]
     hits = lambda rows: sum(bool(r["cluster"] is not None and scores[r["cluster"]] >= cutoff) for r in rows)
     tp, fp = hits(positives), hits(negatives)
-    matching = defaultdict(set)
-    for row in matched:
-        if row["cluster"] is not None:
-            matching[row["cluster"]].add(row["family"])
-    mixed = [r for r in positives if r["cluster"] is not None and len(matching[r["cluster"]]) > 1]
+    shared = mixed_clusters(matched)
+    mixed = [r for r in positives if r["cluster"] is not None and r["cluster"] in shared]
     tp -= hits(mixed)
     found = sum(r["cluster"] is not None for r in positives)
     return {
