@@ -246,7 +246,16 @@ def align(annotations, mapping, examples):
             exact = aliases.intersection(phrases)
             # A full alternative wording can recur alongside a distinct, witnessed name.
             jointly_used = set()
-            common = {t for t in phrases if not t.isascii() and any(t in g for g in frames)}
+            # A title stem is productive when distinct completions actually
+            # occur in separate works. Repeating the stem supplies no context.
+            productive = set()
+            for term in phrases.keys() - exact:
+                if term not in title or sum(term in s for s in originals) < 2:
+                    continue
+                forms = [a for a in aliases if term in a and a.replace(term, "")]
+                used = {(a, bv) for bv, text, _ in quotes[cluster] for a in forms if a in text}
+                if len({a for a, _ in used}) >= 2 and len({bv for _, bv in used}) >= 2:
+                    productive.add(term)
             for bv, text, term in quotes[cluster]:
                 if term not in text:
                     continue
@@ -257,8 +266,8 @@ def align(annotations, mapping, examples):
                     if term in exact and any(a not in term and term not in a and a in text
                                              for a in witnessed):
                         jointly_used.add(bv)
-                if not direct and term in common:
-                    direct = any(term in frame and frame in text for frame in frames)
+                if not direct and term in phrases:
+                    direct = term in productive or any(term != g and term in g and g in text for g in frames)
                 if not direct and term in phrases and context.get(term):
                     direct = any(g in text.replace(term, " ") for g in context[term])
                 if direct:
