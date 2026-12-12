@@ -32,7 +32,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "dated-community-support"
+RELATION_FORMAT = "community-overlap"
 
 
 def archive_months(store):
@@ -208,18 +208,20 @@ def variant_links(uses):
     # A dominant form can share a local community with another spelling
     # that leads elsewhere. Use their observed co-membership, not character overlap.
     forms = (uses.with_columns(pl.struct("expression", "sense").hash().alias("key"))
-             .select("key", "window", "cluster", "share", "specificity")
-             .with_columns(pl.col("window").n_unique().over("key").alias("periods")))
+             .select("key", "cluster", "share", "specificity")
+             .with_columns(pl.len().over("key").alias("periods")))
     leading = forms.filter(pl.col("share") == pl.col("share").max().over("cluster"))
+    # One short episode should not absorb an entire long-running background topic.
+    common = pl.col("cluster").n_unique()
+    union = (pl.col("periods") + pl.col("periods_right")).first() - common
     together = (leading.select("cluster", "key", "periods")
-                .join(forms.select("cluster", "key", "periods", "window"), on="cluster")
+                .join(forms.select("cluster", "key", "periods"), on="cluster")
                 .filter(pl.col("key") != pl.col("key_right"))
                 .group_by(pl.min_horizontal("key", "key_right").alias("first"),
                           pl.max_horizontal("key", "key_right").alias("second"))
-                .agg((pl.col("window").n_unique() / pl.min_horizontal("periods", "periods_right")
-                      .first()).cast(pl.Float32).alias("support")))
+                .agg((common / union).cast(pl.Float32).alias("support")))
     # Each side must have led an actual community at least once.
-    anchors = leading.drop("periods", "window")
+    anchors = leading.drop("periods")
     pairs = (together.join(anchors, left_on="first", right_on="key")
              .join(anchors, left_on="second", right_on="key")
              .filter(pl.col("cluster") != pl.col("cluster_right")))
