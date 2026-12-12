@@ -37,32 +37,28 @@ def displayed_phrase(text, phrase):
 
 def choose_names(selected, representative):
     names = {}
-    for (cluster,), nodes in selected.partition_by("cluster", as_dict=True).items():
-        gathered = (nodes.group_by("term").agg(pl.col("support").max(), pl.col("n").sum(),
-                                               pl.col("year").n_unique().alias("years"))
-                    .sort(["support", "n", "years", "term"], descending=[True, True, True, False])
-                    .head(16))
-        phrases = gathered["term"].to_list()
-        leaders = phrases
-        texts = representative[cluster]
-        captions = [compact(item["text"]) for item in texts]
-        recurrence = {phrase: sum(phrase in title for title in captions) for phrase in leaders}
-        intact = [phrase for phrase in leaders if not any(
-            phrase != other and phrase in other and recurrence[other] >= 0.55 * max(1, recurrence[phrase])
-            for other in leaders)]
-        decoded = {}
-        for term in phrases:
-            for item in texts:
-                title = item["text"] or ""
-                if term in compact(title):
-                    decoded[term] = displayed_phrase(title, term)
-                    break
-        strongest = max(
-            intact, key=lambda phrase: (len(phrase) >= 3, recurrence[phrase] / (1 + 0.06 * len(phrase)),
-                                        len(phrase), -phrases.index(phrase)))
-        name = decoded.get(strongest, strongest)
-        aliases = [name] + [decoded[p] for p in intact if p in decoded and p not in strongest]
-        scope = nodes.select("term", "start", "end").unique().sort("term", "start", "end").rows()
+    # The quote reservoir is capped per term. Rank forms by their observed
+    # frequency, then restore spelling from distinct literal titles.
+    forms = (selected.group_by("cluster", "term").agg(pl.col("n").sum())
+             .sort(["cluster", "n", "term"], descending=[False, True, False])
+             .group_by("cluster", maintain_order=True).agg(pl.struct("term", "n").head(16)))
+    scopes = (selected.select("cluster", "term", "start", "end").unique().sort("cluster", "term", "start", "end")
+              .group_by("cluster").agg(pl.struct("term", "start", "end").alias("span")))
+    for cluster, group, spans in forms.join(scopes, on="cluster").iter_rows():
+        volume = {item["term"]: item["n"] for item in group}
+        captions = {item["text"]: compact(item["text"]) for item in representative[cluster] if item["literal"]}
+        variants = {}
+        for term in volume:
+            spelling = Counter(displayed_phrase(text, term) for text, caption in captions.items() if term in caption)
+            if spelling:
+                variants[term] = min(spelling, key=lambda v: (-spelling[v], len(v), v))
+        intact = [word for word in variants if not any(
+            word != other and word in other and volume[other] >= 0.55 * volume[word]
+            and len(other) < 2 * len(word) for other in variants)]
+        strongest = intact[0] if intact else next(iter(volume))
+        name = variants.get(strongest, strongest)
+        aliases = [name] + [variants[p] for p in intact if p not in strongest and strongest * 2 not in p]
+        scope = [(row["term"], row["start"], row["end"]) for row in spans]
         identity = "BC" + blake2s(json.dumps(scope, ensure_ascii=False).encode(), digest_size=7).hexdigest()
         names[cluster] = (identity, name, aliases)
     return names
