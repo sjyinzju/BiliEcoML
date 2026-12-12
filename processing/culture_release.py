@@ -15,7 +15,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from processing.culture_corpus import compact, matching_text, words
+from processing.culture_corpus import compact, matching_text, normalized, text_expr, words
 from processing.culture_graph import embedding_center
 from processing.culture_observations import (
     USE_CUES, example_group, match_documents, prepare_documents, raw_blocks, scan_cluster_examples,
@@ -31,7 +31,11 @@ def displayed_phrase(text, phrase):
                 positions.append(i)
     start = "".join(letters).find(phrase)
     if start >= 0:
-        return text[positions[start]:positions[start + len(phrase) - 1] + 1]
+        end = positions[start + len(phrase) - 1] + 1
+        result = text[positions[start]:end]
+        if end < len(text) and text[end] == "》" and result.count("《") > result.count("》"):
+            result += "》"
+        return result
     return phrase
 
 
@@ -47,14 +51,17 @@ def choose_names(selected, representative):
     for cluster, group, spans in forms.join(scopes, on="cluster").iter_rows():
         volume = {item["term"]: item["n"] for item in group}
         captions = {item["text"]: compact(item["text"]) for item in representative[cluster] if item["literal"]}
-        variants = {}
+        variants, support = {}, {}
+        clauses = Counter(part for text in captions for part in set(normalized(text).split()))
         for term in volume:
             spelling = Counter(displayed_phrase(text, term) for text, caption in captions.items() if term in caption)
             if spelling:
                 variants[term] = min(spelling, key=lambda v: (-spelling[v], len(v), v))
+                support[term] = volume[term] * np.sqrt((1 + clauses[term]) / (2 + spelling.total()))
         intact = [word for word in variants if not any(
             word != other and word in other and volume[other] >= 0.55 * volume[word]
             and len(other) < 2 * len(word) for other in variants)]
+        intact.sort(key=support.get, reverse=True)
         strongest = intact[0] if intact else next(iter(volume))
         name = variants.get(strongest, strongest)
         aliases = [name] + [variants[p] for p in intact if p not in strongest and strongest * 2 not in p]
@@ -130,6 +137,11 @@ class UsageAttribution:
 
     def attribute(self, docs, month):
         hits = match_documents(docs, self.terms, self.matcher).filter("literal").join(self.links, on="term")
+        # At the minimum n-gram length, a match inside an unbroken phrase
+        # is frequently part of an ordinary word rather than a standalone use.
+        spaced = pl.concat_str(pl.lit(" "), text_expr(pl.col("text"), separated=True), pl.lit(" "))
+        unit = pl.concat_str(pl.lit(" "), pl.col("term"), pl.lit(" "))
+        hits = hits.filter((pl.col("term").str.len_chars() > 2) | spaced.str.contains(unit, literal=True))
         if hits.is_empty():
             return hits.select("cluster", pl.lit([], dtype=pl.List(pl.String)).alias("variants"),
                                "bvid", "date", "channel", "category", "source_bvid", "origin")
@@ -247,7 +259,7 @@ def replay_partitions(store, months, work, selected, samples):
     replay = work / "replay"
     replay.mkdir(exist_ok=True)
     selection = (work / "selected.parquet").stat()
-    version = f"literal-context:{selection.st_mtime_ns}:{selection.st_size}"
+    version = f"principal-context:{selection.st_mtime_ns}:{selection.st_size}"
     epoch = replay / "selection.txt"
     if not epoch.is_file() or epoch.read_text(encoding="utf-8") != version:
         for previous in replay.glob("????-??.parquet"):
@@ -278,7 +290,9 @@ def replay_partitions(store, months, work, selected, samples):
 
 def publish(store, months, work, metrics, rediscovered):
     selected = pl.read_parquet(work / "selected.parquet")
-    samples = scan_cluster_examples(work, clusters=selected["cluster"].unique()).collect(engine="streaming")
+    samples = (scan_cluster_examples(work, clusters=selected["cluster"].unique())
+               .join(selected.select("cluster", "term").lazy(), on=["cluster", "term"], how="semi")
+               .collect(engine="streaming"))
     replay = replay_partitions(store, months, work, selected, samples)
     quote_group = example_group(samples, "cluster")
     names = choose_names(selected, quote_group)
