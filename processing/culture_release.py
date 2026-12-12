@@ -15,7 +15,8 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from processing.culture_corpus import compact, words
+from processing.culture_corpus import compact, matching_text, words
+from processing.culture_graph import embedding_center
 from processing.culture_observations import (
     USE_CUES, example_group, match_documents, prepare_documents, raw_blocks, scan_cluster_examples,
 )
@@ -60,8 +61,7 @@ def choose_names(selected, representative):
             intact, key=lambda phrase: (len(phrase) >= 3, recurrence[phrase] / (1 + 0.06 * len(phrase)),
                                         len(phrase), -phrases.index(phrase)))
         name = decoded.get(strongest, strongest)
-        aliases = [name] + [decoded.get(p, p) for p in phrases
-                            if p != strongest and not (p in strongest and len(p) < len(strongest))]
+        aliases = [name] + [decoded[p] for p in intact if p in decoded and p not in strongest]
         scope = nodes.select("term", "start", "end").unique().sort("term", "start", "end").rows()
         identity = "BC" + blake2s(json.dumps(scope, ensure_ascii=False).encode(), digest_size=7).hexdigest()
         names[cluster] = (identity, name, aliases)
@@ -95,7 +95,7 @@ class UsageAttribution:
         self.terms = self.links["term"].unique().sort()
         self.matcher = BytesAhoCorasick([t.encode("utf-8") for t in self.terms], matchkind=MatchKind.LeftmostLongest)
         self.embeddings = embeddings
-        self.mean_embedding = embeddings.vectors.mean(axis=0)
+        self.mean_embedding = embedding_center(embeddings)
         grouped = selected.group_by("cluster").agg("term")
         aliases = {c: sorted(set(t), key=len, reverse=True) for c, t in grouped.iter_rows()}
         clean = examples.select("cluster", "term", "text").unique().sort("cluster", "text", "term")
@@ -104,7 +104,7 @@ class UsageAttribution:
             actual = compact(title)
             if term not in actual:
                 term = next((word for word in aliases[cluster] if word in actual), term)
-            contexts.append(actual.replace(term, " ", 1))
+            contexts.append(actual.replace(term, " "))
         self.vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), min_df=2, dtype=np.float32)
         lexical = self.vectorizer.fit_transform(contexts)
         semantic = self.semantic_contexts(contexts)
@@ -133,11 +133,11 @@ class UsageAttribution:
         return projections
 
     def attribute(self, docs, month):
-        hits = match_documents(docs, self.terms, self.matcher).join(self.links, on="term")
+        hits = match_documents(docs, self.terms, self.matcher).filter("literal").join(self.links, on="term")
         if hits.is_empty():
             return hits.select("cluster", pl.lit([], dtype=pl.List(pl.String)).alias("variants"),
                                "bvid", "date", "channel", "category", "source_bvid", "origin")
-        context = [caption.replace(term, " ", 1) for caption, term in hits.select("caption", "term").iter_rows()]
+        context = [caption.replace(term, " ") for caption, term in hits.select("caption", "term").iter_rows()]
         char = self.vectorizer.transform(context)
         meaning = self.semantic_contexts(context)
         clusters = hits["cluster"].to_numpy()
@@ -197,7 +197,7 @@ def weekly_life(rows, end_date):
 def summaries(frame, daily, selected, reps, names, end, known, categories):
     totals = (frame.group_by("cluster").agg(
         pl.col("bvid").n_unique().alias("video_count"),
-        pl.col("origin").n_unique().alias("independent_video_count"),
+        pl.col("origin").filter(pl.col("channel") == "video").n_unique().alias("independent_video_count"),
         (pl.col("channel") == "comment").sum().alias("comments"),
         (pl.col("channel") == "danmaku").sum().alias("danmaku"),
     ).join(categories, on="cluster", how="left").sort("cluster").collect(engine="streaming"))
@@ -210,12 +210,17 @@ def summaries(frame, daily, selected, reps, names, end, known, categories):
         score, kind = models[cluster]
         observed = days[cluster]
         start, peak, end_date, status = weekly_life(observed, end)
-        near = sorted(reps[cluster], key=lambda r: (-sum(compact(a) in compact(r["text"]) for a in aliases[:8]),
-                                                   r["channel"] != "video", len(r["text"] or ""), r["order"]))
+        near = sorted((r for r in reps[cluster] if r["literal"] and r["term"] in compact(r["text"])),
+                      key=lambda r: (-sum(compact(a) in compact(r["text"]) for a in aliases[:8]),
+                                     r["channel"] != "video", abs(len(r["text"]) - 24), r["order"]))
         quotes = {}
+        seen = set()
         for r in near:
-            if r["text"] and r["bvid"] and r["bvid"] not in quotes:
-                quotes[r["bvid"]] = (r["channel"], str(r["date"]), r["text"])
+            text = compact(r["text"])
+            if not text or not r["bvid"] or r["bvid"] in quotes or text in seen:
+                continue
+            quotes[r["bvid"]] = (r["channel"], str(r["date"]), r["text"])
+            seen.add(text)
             if len(quotes) == 3:
                 break
         titles = [r["text"] for r in near if r["channel"] == "video"
@@ -246,7 +251,7 @@ def replay_partitions(store, months, work, selected, samples):
     replay = work / "replay"
     replay.mkdir(exist_ok=True)
     selection = (work / "selected.parquet").stat()
-    version = f"context-examples:{selection.st_mtime_ns}:{selection.st_size}"
+    version = f"literal-context:{selection.st_mtime_ns}:{selection.st_size}"
     epoch = replay / "selection.txt"
     if not epoch.is_file() or epoch.read_text(encoding="utf-8") != version:
         for previous in replay.glob("????-??.parquet"):
@@ -260,8 +265,14 @@ def replay_partitions(store, months, work, selected, samples):
         path = replay / f"{month}.parquet"
         if path.is_file():
             continue
-        results = [attribution.attribute(prepare_documents(batch), month) for batch in raw_blocks(store, month)]
-        hits = pl.concat(results)
+        results = []
+        for batch in raw_blocks(store, month):
+            # Match the actual caption or reply before doing full normalization.
+            # Description and tag mentions alone do not constitute adoption.
+            visible = batch.filter(matching_text(pl.col("text")).str.contains_any(attribution.terms.implode()))
+            if visible.height:
+                results.append(attribution.attribute(prepare_documents(visible), month))
+        hits = pl.concat(results) if results else attribution.attribute(prepare_documents(batch.head(0)), month)
         temporary = path.with_suffix(".tmp")
         hits.write_parquet(temporary, compression="zstd")
         temporary.replace(path)
