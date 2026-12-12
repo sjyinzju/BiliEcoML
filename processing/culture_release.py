@@ -14,6 +14,8 @@ import polars as pl
 from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from sklearn.feature_extraction.text import TfidfVectorizer
+from scipy.sparse import csr_matrix
+from sklearn.preprocessing import normalize
 
 from processing.culture_corpus import compact, matching_text, normalized, raw_texts, text_expr, words
 from processing.culture_graph import embedding_center
@@ -106,16 +108,22 @@ class UsageAttribution:
     """Assign observed mentions using lexical and learned context examples."""
 
     def __init__(self, selected, membership, examples, embeddings):
-        self.links = (selected.group_by("term", "cluster").agg(pl.col("n").sum(), pl.col("start").min(),
-                                                              pl.col("end").max())
-                      .join(membership.group_by("term").agg(pl.col("n").sum().alias("all_uses")), on="term")
-                      .with_columns((pl.col("n") / pl.col("all_uses")).alias("purity")))
+        self.terms = selected["term"].unique().sort()
         self.inline = short_anchors(selected, membership)
-        self.terms = self.links["term"].unique().sort()
+        keys = ["term", "cluster"]
+        observed = membership.filter(pl.col("term").is_in(self.terms.implode()))
+        self.periods = observed.select(*keys, "start", "end", "n")
+        self.links = (observed.group_by(keys).agg(pl.col("n").sum())
+                      .with_columns((pl.col("n") / pl.col("n").sum().over("term")).alias("purity"))
+                      .join(examples.select(keys).unique(), on=keys, how="semi")
+                      .join(selected.select(keys).unique().with_columns(pl.lit(True).alias("selected")),
+                            on=keys, how="left"))
+        rivals = self.links.filter(pl.len().over("term") > 1)
+        competing = set(rivals["cluster"])
         self.matcher = BytesAhoCorasick([t.encode("utf-8") for t in self.terms], matchkind=MatchKind.LeftmostLongest)
         self.embeddings = embeddings
         self.mean_embedding = embedding_center(embeddings)
-        grouped = selected.group_by("cluster").agg("term")
+        grouped = self.links.group_by("cluster").agg("term")
         aliases = {c: sorted(set(t), key=len, reverse=True) for c, t in grouped.iter_rows()}
         clean = examples.select("cluster", "term", "text").unique().sort("cluster", "text", "term")
         contexts = []
@@ -135,7 +143,13 @@ class UsageAttribution:
             char, meaning = lexical[span], semantic[span]
             reference = (float(np.quantile(closest_context(char, meaning, char, meaning, calibrating=True), 0.25))
                          if count > 1 else 0.0)
-            self.profiles[cluster] = char, meaning, reference
+            # A single atypical quotation should not win the comparison
+            # between two senses. Represent each by its masked context centre.
+            centre = None
+            if cluster in competing:
+                centre = (normalize(csr_matrix(char.sum(axis=0))),
+                          normalize(meaning.sum(axis=0, keepdims=True)).ravel())
+            self.profiles[cluster] = char, meaning, reference, centre
             offset += count
 
     def semantic_contexts(self, texts):
@@ -151,8 +165,17 @@ class UsageAttribution:
                     projections[index] = context / length
         return projections
 
-    def attribute(self, docs, month):
-        hits = match_documents(docs, self.terms, self.matcher).filter("literal").join(self.links, on="term")
+    def month_links(self, month):
+        # Local support competes across accepted and rejected readings alike.
+        active = (self.periods.filter((pl.col("start") <= month) & (pl.col("end") >= month))
+                  .group_by("term", "cluster").agg(pl.sum("n").alias("local"))
+                  .with_columns(pl.sum("local").over("term").alias("total")))
+        return (self.links.join(active.select("term", "total").unique(), on="term", how="left")
+                .join(active.drop("total"), on=["term", "cluster"], how="left")
+                .with_columns(pl.col("local", "total").fill_null(0)))
+
+    def attribute(self, docs, links):
+        hits = match_documents(docs, self.terms, self.matcher).filter("literal").join(links, on="term")
         # When a longer expression dominates, require an explicit boundary.
         spaced = pl.concat_str(pl.lit(" "), text_expr(pl.col("text"), separated=True), pl.lit(" "))
         unit = pl.concat_str(pl.lit(" "), pl.col("term"), pl.lit(" "))
@@ -167,17 +190,22 @@ class UsageAttribution:
         clusters = hits["cluster"].to_numpy()
         ordered = np.argsort(clusters, kind="stable")
         boundaries = np.flatnonzero(np.diff(clusters[ordered])) + 1
+        similarity = np.zeros(len(context), dtype=np.float32)
         relative = np.zeros(len(context), dtype=np.float32)
         for order in np.split(ordered, boundaries):
-            ref_char, ref_meaning, reference = self.profiles[clusters[order[0]]]
+            ref_char, ref_meaning, reference, centre = self.profiles[clusters[order[0]]]
+            if centre is not None:
+                lex, vector = centre
+                similarity[order] = (char[order] @ lex.T).toarray().ravel() + meaning[order] @ vector
             relative[order] = closest_context(char[order], meaning[order], ref_char, ref_meaning) - reference
-        in_period = hits.select((pl.col("start") <= month) & (pl.col("end") >= month)).to_series().to_numpy()
-        lexical = hits["purity"].to_numpy()
-        affinity = relative + (lexical - 0.5) * np.where(in_period, 0.18, 0.06)
+        total = hits["total"].to_numpy()
+        lexical = (hits["local"].to_numpy() + hits["purity"].to_numpy()) / (total + 1)
+        base = (lexical - 0.5) * np.where(total > 0, 0.18, 0.06)
+        affinity = relative + np.maximum(base, 0)
         standalone = hits.select((pl.col("caption") == pl.col("term")).alias("standalone")).to_series().to_numpy()
         admissible = (affinity >= 0) | (standalone & (lexical > 0.5))
-        return (hits.with_columns(pl.Series("observed", admissible), pl.Series("affinity", affinity)).filter("observed")
-                .sort("affinity", descending=True).unique(["_doc", "term"], keep="first")
+        return (hits.with_columns(pl.Series("observed", admissible), pl.Series("affinity", similarity + base))
+                .sort("affinity", descending=True).unique(["_doc", "term"], keep="first").filter("selected", "observed")
                 .group_by("_doc", "cluster").agg(
                     pl.col("term").unique().sort().alias("variants"),
                     pl.col("bvid", "date", "channel", "category", "source_bvid", "origin").first()).drop("_doc"))
@@ -298,7 +326,7 @@ def replay_partitions(store, months, work, selected, samples):
     replay = work / "replay"
     replay.mkdir(exist_ok=True)
     selection = (work / "selected.parquet").stat()
-    version = f"contextual-boundary:{selection.st_mtime_ns}:{selection.st_size}"
+    version = f"dated-context:{selection.st_mtime_ns}:{selection.st_size}"
     epoch = replay / "selection.txt"
     if not epoch.is_file() or epoch.read_text(encoding="utf-8") != version:
         for previous in replay.glob("????-??.parquet"):
@@ -306,23 +334,32 @@ def replay_partitions(store, months, work, selected, samples):
         epoch.write_text(version, encoding="utf-8")
     terms = selected["term"].unique()
     short = terms.filter(terms.str.len_chars() == 2).to_list()
-    uses = (pl.scan_parquet(work / "membership.parquet").select("cluster", "term", "n")
+    uses = (pl.scan_parquet(work / "membership.parquet").select("cluster", "term", "n", "start", "end")
             .filter(pl.col("term").is_in(terms.implode()) | pl.col("term").str.contains_any(short))
             .collect(engine="streaming"))
     embeddings = KeyedVectors.load(str(work / "word2vec.kv"), mmap="r")
+    competing = (uses.filter(pl.col("term").is_in(terms.implode()))
+                 .join(selected.select("cluster"), on="cluster", how="anti")
+                 .select("term", "cluster").unique())
+    if competing.height:
+        other = (scan_cluster_examples(work, clusters=competing["cluster"].unique()).filter("literal")
+                 .join(competing.lazy(), on=["term", "cluster"], how="semi")
+                 .select(samples.columns).collect(engine="streaming"))
+        samples = pl.concat([samples, other])
     attribution = UsageAttribution(selected, uses, samples, embeddings)
     for month in months:
         path = replay / f"{month}.parquet"
         if path.is_file():
             continue
         results = []
+        links = attribution.month_links(month)
         for batch in raw_blocks(store, month):
             # Match the actual caption or reply before doing full normalization.
             # Description and tag mentions alone do not constitute adoption.
             visible = batch.filter(matching_text(pl.col("text")).str.contains_any(attribution.terms.implode()))
             if visible.height:
-                results.append(attribution.attribute(prepare_documents(visible), month))
-        hits = pl.concat(results) if results else attribution.attribute(prepare_documents(batch.head(0)), month)
+                results.append(attribution.attribute(prepare_documents(visible), links))
+        hits = pl.concat(results) if results else attribution.attribute(prepare_documents(batch.head(0)), links)
         temporary = path.with_suffix(".tmp")
         hits.write_parquet(temporary, compression="zstd")
         temporary.replace(path)
