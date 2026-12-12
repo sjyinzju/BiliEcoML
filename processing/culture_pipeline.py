@@ -31,7 +31,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "observed-contrast-pairs-v2"
+RELATION_FORMAT = "observed-contrast-pairs-v3"
 
 
 def archive_months(store):
@@ -199,43 +199,51 @@ def relation_stage(store, months, base, work, training, *, observations=None):
 
 
 def variant_links(forms):
-    """Propose links between independently measured pronunciations and recurring forms."""
+    """Compare recurring anchor phrases in the same slots, including phonetic variants."""
     def pronunciation_key(term):
-        reduced = "".join(char for char, run in groupby(term) if len(list(run)) == 1)
+        reduced = "".join(char for char, _ in groupby(term))
         return pronunciation(reduced if len(reduced) >= 4 else term)
 
     anchors = (forms.group_by("cluster").agg(
         pl.struct("term", "share", "window").sort_by(["n", "term"], descending=[True, False])
         .first().alias("anchor"))
         .unnest("anchor").with_columns(pl.col("term").str.len_chars().alias("letters"))
-        .filter(pl.col("letters") >= 4).collect(engine="streaming").lazy())
+        .filter(pl.col("letters") >= 4)
+        .with_columns(pl.col("window").n_unique().over("term").alias("periods"))
+        .collect(engine="streaming").lazy())
 
     def link_rows(pairs, similarity):
         anchor = pl.col("share") * pl.col("share_right")
-        return (pairs.filter((pl.col("window") != pl.col("window_right")) & (pl.col("term") != pl.col("term_right")))
+        recurring = pl.min_horizontal("periods", "periods_right") > 1
+        return (pairs.filter((pl.col("term") != pl.col("term_right"))
+                             & ((pl.col("window") != pl.col("window_right")) | recurring))
                 .select(pl.min_horizontal("cluster", "cluster_right").alias("left"),
                         pl.max_horizontal("cluster", "cluster_right").alias("right"),
-                        similarity.cast(pl.Float32).alias("lexical"), anchor.alias("anchor"),
+                        (similarity * recurring).cast(pl.Float32).alias("lexical"), anchor.alias("anchor"),
                         (anchor * similarity / pl.col("documents").log1p()).alias("importance")))
 
-    pronounced = anchors.with_columns(pl.col("term").map_elements(pronunciation_key, return_dtype=pl.String).alias("key"))
-    trailing = anchors.filter(pl.col("letters") > 4).with_columns(
-        pl.col("term").str.slice(0, pl.col("letters") - 1).alias("key"))
+    letters, term = pl.col("letters"), pl.col("term")
+    pronounced = anchors.with_columns(term.map_elements(pronunciation_key, return_dtype=pl.String).alias("key"))
+    # Leave one character out at the same position on both sides. Only repeated
+    # anchors can supply a variable slot; a coincidentally shared prefix cannot.
+    slots = (anchors.filter(pl.col("periods") > 1)
+             .with_columns(pl.int_ranges(0, letters).alias("pos")).explode("pos")
+             .with_columns(pl.struct("pos", term.str.slice(0, pl.col("pos")).alias("before"),
+                                     term.str.slice(pl.col("pos") + 1).alias("after")).hash().alias("key")))
     variations = []
-    for names, certainty in ((pronounced, pl.lit(1.0)), (trailing, (pl.col("letters") - 1) / pl.col("letters"))):
+    for names, certainty in ((pronounced, pl.lit(1.0)), (slots, (letters - 1) / letters)):
         keyed = names.with_columns(pl.len().over("key").alias("documents")).filter(pl.col("documents") > 1)
         same_key = keyed.join(names, on="key").filter(pl.col("cluster") < pl.col("cluster_right"))
         variations.append(link_rows(same_key, certainty))
 
-    # A shortened form must itself be an observed anchor. This keeps a generic prefix
-    # from connecting every longer expression that starts with it.
-    stems = (anchors.with_columns(pl.int_ranges(((pl.col("letters") + 1) // 2).clip(4), pl.col("letters"))
-                                  .alias("prefix_length"))
-             .explode("prefix_length").drop_nulls("prefix_length")
-             .with_columns(pl.col("term").str.slice(0, pl.col("prefix_length")).alias("key")))
-    short = anchors.with_columns(pl.col("term").alias("key"), pl.len().over("term").alias("documents"))
+    # Both the long and the short form must be observed as independent anchors.
+    stems = (anchors.with_columns(pl.int_ranges(((letters + 1) // 2).clip(4), letters).alias("width"))
+             .explode("width").drop_nulls("width")
+             .with_columns(pl.concat_list(term.str.head(pl.col("width")),
+                                          term.str.tail(pl.col("width"))).alias("key")).explode("key"))
+    short = anchors.with_columns(term.alias("key"), pl.len().over("term").alias("documents"))
     variations.append(link_rows(stems.join(short, on="key"),
-                                2 * pl.col("letters_right") / (pl.col("letters") + pl.col("letters_right"))))
+                                2 * pl.col("letters_right") / (letters + pl.col("letters_right"))))
     return (pl.concat(variations).group_by("left", "right")
             .agg(pl.col("lexical", "anchor", "importance").max()))
 
@@ -289,7 +297,7 @@ def cross_window_families(mapping, vectors, offset):
     del bridges
     for batch in variant_links(forms).collect_batches(chunk_size=140_000, engine="streaming"):
         left, right = batch["left"].to_numpy(), batch["right"].to_numpy()
-        bridge(batch, left, right, batch["anchor"].to_numpy() * (batch["lexical"].to_numpy() - 1))
+        bridge(batch, left, right, batch["anchor"].to_numpy() * batch["lexical"].to_numpy() ** 2)
     del centres
     if edges:
         left, right = np.concatenate(edges).T
