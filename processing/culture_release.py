@@ -347,6 +347,7 @@ def replay_partitions(store, months, work, selected, samples):
                  .select(samples.columns).collect(engine="streaming"))
         samples = pl.concat([samples, other])
     attribution = UsageAttribution(selected, uses, samples, embeddings)
+    patterns = attribution.terms.to_list()
     for month in months:
         path = replay / f"{month}.parquet"
         if path.is_file():
@@ -356,7 +357,7 @@ def replay_partitions(store, months, work, selected, samples):
         for batch in raw_blocks(store, month):
             # Match the actual caption or reply before doing full normalization.
             # Description and tag mentions alone do not constitute adoption.
-            visible = batch.filter(matching_text(pl.col("text")).str.contains_any(attribution.terms.implode()))
+            visible = batch.filter(matching_text(pl.col("text")).str.contains_any(patterns))
             if visible.height:
                 results.append(attribution.attribute(prepare_documents(visible), links))
         hits = pl.concat(results) if results else attribution.attribute(prepare_documents(batch.head(0)), links)
