@@ -2,7 +2,6 @@
 
 import argparse
 from collections import Counter
-from itertools import groupby
 import json
 from os import environ
 from pathlib import Path
@@ -20,8 +19,8 @@ from processing.culture_classifier import (
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
-    cluster_uses, collect_uses, density_partition, learn_embeddings, pronunciation, relation_training,
-    relative_degree, usage_rates, variation_slots,
+    cluster_uses, collect_uses, density_partition, learn_embeddings, relation_training,
+    relative_degree, usage_rates,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -33,7 +32,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "dated-uses-family-holdout"
+RELATION_FORMAT = "dated-community-support"
 
 
 def archive_months(store):
@@ -204,57 +203,30 @@ def relation_stage(store, months, base, work, training, *, observations=None):
     combine_windows(results, work)
 
 
-def variant_links(forms):
-    """Compare distinct anchors first, then expand each lexical link to its observed windows."""
-    def pronunciation_key(term):
-        reduced = "".join(char for char, _ in groupby(term))
-        return pronunciation(reduced if len(reduced) >= 4 else term)
-
-    anchors = (forms.group_by("cluster").agg(
-        pl.struct("term", "share", "window").sort_by(["n", "term"], descending=[True, False])
-        .first().alias("anchor")).unnest("anchor").filter(pl.col("term").str.len_chars() >= 4)
-        .collect(engine="streaming").lazy())
-    # A form can lead its own group once and recur inside other groups.
-    # Count its observed windows, including uses as a secondary form.
-    observed = (forms.filter(pl.col("term").str.len_chars() >= 4).group_by("term")
-                .agg(pl.col("window").n_unique().alias("periods")))
-    terms = (anchors.group_by("term").agg(pl.len().alias("uses")).join(observed, on="term")
-             .with_columns(pl.col("term").str.len_chars().alias("letters")).collect(engine="streaming")
-             .with_row_index("id").lazy())
-    letters, term = pl.col("letters"), pl.col("term")
-    pronounced = terms.with_columns(term.map_elements(pronunciation_key, return_dtype=pl.String).alias("key"))
-    slots = variation_slots(terms.filter(pl.col("periods") > 1))
-    links = []
-    for names, certainty in ((pronounced, pl.lit(1.0)), (slots, (letters - 1) / letters)):
-        keys = (names.select("id", "uses", "letters", "key").filter(pl.len().over("key") > 1)
-                .with_columns(pl.col("uses").sum().over("key").alias("documents")).collect(engine="streaming").lazy())
-        links.append(keys.join(keys.select("key", "id"), on="key").filter(pl.col("id") < pl.col("id_right"))
-                     .select("id", "id_right", "documents", certainty.alias("similarity")))
-
-    stems = (terms.select("id", "letters", "term").filter(letters > 4)
-             .with_columns(pl.int_ranges(((letters + 1) // 2).clip(4), letters).alias("width"))
-             .explode("width").with_columns(pl.concat_list(term.str.head(pl.col("width")),
-                                                          term.str.tail(pl.col("width"))).alias("key"))
-             .explode("key").select("id", "letters", "key"))
-    short = terms.select("id", term.alias("key"), pl.col("uses").alias("documents"), "letters")
-    links.append(stems.join(short, on="key")
-                 .select(pl.min_horizontal("id", "id_right").alias("id"),
-                         pl.max_horizontal("id", "id_right").alias("id_right"), "documents",
-                         (2 * pl.col("letters_right") / (letters + pl.col("letters_right"))).alias("similarity")))
-
-    confidence = pl.col("similarity") / pl.col("documents").log1p()
-    distinct = (pl.concat(links).group_by("id", "id_right").agg(
-        pl.col("similarity").max(), confidence.max().alias("confidence")))
-    occurrences = anchors.join(terms.select("term", "periods", "id"), on="term").drop("term")
-    pairs = (distinct.join(occurrences, on="id")
-             .join(occurrences.rename({"id": "id_right"}), on="id_right"))
-    recurring = pl.min_horizontal("periods", "periods_right") > 1
-    share = pl.col("share") * pl.col("share_right")
-    return (pairs.filter((pl.col("window") != pl.col("window_right")) | recurring)
-            .select(pl.min_horizontal("cluster", "cluster_right").alias("left"),
-                    pl.max_horizontal("cluster", "cluster_right").alias("right"),
-                    (pl.col("similarity") * recurring).cast(pl.Float32).alias("lexical"),
-                    share.alias("anchor"), (share * pl.col("confidence")).alias("importance")))
+def variant_links(uses):
+    """Carry the association learned in joint windows to other uses of the same senses."""
+    # A dominant form can share a local community with another spelling
+    # that leads elsewhere. Use their observed co-membership, not character overlap.
+    forms = (uses.with_columns(pl.struct("expression", "sense").hash().alias("key"))
+             .select("key", "window", "cluster", "share", "specificity")
+             .with_columns(pl.col("window").n_unique().over("key").alias("periods")))
+    leading = forms.filter(pl.col("share") == pl.col("share").max().over("cluster"))
+    together = (leading.select("cluster", "key", "periods")
+                .join(forms.select("cluster", "key", "periods", "window"), on="cluster")
+                .filter(pl.col("key") != pl.col("key_right"))
+                .group_by(pl.min_horizontal("key", "key_right").alias("first"),
+                          pl.max_horizontal("key", "key_right").alias("second"))
+                .agg((pl.col("window").n_unique() / pl.min_horizontal("periods", "periods_right")
+                      .first()).cast(pl.Float32).alias("support")))
+    # Each side must have led an actual community at least once.
+    anchors = leading.drop("periods", "window")
+    pairs = (together.join(anchors, left_on="first", right_on="key")
+             .join(anchors, left_on="second", right_on="key")
+             .filter(pl.col("cluster") != pl.col("cluster_right")))
+    mass = pl.col("share") * pl.col("share_right")
+    return pairs.select(pl.col("cluster").alias("left"), pl.col("cluster_right").alias("right"),
+                        (mass * pl.col("support") * pl.min_horizontal("specificity", "specificity_right")).alias("anchor"),
+                        (mass * pl.col("support")).sqrt().alias("importance"))
 
 
 def group_components(size, left, right, weights, resolution, exact):
@@ -335,8 +307,10 @@ def cross_window_families(mapping, vectors, offset):
 
     # A repeated, intact phrase may travel to very different contexts. Use
     # the overlap of its two volume shares to preserve this link across time.
+    senses = []
     for part in bridges.partition_by("block", include_key=False):
-        uses = usage_senses(part).lazy()
+        senses.append(usage_senses(part))
+        uses = senses[-1].lazy()
         pairs = (uses.join(uses.drop("specificity"), on=["expression", "sense"])
                  .filter(pl.col("window") < pl.col("window_right"))
                  .with_columns((pl.col("share") * pl.col("share_right")).alias("anchor"))
@@ -348,10 +322,10 @@ def cross_window_families(mapping, vectors, offset):
             bridge(batch, left, right, batch["anchor"].to_numpy())
     del bridges
     exact = sum(map(len, weights))
-    for batch in variant_links(forms).collect_batches(chunk_size=140_000, engine="streaming"):
+    for batch in variant_links(pl.concat(senses).lazy()).collect_batches(chunk_size=140_000, engine="streaming"):
         left, right = batch["left"].to_numpy(), batch["right"].to_numpy()
-        bridge(batch, left, right, batch["anchor"].to_numpy() * batch["lexical"].to_numpy() ** 2)
-    del centres
+        bridge(batch, left, right, batch["anchor"].to_numpy())
+    del centres, senses
     if edges:
         left, right = np.concatenate(edges).T
         weights = np.concatenate(weights)
