@@ -402,13 +402,14 @@ def classify(structured, contextual, matches):
     labels = [row["label"] for row in cases]
     counts = Counter(labels)
     y = np.array([kind in POSITIVE for kind in labels])
-    # Give rarer kinds (notably participatory trends) more influence within
-    # their class while retaining the weight of the sampled open negatives.
+    # Balance the two bootstrap masses without discarding open negatives.
+    # Within each class, use square-root frequencies to retain rare trends.
     weights = np.asarray([counts[kind] ** -0.5 for kind in labels])
     for group in (y, ~y):
         weights[group] /= weights[group].mean()
+    weights[y] *= np.count_nonzero(~y) / np.count_nonzero(y)
     data = np.c_[structured[ids], contextual[ids]]
-    forest = RandomForestClassifier(n_estimators=320, n_jobs=5, max_features=0.33,
+    forest = RandomForestClassifier(n_estimators=360, n_jobs=5, max_samples=1.0,
                                     random_state=3111, oob_score=True)
     forest.fit(data, y, sample_weight=weights)
     # Store the positive vote and its trend component together. Each observation
@@ -436,26 +437,41 @@ def classify(structured, contextual, matches):
     return scores, np.where(classes, "潮流", "热梗"), (forest, votes), dict(counts)
 
 
-def choose_cutoff(validation, scores, training, forest):
+def choose_cutoff(validation, scores, training, forest, calibration=None):
     # Use held-out trees for actual open candidates, including formerly high-scoring errors.
     cases = training_instances(training)
     out_of_bag = {row["cluster"]: float(p) for row, p in zip(cases, forest.oob_decision_function_[:, 1])}
     points = [(out_of_bag[row["cluster"]], row["label"] in POSITIVE) for row in cases if row.get("source")]
     judged = {r["cluster"]: out_of_bag.get(r["cluster"], float(scores[r["cluster"]]))
               for r in validation if r["cluster"] is not None}
-    observed = set(judged.values())
-    observed.update(p for p, _ in points)
+    # In a stratified audit, each judgement represents population / sample
+    # size candidates. Hard cases alone cannot estimate deployment precision.
+    bands = defaultdict(list)
+    for row in calibration or ():
+        bands[row["floor"]].append(row)
+    if bands:
+        observed = set(bands)
+        points = [(floor, row["positive"], row["population"] / len(sample))
+                  for floor, sample in bands.items() for row in sample]
+    else:
+        observed = set(judged.values()) | {p for p, _ in points}
+        points = [(p, y, 1) for p, y in points]
     trials = []
     for boundary in observed:
         result = metrics(validation, judged, boundary)
         precision, recall = result["precision"] or 0.0, result["recall"] or 0.0
         if points:
-            proposed = [y for p, y in points if p >= boundary]
-            precision = min(precision, sum(proposed) / max(1, len(proposed)))
-            result["case_oob_precision"] = sum(proposed) / max(1, len(proposed))
-            result["case_oob_selected"] = len(proposed)
+            proposed = [(y, w) for p, y, w in points if p >= boundary]
+            estimate = sum(y * w for y, w in proposed) / max(1, sum(w for _, w in proposed))
+            precision = estimate if bands else min(precision, estimate)
+            method = "calibration" if bands else "case_oob"
+            result[f"{method}_precision"] = estimate
+            result[f"{method}_selected"] = len(proposed)
         balance = 1.49 * precision * recall / max(1e-12, 0.49 * precision + recall)
-        trials.append(((precision >= 0.90, balance, recall, precision), boundary, result))
+        # Maximize coverage at the required precision when a population
+        # sample is available. A single correct hard case is not a work point.
+        eligible = bool(bands) and precision >= 0.90
+        trials.append(((eligible, -boundary if eligible else balance, recall, precision), boundary, result))
     _, boundary, result = max(trials)
     return boundary, result, judged
 

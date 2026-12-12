@@ -1,0 +1,420 @@
+{
+  "sample": [
+    {
+      "cluster": 686471,
+      "term": "广西科目三",
+      "positive": true,
+      "reason": "学校晚会和日常场景复刻扭胯翻脚舞"
+    },
+    {
+      "cluster": 280038,
+      "term": "异世相遇",
+      "positive": true,
+      "reason": "把联动暗号搬进其他作品接话改词"
+    },
+    {
+      "cluster": 711516,
+      "term": "潘周聃",
+      "positive": true,
+      "reason": "复刻点名甩头转身动作"
+    },
+    {
+      "cluster": 1357634,
+      "term": "爸爸的雷达",
+      "positive": true,
+      "reason": "儿歌雷达段落被改编成音轨"
+    },
+    {
+      "cluster": 659103,
+      "term": "全国各地来上分",
+      "positive": true,
+      "reason": "各地接力展示家乡为当地上分"
+    },
+    {
+      "cluster": 485601,
+      "term": "印度运镜",
+      "positive": true,
+      "reason": "用重复推拉摇移戏仿夸张反应"
+    },
+    {
+      "cluster": 388562,
+      "term": "拿来吧你",
+      "positive": true,
+      "reason": "把伸手索取时的说法搬进各类场景"
+    },
+    {
+      "cluster": 656936,
+      "term": "你是我的神",
+      "positive": true,
+      "reason": "把追星赞叹换对象夸人"
+    },
+    {
+      "cluster": 195656,
+      "term": "黑人抬棺",
+      "positive": true,
+      "reason": "把抬棺配乐接到不同失败画面"
+    },
+    {
+      "cluster": 305767,
+      "term": "血压上来了",
+      "positive": true,
+      "reason": "以身体反应夸张表达观看挫败感"
+    },
+    {
+      "cluster": 670951,
+      "term": "哇酷哇酷",
+      "positive": true,
+      "reason": "用动画角色相同的语气表示期待"
+    },
+    {
+      "cluster": 1043999,
+      "term": "咖啡冲不冲",
+      "positive": true,
+      "reason": "咖啡问答衍生合唱和卡点舞"
+    },
+    {
+      "cluster": 2262945,
+      "term": "labubu开箱",
+      "positive": true,
+      "reason": "买到玩偶后晒拆盒和抽取反应"
+    },
+    {
+      "cluster": 362530,
+      "term": "华强买瓜",
+      "positive": true,
+      "reason": "不同角色重演试瓜问答"
+    },
+    {
+      "cluster": 5231645,
+      "term": "百日速写挑战",
+      "positive": true,
+      "reason": "连续百日打卡展示画技变化"
+    },
+    {
+      "cluster": 1369802,
+      "term": "酱香拿铁",
+      "positive": true,
+      "reason": "跨作者尝鲜、晒反应和跨品类模仿"
+    },
+    {
+      "cluster": 1491139,
+      "term": "米饭仙人",
+      "positive": true,
+      "reason": "模仿吃饭比例并挑战同款饮食"
+    },
+    {
+      "cluster": 1262414,
+      "term": "特种兵式",
+      "positive": true,
+      "reason": "紧凑行程调侃延伸到其他活动"
+    },
+    {
+      "cluster": 2627946,
+      "term": "jump翻跳",
+      "positive": true,
+      "reason": "各练习室复刻同一编舞"
+    },
+    {
+      "cluster": 1424819,
+      "term": "哈基米音乐",
+      "positive": true,
+      "reason": "反复用拟声音节改唱其他旋律"
+    },
+    {
+      "cluster": 5523926,
+      "term": "月薪喵",
+      "positive": true,
+      "reason": "猫咪表情衍生像素画和动画"
+    },
+    {
+      "cluster": 5711562,
+      "term": "哈兰德之歌",
+      "positive": true,
+      "reason": "球员主题歌延伸到卡点和舞蹈"
+    },
+    {
+      "cluster": 2449569,
+      "term": "上海规则怪谈",
+      "positive": true,
+      "reason": "借城市地标编写游戏化生存规则"
+    },
+    {
+      "cluster": 386190,
+      "term": "我命由我不由天",
+      "positive": true,
+      "reason": "把角色台词用于改命和逆袭情境"
+    },
+    {
+      "cluster": 1351912,
+      "term": "曹操盖饭",
+      "positive": true,
+      "reason": "用三国用餐桥段换人重剪"
+    },
+    {
+      "cluster": 4088246,
+      "term": "爱你老己",
+      "positive": true,
+      "reason": "像对朋友一样称呼自己并表达关爱"
+    },
+    {
+      "cluster": 80495,
+      "term": "鼠鼠我啊",
+      "positive": true,
+      "reason": "把自己比作小鼠并模仿委屈口吻"
+    },
+    {
+      "cluster": 789511,
+      "term": "食不食油饼",
+      "positive": true,
+      "reason": "以食物名谐写质问"
+    },
+    {
+      "cluster": 803136,
+      "term": "嘎子偷狗",
+      "positive": true,
+      "reason": "改写偷狗桥段与人物关系"
+    },
+    {
+      "cluster": 1447872,
+      "term": "班味",
+      "positive": true,
+      "reason": "把上班疲惫说成气味并衍生去班味"
+    },
+    {
+      "cluster": 107517,
+      "term": "希望人没事",
+      "positive": false,
+      "reason": "真实事故祈愿和戏谑反应混群"
+    },
+    {
+      "cluster": 121831,
+      "term": "接化发",
+      "positive": true,
+      "reason": "动作口令衍生改编和卡点"
+    },
+    {
+      "cluster": 1202266,
+      "term": "长鼻狗",
+      "positive": true,
+      "reason": "长鼻狗与车座子比喻对应同一动画形象，有多种改编"
+    },
+    {
+      "cluster": 398845,
+      "term": "鸡汤来喽",
+      "positive": true,
+      "reason": "端汤台词的近音写法和角色再演"
+    },
+    {
+      "cluster": 2013911,
+      "term": "跺脚变装",
+      "positive": true,
+      "reason": "踏地卡点换装复刻"
+    },
+    {
+      "cluster": 1670525,
+      "term": "阿玛特拉斯",
+      "positive": true,
+      "reason": "动画招式被谐写并搬到其他作品"
+    },
+    {
+      "cluster": 1343781,
+      "term": "岁月史书",
+      "positive": true,
+      "reason": "把改写历史的道具名用作篡改往事的动词"
+    },
+    {
+      "cluster": 988617,
+      "term": "雪豹闭嘴",
+      "positive": true,
+      "reason": "雪豹对话被移到其他角色"
+    },
+    {
+      "cluster": 471779,
+      "term": "三回啊三回",
+      "positive": true,
+      "reason": "把次数台词接到具体事件上"
+    },
+    {
+      "cluster": 1107323,
+      "term": "阳光开朗大男孩",
+      "positive": true,
+      "reason": "角色歌词替换及手书改编"
+    },
+    {
+      "cluster": 487065,
+      "term": "你让我陷入疯狂",
+      "positive": true,
+      "reason": "替换让人疯狂的对象重写原句"
+    },
+    {
+      "cluster": 201642,
+      "term": "你是了解我的",
+      "positive": true,
+      "reason": "用熟人辩解的电影台词轮流接话"
+    },
+    {
+      "cluster": 656640,
+      "term": "你二臂吧",
+      "positive": true,
+      "reason": "谐写反问配给不同角色"
+    },
+    {
+      "cluster": 1429954,
+      "term": "晚安大小姐",
+      "positive": true,
+      "reason": "管家晚安歌衍生舞蹈和换人版"
+    },
+    {
+      "cluster": 482510,
+      "term": "大肠包小肠",
+      "positive": true,
+      "reason": "用食物押韵调侃无常遭遇，衍生换词"
+    },
+    {
+      "cluster": 3909673,
+      "term": "阿米嘎蒂朵喵喵",
+      "positive": true,
+      "reason": "猫叫空耳和歌曲混编"
+    },
+    {
+      "cluster": 4380658,
+      "term": "疯狂的鸽子",
+      "positive": true,
+      "reason": "游戏玩法衍生动物及角色仿作"
+    },
+    {
+      "cluster": 248152,
+      "term": "cheems",
+      "positive": true,
+      "reason": "同一柴犬形象跨题材编成小剧场"
+    },
+    {
+      "cluster": 789171,
+      "term": "你干嘛哈哈哎呦",
+      "positive": true,
+      "reason": "跨作品复读带笑声的语气词"
+    },
+    {
+      "cluster": 4777199,
+      "term": "公瑾爆蛋",
+      "positive": true,
+      "reason": "多位作者复刻同款菜品"
+    },
+    {
+      "cluster": 530586,
+      "term": "很蓝的啦",
+      "positive": true,
+      "reason": "把很难谐写成颜色调侃困境"
+    },
+    {
+      "cluster": 568237,
+      "term": "甲乙刻唐",
+      "positive": true,
+      "reason": "广告片段被混剪进其他剧情"
+    },
+    {
+      "cluster": 119599,
+      "term": "淡黄的长裙",
+      "positive": true,
+      "reason": "舞台说唱衍生改词和谐写"
+    },
+    {
+      "cluster": 347408,
+      "term": "zood",
+      "positive": true,
+      "reason": "戏仿歌曲被翻唱并替换演出角色"
+    },
+    {
+      "cluster": 921722,
+      "term": "只因只因",
+      "positive": true,
+      "reason": "重复式谐音用于改词和电音混剪"
+    },
+    {
+      "cluster": 1239671,
+      "term": "你来真的啊",
+      "positive": false,
+      "reason": "真实惊讶反问占比大，和少数台词借用混群"
+    },
+    {
+      "cluster": 262047,
+      "term": "原来你也玩原神",
+      "positive": true,
+      "reason": "玩家相认的广告词被跨场景复述"
+    },
+    {
+      "cluster": 735707,
+      "term": "赛博丁真",
+      "positive": false,
+      "reason": "科技作者调侃与多个人物称呼混群"
+    },
+    {
+      "cluster": 962218,
+      "term": "爷们儿要战斗",
+      "positive": true,
+      "reason": "用同一唱段翻跳并改人物"
+    },
+    {
+      "cluster": 1337192,
+      "term": "哈基米哈基米",
+      "positive": true,
+      "reason": "拟声音节连唱改编成不同旋律"
+    }
+  ],
+  "mismatches": [
+    {
+      "cluster": 80781,
+      "phenomenon_id": "BCa0bec99f0a114c",
+      "term": "口罩妆",
+      "reason": "群内高频片段为口罩不，混有大量口罩日常讨论"
+    },
+    {
+      "cluster": 3794123,
+      "phenomenon_id": "BC0131e7b58e17ff",
+      "term": "大展鸿图",
+      "reason": "歌曲名混入汽车推广，接歌和歌词仿作没有集中成群"
+    },
+    {
+      "cluster": 921616,
+      "phenomenon_id": "BCf514aa9e3a0863",
+      "term": "苏超",
+      "reason": "联赛报道与同名赛事混群，城市调侃未独立成群"
+    },
+    {
+      "cluster": 1045987,
+      "phenomenon_id": "BCc4e941868ec9e6",
+      "term": "围炉煮茶",
+      "reason": "商品销售标题主导，真实聚会与器具投放混在一起"
+    },
+    {
+      "cluster": 1497649,
+      "phenomenon_id": "BC0ff1798ec80f1d",
+      "term": "武BOT",
+      "reason": "两年不同春晚节目与演出报道合并，功夫复演不集中"
+    },
+    {
+      "cluster": 494226,
+      "phenomenon_id": "BC7c5548fed980cf",
+      "term": "刘庸干净又卫生",
+      "reason": "主要是作者账号和近况报道，未分出被借用的口头禅"
+    },
+    {
+      "cluster": 1625328,
+      "phenomenon_id": "BCbe97018bfeedf0",
+      "term": "机器人扭秧歌",
+      "reason": "以节目原作及新闻为主，未独立识别模仿手绢的作品"
+    },
+    {
+      "cluster": 73224,
+      "phenomenon_id": "BCc6a8d14f8fe149",
+      "term": "刘敏涛《红色高跟鞋》",
+      "reason": "集中在原舞台直拍和转发，未分出表情模仿"
+    },
+    {
+      "cluster": 398531,
+      "phenomenon_id": "BC263204ce78a455",
+      "term": "水花消失术",
+      "reason": "跳水赛事报道和训练集锦主导，跨场景借用很少"
+    }
+  ]
+}

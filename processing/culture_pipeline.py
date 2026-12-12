@@ -363,9 +363,24 @@ def combine_windows(windows, work):
     buffer.replace(target)
 
 
-def classification_stage(work, training, validation, *, store, inventory, background):
-    mapping = pl.read_parquet(work / "membership.parquet").sort("node")
-    quotes = scan_cluster_examples(work)
+def phenomenon_uses(work):
+    """A peripheral expression belongs to the group where it is most prevalent.
+
+    Keep a local main form even when another sense dominates elsewhere. This
+    preserves independent usages of one spelling across periods.
+    """
+    mapping = pl.read_parquet(work / "membership.parquet")
+    forms = mapping.group_by("cluster", "term").agg(pl.col("n").sum())
+    n = pl.col("n")
+    background = forms.filter((n < n.max().over("term")) & (n < n.max().over("cluster"))).drop("n")
+    members = (mapping.join(background, on=["cluster", "term"], how="anti")
+               .sort("node").drop("node").with_row_index("node"))
+    uses = scan_cluster_examples(work).join(background.lazy(), on=["cluster", "term"], how="anti")
+    return members, uses
+
+
+def classification_stage(work, training, validation, *, store, inventory, background, calibration=None):
+    mapping, quotes = phenomenon_uses(work)
     aligned = align(training + validation, mapping, quotes)
     validation_rows = aligned[len(training):]
     # The full refit uses the workbook as supervision. Its development scores
@@ -379,7 +394,7 @@ def classification_stage(work, training, validation, *, store, inventory, backgr
                        adoption_features(mapping, len(matrix), pl.concat(list(adoption_examples(store))))]
     print(f"Forest training and scoring for {len(matrix):,} communities", flush=True)
     scores, kinds, forest, label_counts = classify(matrix, contextual, train)
-    cutoff, result, judged = choose_cutoff(validation_rows, scores, train, forest[0])
+    cutoff, result, judged = choose_cutoff(validation_rows, scores, train, forest[0], calibration)
     chosen = candidates_table(mapping, scores, kinds, cutoff)
     keyed = pl.DataFrame({"cluster": np.arange(len(scores), dtype=np.int32), "score": scores, "type": kinds})
     keyed.write_parquet(work / "predictions.parquet")
@@ -400,11 +415,13 @@ def draw_audit_sample(work):
     ids = pl.Series("cluster", sorted(final_audit_ids(selected)), dtype=pl.Int32)
     lookup = ids.to_frame().lazy()
     scores = pl.scan_parquet(work / "predictions.parquet").join(lookup, on="cluster", how="semi")
-    terms = (pl.scan_parquet(work / "membership.parquet").join(lookup, on="cluster", how="semi")
+    members = pl.scan_parquet(work / "selected.parquet").join(lookup, on="cluster", how="semi")
+    terms = (members
              .group_by("cluster", "term").agg(pl.col("n").sum(), pl.col("year").min())
              .sort("n", descending=True).group_by("cluster")
              .agg(pl.struct("term", "n", "year").head(10).alias("terms")))
     quotes = (scan_cluster_examples(work, clusters=ids)
+              .join(members.select("cluster", "term"), on=["cluster", "term"], how="semi")
               .select("cluster", "bvid", "date", "text", "term", "channel", "literal", "order")
               .sort(["literal", "order"], descending=[True, False]).unique(["cluster", "bvid"], maintain_order=True)
               .group_by("cluster", "channel").head(4).group_by("cluster")
@@ -415,16 +432,21 @@ def draw_audit_sample(work):
         json.dumps(samples, ensure_ascii=False, default=str, indent=2), encoding="utf-8")
 
 
-def evaluate(work, known, independent):
-    mapping = pl.read_parquet(work / "membership.parquet").sort("node")
+def evaluate(work, known, independent, mismatches):
+    mapping, quotes = phenomenon_uses(work)
     selected = pl.read_parquet(work / "selected.parquet")
-    quotes = scan_cluster_examples(work)
     scores = pl.read_parquet(work / "predictions.parquet").sort("cluster")["score"].to_numpy()
     summary = json.loads((work / "validation.json").read_text(encoding="utf-8"))
     chosen = set(selected["cluster"])
     found = set()
     for name, labels in (("workbook", known), ("independent", independent)):
         called = align(labels, mapping, quotes)
+        # A verified mismatch changes only the correspondence with the
+        # workbook. Preserve the predictions and the independent evaluation.
+        if name == "workbook":
+            summary["automatic_alignment"] = metrics(called, scores, summary["cutoff"])
+            rejected = {item["cluster"] for item in mismatches}
+            called = [dict(row, cluster=None) if row["cluster"] in rejected else row for row in called]
         summary[name] = metrics(called, scores, summary["cutoff"])
         if name == "workbook":
             families = {}
@@ -447,6 +469,7 @@ def main():
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--independent", type=Path)
     parser.add_argument("--hard-cases", type=Path)
+    parser.add_argument("--calibration", type=Path, help="入选概率分层随机抽查的判定记录")
     parser.add_argument("--audit", type=Path)
     args = parser.parse_args()
     check_results = args.publish or args.independent is not None or args.audit is not None
@@ -462,7 +485,8 @@ def main():
                              or saved_format(work, "relation") != RELATION_FORMAT):
             parser.error("当前工作区需要重新运行自主发现并完成评价。")
         chosen = pl.read_parquet(work / "selected.parquet", columns=["cluster"])["cluster"].unique()
-        audited = load_partition(args.audit)
+        review = load_partition(args.audit)
+        audited = review["sample"]
         identifiers = {row["cluster"] for row in audited}
         if (not audited or len(identifiers) != len(audited) or identifiers != final_audit_ids(chosen)
                 or any(type(row.get("positive")) is not bool for row in audited)):
@@ -471,7 +495,7 @@ def main():
         accuracy = correct / len(audited)
         records = [row for file in files for row in load_partition(file)]
         independent = load_partition(args.independent)
-        summary, found = evaluate(work, records, independent)
+        summary, found = evaluate(work, records, independent, review.get("mismatches", ()))
         summary["audit"] = {"size": len(audited), "correct": correct, "accuracy": accuracy}
         (work / "final_metrics.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False), flush=True)
@@ -495,7 +519,8 @@ def main():
     inventory = base / "full" / "inventory.parquet"
     classification_stage(work, [*train, *supplements], validation,
                          store=store, inventory=inventory if inventory.is_file() else work / "inventory.parquet",
-                         background=expression_history(base, months))
+                         background=expression_history(base, months),
+                         calibration=load_partition(args.calibration) if args.calibration else None)
     if args.preset == "full":
         draw_audit_sample(work)
 
