@@ -610,10 +610,10 @@ def link_features(a, b, terms, volumes, text, embeddings, profiles, shared, same
     ]).astype(np.float32)
 
 
-def degree_pressure(left, right, size):
+def relative_degree(left, right, size):
     degree = np.bincount(left, minlength=size) + np.bincount(right, minlength=size)
     typical = max(1, np.log1p(np.median(degree)))
-    return np.maximum(1, (np.log1p(degree) / typical) ** 0.25)
+    return np.maximum(1, np.log1p(degree) / typical)
 
 
 def density_partition(size, left, right, weights, reference, pressure):
@@ -666,7 +666,7 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned):
         weights[base:stop] = predictor.predict_proba(features(a, b))[:, 1]
     # Competing plausible meanings create ambiguity. Rejected background neighbours do not.
     strong = weights >= reference
-    pressure = degree_pressure(left[strong], right[strong], nodes.height)
+    pressure = relative_degree(left[strong], right[strong], nodes.height) ** 0.25
     membership = density_partition(nodes.height, left, right, weights, reference, pressure)
     cohesion = community_features(membership, left, right, weights, same_utterance)
     print(f"{membership.max() + 1:,} communities, {counts['same_pairs']:,} learned same-phenomenon pairs; density {reference:.4f}", flush=True)

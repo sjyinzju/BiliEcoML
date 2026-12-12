@@ -21,8 +21,8 @@ from processing.culture_classifier import (
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
-    cluster_uses, collect_uses, degree_pressure, density_partition, learn_embeddings, pronunciation, relation_training,
-    usage_rates, variation_slots,
+    cluster_uses, collect_uses, density_partition, learn_embeddings, pronunciation, relation_training,
+    relative_degree, usage_rates, variation_slots,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -34,7 +34,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "observed-uses-family-holdout-v4"
+RELATION_FORMAT = "observed-uses-family-holdout-v5"
 
 
 def archive_months(store):
@@ -250,9 +250,19 @@ def variant_links(forms):
                     share.alias("anchor"), (share * pl.col("confidence")).alias("importance")))
 
 
-def group_components(size, left, right, weights, resolution):
+def group_components(size, left, right, weights, resolution, exact):
     """Leiden CPM separates over disconnected components. Keep complete components together."""
-    pressure = degree_pressure(left, right, size)
+    # An extension such as a date may compete with thousands of spellings.
+    # Only propose an approximate bridge if its gain beats this competition.
+    # An observed identical spelling still contributes its entire weight.
+    competition = relative_degree(left, right, size)
+    pressure = competition ** 0.25
+    keep = np.ones(len(weights), dtype=bool)
+    for start in range(exact, len(weights), 4_000_000):
+        part = slice(start, start + 4_000_000)
+        keep[part] = weights[part] > resolution * competition[left[part]] * competition[right[part]]
+    left, right, weights = left[keep], right[keep], weights[keep]
+    del keep, competition
     network = csr_matrix((np.ones(len(left), dtype=bool), (left, right)), shape=(size, size))
     _, roots = connected_components(network, directed=False)
     del network
@@ -329,6 +339,7 @@ def cross_window_families(mapping, vectors, offset):
             left, right = batch["cluster"].to_numpy(), batch["cluster_right"].to_numpy()
             bridge(batch, left, right, batch["anchor"].to_numpy())
     del bridges
+    exact = sum(map(len, weights))
     for batch in variant_links(forms).collect_batches(chunk_size=140_000, engine="streaming"):
         left, right = batch["left"].to_numpy(), batch["right"].to_numpy()
         bridge(batch, left, right, batch["anchor"].to_numpy() * batch["lexical"].to_numpy() ** 2)
@@ -339,7 +350,7 @@ def cross_window_families(mapping, vectors, offset):
         del edges
         resolution = max(np.finfo(np.float32).eps, noise.sum() / max(1, len(noise))
                          * total_importance / comparisons)
-        family = group_components(offset, left, right, weights, resolution)
+        family = group_components(offset, left, right, weights, resolution, exact)
     return family
 
 
