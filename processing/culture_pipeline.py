@@ -416,20 +416,15 @@ def phenomenon_uses(work, *, frozen=False):
 
 def classification_stage(work, training, validation, *, store, inventory, background, calibration=None):
     mapping, quotes = phenomenon_uses(work)
+    matrix = np.load(feature_path(work), mmap_mode="r")
+    context, mismatches = usage_context_features(work, mapping, len(matrix))
+    mismatches.write_parquet(work / "context_mismatches.parquet")
+    mapping, quotes = remove_background(mapping, quotes, mismatches)
     aligned = align(training + validation, mapping, quotes)
     validation_rows = aligned[len(training):]
     # The full refit uses the workbook as supervision. Its development scores
     # use out-of-bag votes. The independent archive is opened only in evaluate.
     train = aligned if work.name == "full" else aligned[:len(training)]
-    matrix = np.load(feature_path(work), mmap_mode="r")
-    context, mismatches = usage_context_features(work, mapping, len(matrix))
-    mismatches.write_parquet(work / "context_mismatches.parquet")
-    mapping, quotes = remove_background(mapping, quotes, mismatches)
-    excluded = set(mismatches.iter_rows())
-    affected = [row for row in aligned if any((row["cluster"], term) in excluded for term in row["terms"])]
-    if affected:
-        for row, new_match in zip(affected, align(affected, mapping, quotes)):
-            row.update(new_match)
     contextual = contextual_features(work, mapping, context, store=store, inventory=inventory, background=background)
     print(f"Forest training and scoring for {len(matrix):,} communities", flush=True)
     population = np.bincount(mapping["cluster"].to_numpy(), weights=mapping["n"].to_numpy(), minlength=len(matrix))

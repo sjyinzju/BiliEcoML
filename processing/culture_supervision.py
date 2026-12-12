@@ -207,8 +207,15 @@ def align(annotations, mapping, examples):
     quotes = defaultdict(list)
     for cluster, bvid, text, term in evidence.iter_rows():
         quotes[cluster].append((bvid, compact(text), term))
-    matches = []
-    for row in annotations:
+    # An explicit negative review belongs to the observed group. Resolve it
+    # before projecting a workbook family onto competing candidate groups.
+    matches = {}
+    reviewed_negative = set()
+
+    def negative_review(row):
+        return row.get("source") in ("feedback", "cluster") and row["label"] not in POSITIVE
+
+    for row in sorted(annotations, key=negative_review, reverse=True):
         references = set(row["bvids"])
         aliases = set(row["aliases"])
         originals = row["witnesses"]
@@ -286,10 +293,23 @@ def align(annotations, mapping, examples):
             strength = (max(phrases.values()) + 0.3 * bool(anchors) + 0.3 * np.log1p(specificity)
                         + 0.3 * (primary in exact) + 0.6 * (primary in named) + 0.6 * (title in exact)
                         + 0.4 * purity + 0.08 * np.log1p(len(related)))
-            ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t])))
-        score, cluster, terms = max(ranking, default=(None, None, []))
-        matches.append(dict(row, cluster=cluster, terms=terms, aligned_score=score))
-    return matches
+            # A second choice needs its own repeated use of the full form or
+            # of the frame shared by multiple documented completions.
+            standalone = any(primary in text and not any(
+                primary != a and primary in a and a in text for a in aliases) for text in originals)
+            complete_anchor = (primary in exact and standalone and seen[primary] >= 2 and len(complete) >= 2
+                               and (len(exact) >= 2 or len(anchors) >= 2 or any(g in primary for g in frames)))
+            ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t]), complete_anchor))
+        chosen = max(ranking, default=(None, None, [], False))
+        if not row.get("source") and row["label"] in POSITIVE and chosen[1] in reviewed_negative:
+            # Never transfer the positive label to a secondary fragment.
+            chosen = max((r for r in ranking if r[3] and r[1] not in reviewed_negative),
+                         default=(None, None, [], False))
+        score, cluster, terms, _ = chosen
+        if negative_review(row) and cluster is not None:
+            reviewed_negative.add(cluster)
+        matches[row["id"]] = dict(row, cluster=cluster, terms=terms, aligned_score=score)
+    return [matches[row["id"]] for row in annotations]
 
 
 def mixed_clusters(matched):
