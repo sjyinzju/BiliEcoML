@@ -124,12 +124,25 @@ def window_subset(records, months):
     return selected
 
 
+def repeated_cores(row):
+    """Short stems independently witnessed in different completions of a name."""
+    if len(row["bvids"]) < 2:
+        return set()
+    title = compact(row["name"])
+    common = {p for n in (2, 3) for p in grams(title, n) if not p.isascii()
+              and sum(p in witness for witness in row["witnesses"]) >= 2
+              and sum(p in alias for alias in row["aliases"]) >= 2}
+    return {p for p in common if not any(p != other and p in other for other in common)}
+
+
 def lexical_matches(nodes, annotations, *, full_period=False):
     phrases = defaultdict(list)
     index = defaultdict(list)
     aliases = {term for row in annotations for term in row["aliases"]}
     short = {term for alias in aliases if len(alias) >= 4 for k in (2, 3)
              for term in grams(alias, k) if len(term) >= len(alias) / 2}
+    cores = {row["id"]: repeated_cores(row) for row in annotations} if full_period else {}
+    short.update(part for parts in cores.values() for part in parts)
     targets = {part for term in aliases for part in grams(term, 4)}
     for row in annotations:
         counted = Counter(part for original in row["witnesses"] for part in grams(original, 4))
@@ -144,8 +157,8 @@ def lexical_matches(nodes, annotations, *, full_period=False):
             index[(year, part)].append((node, term))
     results = {}
     for row in annotations:
-        candidates = {}
         year = row["year"]
+        candidates = {node: 0.8 for part in cores.get(row["id"], ()) for node in phrases.get((year, part), ())}
         witness = row["witnesses"]
         if len(witness) >= 2:
             common_parts = Counter(part for text in witness for part in grams(text, 4))
@@ -203,6 +216,7 @@ def align(annotations, mapping, examples):
         # Independent parts on either side of a variable slot can corroborate
         # a phrase. Overlapping substrings of the anchor are not corroboration.
         title = compact(row["name"])
+        cores = repeated_cores(row)
         named = {term for term in aliases if len(term) >= 4 and term in title}
         # Keep the common frame of different recorded completions. A truncated
         # node must recur with that whole frame in its own independent quotes.
@@ -242,30 +256,35 @@ def align(annotations, mapping, examples):
                     uses.add(bv)
                     if bv in references:
                         anchors.add(bv)
+                        if term in cores and not direct:
+                            grounded[term] += 1
             if row.get("source"):
                 confirmed = row["name"] in exact and anchors
             else:
                 confirmed = anchors or (len(related) >= 2 and (
                     (exact & (named | witnessed)) or len(exact) >= 2 or any(
                         sum(t in text for text in originals) >= 2 for t in phrases)))
-            if not confirmed or (not exact and len(complete) < 2):
+            # A short form can inherit the label only if independent uses
+            # actually supply its missing words or the original cited works.
+            primary = max(volume[cluster], key=volume[cluster].get)
+            cited_core = primary in cores and primary in phrases and len(anchors) >= 2
+            if not confirmed or (not exact and len(complete) < 2 and not cited_core):
                 continue
             # Partially matching forms count only to the extent that their literal
             # uses actually contain the labelled expression. Pool recurring periods.
             mass = volume[cluster]
             support = sum(n * grounded[t] / max(1, seen[t]) for t, n in mass.items())
             purity = support / max(1, sum(mass.values()))
-            dominant = max(mass, key=mass.get)
             if title in exact and len(exact) == 1:
                 # The intact phrase and its component nodes can share one work.
                 # Use the fraction of distinct works that contain the whole phrase.
                 purity = max(purity, len(complete) / max(1, len({bv for bv, _, _ in quotes[cluster]})))
             if row["label"] in POSITIVE and (len(uses) < 2 or (
-                    purity < 0.5 and not (dominant in exact and seen[dominant] >= 2))):
+                    purity < 0.5 and not (primary in exact and seen[primary] >= 2))):
                 continue
             specificity = max((len(t) for t in exact & (named | witnessed)), default=0)
             strength = (max(phrases.values()) + 0.3 * bool(anchors) + 0.3 * np.log1p(specificity)
-                        + 0.3 * (dominant in exact) + 0.6 * (dominant in named) + 0.6 * (title in exact)
+                        + 0.3 * (primary in exact) + 0.6 * (primary in named) + 0.6 * (title in exact)
                         + 0.4 * purity + 0.08 * np.log1p(len(related)))
             ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t])))
         score, cluster, terms = max(ranking, default=(None, None, []))

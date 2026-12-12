@@ -16,7 +16,7 @@ from scipy.sparse.csgraph import connected_components
 
 from processing.culture_classifier import (
     RELATIVE_ACTIVITY, candidates_table, choose_cutoff, classify, contextual_features, engagement_features,
-    feature_matrix, usage_context_features,
+    feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features, usage_senses,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
@@ -33,7 +33,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "observed-uses-family-holdout-v5"
+RELATION_FORMAT = "dated-uses-family-holdout"
 
 
 def archive_months(store):
@@ -124,7 +124,7 @@ def refresh_study(work):
     return True
 
 
-def write_window(store, period, observations, phrases, observed_exposures, w2v, association, name):
+def write_window(store, period, observations, phrases, observed_exposures, w2v, association, name, projector):
     print(f"Graph window {period[0]} to {period[-1]}", flush=True)
     nodes, history, examples = collect_uses(period, observations, phrases)
     print(f"{nodes.height:,} contextual expressions and {examples.height:,} representative uses", flush=True)
@@ -140,8 +140,10 @@ def write_window(store, period, observations, phrases, observed_exposures, w2v, 
                    engagement_features(store, period, examples, membership, len(matrix))]
     local = nodes.select("node", "term", "year", "episode", "start", "end", "support", "n").with_columns(
         pl.Series("cluster", membership)).sort("node")
-    local.write_parquet(name.with_suffix(".membership.parquet"), compression="zstd")
-    quotes = (examples.lazy().join(local.select("node", "cluster", "term").lazy(), on="node").drop("node")
+    readings = examples.lazy().join(local.select("node", "cluster", "term").lazy(), on="node")
+    usage = project_uses(readings, local["term"], projector)
+    local.hstack(usage).write_parquet(name.with_suffix(".membership.parquet"), compression="zstd")
+    quotes = (readings.drop("node")
               .unique(["cluster", "term", "bvid", "text"])
               .with_columns(pl.len().over("cluster", "term", "channel").log1p().ceil().alias("reserve"),
                             pl.col("order").rank("ordinal").over("cluster", "term", "channel").alias("position"))
@@ -176,7 +178,9 @@ def relation_stage(store, months, base, work, training, *, observations=None):
         if not saved.exists():
             learned = relation_training(observations, windows, phrases, observed_exposures, training, w2v)
             dump(learned, saved, compress=3)
-        association = load(saved)
+        association, reference = load(saved)
+        projector = learn_usage_context(training, reference)
+        del reference
     results = []
     graphs = []
     for period in windows:
@@ -187,7 +191,7 @@ def relation_stage(store, months, base, work, training, *, observations=None):
             graphs.append(json.loads(report.read_text(encoding="utf-8")))
             continue
         association, graph = write_window(
-            store, period, observations, phrases, observed_exposures, w2v, association, name)
+            store, period, observations, phrases, observed_exposures, w2v, association, name, projector)
         report.with_suffix(".tmp").write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
         report.with_suffix(".tmp").replace(report)
         graphs.append(graph)
@@ -196,7 +200,7 @@ def relation_stage(store, months, base, work, training, *, observations=None):
     report.replace(work / "relations.json")
     del phrases
     if pending_periods:
-        del w2v
+        del w2v, projector
     combine_windows(results, work)
 
 
@@ -210,7 +214,11 @@ def variant_links(forms):
         pl.struct("term", "share", "window").sort_by(["n", "term"], descending=[True, False])
         .first().alias("anchor")).unnest("anchor").filter(pl.col("term").str.len_chars() >= 4)
         .collect(engine="streaming").lazy())
-    terms = (anchors.group_by("term").agg(pl.len().alias("uses"), pl.col("window").n_unique().alias("periods"))
+    # A form can lead its own group once and recur inside other groups.
+    # Count its observed windows, including uses as a secondary form.
+    observed = (forms.filter(pl.col("term").str.len_chars() >= 4).group_by("term")
+                .agg(pl.col("window").n_unique().alias("periods")))
+    terms = (anchors.group_by("term").agg(pl.len().alias("uses")).join(observed, on="term")
              .with_columns(pl.col("term").str.len_chars().alias("letters")).collect(engine="streaming")
              .with_row_index("id").lazy())
     letters, term = pl.col("letters"), pl.col("term")
@@ -298,10 +306,10 @@ def cross_window_families(mapping, vectors, offset):
     median, background = np.quantile(null_affinity, [0.5, 0.95])
     context_scale = background - median
     noise = null_affinity[null_affinity > background] - background
-    forms = (mapping.group_by("cluster", "term", "window").agg(pl.col("n").sum())
+    forms = (mapping.group_by("cluster", "term", "window").agg(pl.sum("n", "title_sum", "title_square"))
              .with_columns((pl.col("n") / pl.col("n").sum().over("cluster")).cast(pl.Float32).alias("share")))
     bridges = (forms.with_columns(pl.col("term").hash(seed=4217).alias("expression"))
-               .select("expression", "cluster", "window", "share",
+               .select("expression", "cluster", "window", "share", "title_sum", "title_square",
                        pl.col("term").str.len_chars().cast(pl.Float32).log(2).alias("specificity"))
                .with_columns(pl.len().over("expression").alias("documents"))
                .filter(pl.col("documents") > 1)
@@ -328,7 +336,8 @@ def cross_window_families(mapping, vectors, offset):
     # A repeated, intact phrase may travel to very different contexts. Use
     # the overlap of its two volume shares to preserve this link across time.
     for part in bridges.partition_by("block", include_key=False):
-        pairs = (part.lazy().join(part.select("expression", "cluster", "window", "share").lazy(), on="expression")
+        uses = usage_senses(part).lazy()
+        pairs = (uses.join(uses.drop("specificity"), on=["expression", "sense"])
                  .filter(pl.col("window") < pl.col("window_right"))
                  .with_columns((pl.col("share") * pl.col("share_right")).alias("anchor"))
                  .select("cluster", "cluster_right",
@@ -420,7 +429,7 @@ def phenomenon_uses(work, *, frozen=False):
     Keep a local main form even when another sense dominates elsewhere. This
     preserves independent usages of one spelling across periods.
     """
-    mapping = pl.read_parquet(work / "membership.parquet")
+    mapping = pl.scan_parquet(work / "membership.parquet").drop(*USAGE_MOMENTS).collect(engine="streaming")
     forms = mapping.group_by("cluster", "term").agg(pl.col("n").sum())
     n = pl.col("n")
     background = forms.filter((n < n.max().over("term")) & (n < n.max().over("cluster"))).drop("n")
@@ -437,7 +446,7 @@ def classification_stage(work, training, validation, *, store, inventory, backgr
     # use out-of-bag votes. The independent archive is opened only in evaluate.
     train = aligned if work.name == "full" else aligned[:len(training)]
     matrix = np.load(feature_path(work), mmap_mode="r")
-    context, mismatches = usage_context_features(train, work, mapping, len(matrix))
+    context, mismatches = usage_context_features(work, mapping, len(matrix))
     mismatches.write_parquet(work / "context_mismatches.parquet")
     mapping, quotes = remove_background(mapping, quotes, mismatches)
     excluded = set(mismatches.iter_rows())
@@ -447,7 +456,8 @@ def classification_stage(work, training, validation, *, store, inventory, backgr
             row.update(new_match)
     contextual = contextual_features(work, mapping, context, store=store, inventory=inventory, background=background)
     print(f"Forest training and scoring for {len(matrix):,} communities", flush=True)
-    scores, kinds, forest, label_counts = classify(matrix, contextual, train)
+    population = np.bincount(mapping["cluster"].to_numpy(), weights=mapping["n"].to_numpy(), minlength=len(matrix))
+    scores, kinds, forest, label_counts = classify(matrix, contextual, train, population)
     cutoff, result, judged = choose_cutoff(validation_rows, scores, train, forest[0], calibration)
     chosen = candidates_table(mapping, scores, kinds, cutoff)
     keyed = pl.DataFrame({"cluster": np.arange(len(scores), dtype=np.int32), "score": scores, "type": kinds})
@@ -571,16 +581,15 @@ def main():
         return
     train, validation = (window_subset(load_partition(f), months) for f in files[:2])
     train.extend(window_subset(field_cases(), months))
-    if refresh_study(work) or not (work / "membership.parquet").is_file() or not feature_path(work).is_file():
-        # Post-clustering feedback concerns the final group, never its graph edges.
-        relation_stage(store, months, base, work, [r for r in train if r.get("source") != "feedback"])
-    supplements = ([dict(r, sample_group="supplement") for r in load_partition(args.hard_cases)]
-                   if args.hard_cases else [])
+    if args.hard_cases:
+        train.extend(load_partition(args.hard_cases))
     if args.preset == "full":
-        supplements.extend(load_partition(files[2]))
+        train.extend(load_partition(files[2]))
+    if refresh_study(work) or not (work / "membership.parquet").is_file() or not feature_path(work).is_file():
+        relation_stage(store, months, base, work, train)
     prepare(store, months, base)
     inventory = base / "full" / "inventory.parquet"
-    classification_stage(work, [*train, *supplements], validation,
+    classification_stage(work, train, validation,
                          store=store, inventory=inventory if inventory.is_file() else work / "inventory.parquet",
                          background=expression_history(base, months),
                          calibration=load_partition(args.calibration) if args.calibration else None)

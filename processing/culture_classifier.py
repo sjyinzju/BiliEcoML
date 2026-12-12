@@ -205,20 +205,19 @@ def masked_text(frame):
     return contexts
 
 
-def learn_usage_context(training, work, mapping):
-    cases = [row for row in training_instances(training) if row.get("context_reference", True)]
-    lookup = pl.LazyFrame({
-        "cluster": np.asarray([r["cluster"] for r in cases], dtype=np.int32),
-        "family": [r["family"] for r in cases], "label": [r["label"] for r in cases],
-    })
-    ids = pl.Series("cluster", [r["cluster"] for r in cases], dtype=pl.Int32)
-    members = mapping.filter(pl.col("cluster").is_in(ids.implode())).select("cluster", "term")
-    rows = scan_cluster_examples(work, clusters=ids).join(members.lazy(), on=["cluster", "term"], how="semi")
-    reference = (rows.join(lookup, on="cluster").group_by("family", "label", "norm").agg(
-        pl.col("term").sort_by(["literal", pl.col("term").str.len_chars(), "term"],
-                                descending=[True, True, False]).first())
-        .sort("family", "label", "norm").collect(engine="streaming"))
-
+def learn_usage_context(training, examples):
+    """Learn the meaning of surrounding text from dated, literal uses only."""
+    cases = [(term, row["year"], row["family"], row["label"])
+             for row in training for term in row["aliases"]
+             if (row.get("source") and term == row["name"])
+             or any(term in text for text in row["witnesses"])]
+    lookup = pl.LazyFrame(cases, schema=["term", "year", "family", "label"], orient="row")
+    reference = (examples.lazy().with_columns(pl.col("date").dt.year().alias("year"))
+                 .join(lookup, on=["term", "year"])
+                 .group_by("family", "label", "norm").agg(
+                     pl.col("term").sort_by([pl.col("term").str.len_chars(), "term"],
+                                            descending=[True, False]).first())
+                 .sort("family", "label", "norm").collect(engine="streaming"))
     contexts = masked_text(reference)
     by_family_text = defaultdict(list)
     for family, context in zip(reference["family"], contexts):
@@ -247,13 +246,14 @@ def learn_usage_context(training, work, mapping):
         masses.append(profile.sum())
     prior = max(np.finfo(np.float32).eps, np.median(masses))
 
-    @lru_cache(maxsize=None)
-    def context_weights(leave_out=None):
+    @lru_cache(maxsize=24)
+    def context_weights(leave_out=()):
         counts = class_counts
-        if leave_out is not None:
+        if leave_out:
             counts = class_counts.copy()
-            for label_index, profile in by_family[leave_out]:
-                counts[label_index] -= profile
+            for family in leave_out:
+                for label_index, profile in by_family[family]:
+                    counts[label_index] -= profile
             np.maximum(counts, 0, out=counts)
         background = counts.sum(axis=0) + prior / counts.shape[1]
         background /= background.sum()
@@ -267,8 +267,10 @@ def learn_usage_context(training, work, mapping):
         contrast = np.log(probability[1] / probability[0]) * precision
         return np.vstack([np.log(conditional / background), contrast]).astype(np.float32)
 
-    families = {r["cluster"]: r["family"] for r in cases}
-    return families, context_weights, matcher, idf
+    families = defaultdict(set)
+    for term, _, family, _ in cases:
+        families[term].add(family)
+    return {t: tuple(sorted(ids)) for t, ids in families.items()}, context_weights, matcher, idf
 
 
 def usage_blocks(work, forms, size):
@@ -280,49 +282,83 @@ def usage_blocks(work, forms, size):
         yield start, end, subset, scan_cluster_examples(work, clusters=selected)
 
 
-def usage_context_features(training, work, mapping, groups):
-    families, context_weights, matcher, idf = learn_usage_context(training, work, mapping)
-    weights = context_weights()
-    training_clusters = np.fromiter(families, dtype=np.int32)
-    forms = (mapping.group_by("cluster", "term").agg(pl.sum("n"))
-             .sort(["cluster", "n", "term"], descending=[False, True, False]).with_row_index("form"))
-    size = len(forms)
-    total = np.zeros((size, len(LABELS)), dtype=np.float32)
-    contrast_sum = np.zeros(size, dtype=np.float32)
-    contrast_square = np.zeros(size, dtype=np.float32)
-    contrast_top = np.full(size, -np.inf, dtype=np.float32)
-    title_sum = np.zeros(size, dtype=np.float32)
-    count = np.zeros(size, dtype=np.int32)
-    title_count = np.zeros(size, dtype=np.int32)
-    processed = 0
+USAGE_LABELS = tuple(f"affinity_{i}" for i in range(len(LABELS)))
+USAGE_MOMENTS = (*USAGE_LABELS, "sum_context", "square_context", "top_context", "title_sum",
+                 "title_square", "observed", "titles")
 
-    def batches():
-        for _, _, keys, quotes in usage_blocks(work, forms, groups):
-            keyed = quotes.select("cluster", "channel", "norm", "term").join(
-                keys.drop("n").lazy(), on=["cluster", "term"])
-            yield from keyed.collect_batches(chunk_size=32_000, engine="streaming")
 
-    for part in batches():
+def project_uses(quotes, terms, learned):
+    """Project each literal use once, before a spelling can bridge different uses."""
+    families, weights_for, matcher, idf = learned
+    weights = weights_for()
+    totals = {name: np.zeros(len(terms), dtype=np.float32) for name in USAGE_MOMENTS}
+    totals["top_context"].fill(-np.inf)
+    held = {i: families[term] for i, term in enumerate(terms) if term in families}
+    held_ids = np.fromiter(held, dtype=np.uint32)
+    rows = (quotes.filter("literal").select("node", "term", "norm", "channel")
+            .unique(["node", "norm", "channel"]).sort("node"))
+    for part in rows.collect_batches(chunk_size=48_000, engine="streaming"):
         projection = project_contexts(masked_text(part), matcher, idf)
         similarity = projection @ weights.T
-        ids = part["cluster"].to_numpy()
-        for cluster in np.unique(ids[np.isin(ids, training_clusters)]):
-            held_out = ids == cluster
-            similarity[held_out] = projection[held_out] @ context_weights(families[cluster]).T
-        ids = part["form"].to_numpy()
+        ids = part["node"].to_numpy()
+        for node in np.unique(ids[np.isin(ids, held_ids)]):
+            chosen = ids == node
+            similarity[chosen] = projection[chosen] @ weights_for(held[node]).T
         compare = similarity[:, -1]
-        similarity = similarity[:, :-1]
-        is_title = (part["channel"] == "video").to_numpy()
-        np.add.at(count, ids, 1)
-        np.add.at(total, ids, similarity)
-        np.add.at(contrast_sum, ids, compare)
-        np.add.at(contrast_square, ids, compare ** 2)
-        np.maximum.at(contrast_top, ids, compare)
-        np.add.at(title_count, ids[is_title], 1)
-        np.add.at(title_sum, ids[is_title], compare[is_title])
-        if (processed + len(part)) // 5_000_000 > processed // 5_000_000:
-            print(f"{processed + len(part):,} representative uses projected", flush=True)
-        processed += len(part)
+        title = (part["channel"] == "video").to_numpy()
+        for name, column in zip(USAGE_LABELS, similarity.T):
+            np.add.at(totals[name], ids, column)
+        np.add.at(totals["sum_context"], ids, compare)
+        np.add.at(totals["square_context"], ids, compare ** 2)
+        np.maximum.at(totals["top_context"], ids, compare)
+        np.add.at(totals["title_sum"], ids[title], compare[title])
+        np.add.at(totals["title_square"], ids[title], compare[title] ** 2)
+        np.add.at(totals["observed"], ids, 1)
+        np.add.at(totals["titles"], ids[title], 1)
+    return pl.DataFrame(totals)
+
+
+def usage_senses(forms):
+    """Separate sustained changes of use at the strongest observed reversal."""
+    ordered = forms.sort("expression", "window")
+    terms = ordered["expression"].to_numpy()
+    windows = ordered["window"].to_numpy()
+    starts = np.flatnonzero(np.r_[True, terms[:-1] != terms[1:]])
+    counts = np.diff(np.r_[starts, len(terms)])
+
+    def sides(column):
+        cumulative = ordered[column].to_numpy().cumsum(dtype=np.float64)
+        prior = np.r_[0, cumulative[starts[1:] - 1]]
+        total = np.r_[prior[1:], cumulative[-1]]
+        return cumulative - np.repeat(prior, counts), np.repeat(total, counts) - cumulative
+
+    before, after = sides("title_sum")
+    left, right = sides("title_square")
+    before /= np.sqrt(np.maximum(left, 1e-12))
+    after /= np.sqrt(np.maximum(right, 1e-12))
+    boundary = np.r_[windows[:-1] != windows[1:], False]
+    strength = np.where(boundary & (before * after < 0), np.minimum(abs(before), abs(after)), 0)
+    strongest = np.repeat(np.maximum.reduceat(strength, starts), counts)
+    cut = (strongest > norm.ppf(0.95)) & (strength == strongest)
+    first = np.minimum.reduceat(np.where(cut, windows, windows.max()), starts)
+    return ordered.select("expression", "cluster", "share", "window", "specificity").with_columns(
+        pl.Series("sense", windows > np.repeat(first, counts)))
+
+
+def usage_context_features(work, mapping, groups):
+    retained = mapping.lazy().select("cluster", "term").unique()
+    moments = [name for name in USAGE_MOMENTS if name not in ("top_context", "title_square")]
+    moments = (pl.scan_parquet(work / "membership.parquet")
+               .group_by("cluster", "term").agg(pl.sum("n", *moments), pl.max("top_context"))
+               .join(retained, on=["cluster", "term"], how="semi")
+               .sort(["cluster", "n", "term"], descending=[False, True, False])
+               .collect(engine="streaming"))
+    forms = moments.select("cluster", "term").with_row_index("form")
+    size = len(forms)
+    total = moments.select(USAGE_LABELS).to_numpy()
+    contrast_sum, contrast_square, title_sum, count, title_count = (
+        moments[name].to_numpy() for name in ("sum_context", "square_context", "title_sum", "observed", "titles"))
+    contrast_top = moments["top_context"].to_numpy(writable=True)
     # Compare a variant with the leading form using the observed contexts.
     # Opposing directions must both exceed one-sided sampling noise. A direct
     # quotation containing the full anchor is still an instance of the phrase.
@@ -493,22 +529,26 @@ def contextual_features(work, mapping, context, *, store, inventory, background)
                  np.vstack(titles), adoption_features(mapping, size, pl.concat(list(adoption_examples(store))))]
 
 
-def classify(structured, contextual, matches):
+def classify(structured, contextual, matches, population):
     cases = training_instances(matches)
     ids = np.array([row["cluster"] for row in cases], dtype=np.int32)
     labels = [row["label"] for row in cases]
     counts = Counter(labels)
     y = np.array([kind in POSITIVE for kind in labels])
-    # Give each source the same mass within a class. Repeated rounds of
-    # feedback otherwise swamp the original sample and ordinary negatives.
+    # Keep workbook and field positives represented. Negative judgements
+    # concentrate on high-volume errors, so partially correct their sampling
+    # odds using the size distribution of all observed candidate groups.
     weights = np.asarray([counts[kind] ** -0.5 for kind in labels])
-    sources = np.array(["open" if row.get("source") else row.get("sample_group", "workbook") for row in cases])
+    field = np.asarray([bool(row.get("source")) for row in cases])
+    for source in np.unique(field[y]):
+        positive = y & (field == source)
+        weights[positive] /= weights[positive].sum()
+    size = np.rint(np.log1p(population)).astype(np.int32)
+    background = np.bincount(size)
+    sampled = size[ids[~y]]
+    weights[~y] = np.sqrt(background[sampled] / np.bincount(sampled)[sampled])
     for group in (y, ~y):
-        for source in np.unique(sources[group]):
-            members = group & (sources == source)
-            weights[members] /= weights[members].sum()
-        weights[group] /= weights[group].mean()
-    weights[y] *= np.count_nonzero(~y) / np.count_nonzero(y)
+        weights[group] *= np.count_nonzero(~y) / weights[group].sum()
     data = np.c_[structured[ids], contextual[ids]]
     forest = RandomForestClassifier(n_estimators=360, n_jobs=5, max_samples=1.0,
                                     random_state=3111, oob_score=True)

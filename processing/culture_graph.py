@@ -405,6 +405,9 @@ def propose_edges(nodes, examples):
         for node, term in enumerate(labels):
             for width in range(max(3, (len(term) + 1) // 2), len(term)):
                 parts = {term[i:i + width] for i in range(len(term) - width + 1)}
+                # A longer variant may add a particle inside the phrase.
+                if width >= 4 and width == len(term) - 1:
+                    parts.update(term[:i] + term[i + 1:] for i in range(1, width))
                 for part in parts:
                     for other in term_nodes.get(part, ()):
                         yield (min(node, other) << 32) | max(node, other)
@@ -443,17 +446,33 @@ def relation_examples(training, lexical, examples, nodes, reviewed):
         positive.update(ordered_pair(a, b) for a, b in combinations(grounded, 2) if terms[a] != terms[b])
     labelled = {i: next(iter(group)) for i, group in families.items() if len(group) == 1}
     pairs = {edge: True for edge in positive if all(i in labelled for i in edge)}
-    manual = set()
+    # A judgement concerns the observed uses in its period. The same words
+    # in a later window need not have the same relation.
     index = defaultdict(list)
-    for node, term in enumerate(terms):
-        index[term].append(node)
+    for i, term in enumerate(terms):
+        index[term].append(i)
+    periods = nodes.select("start", "end", "window").rows()
+    manual = set()
     for row in reviewed:
-        options = [(a, b) for a in index[row["left"]] for b in index[row["right"]] if a != b]
-        if options:
-            a, b = max(options, key=lambda ab: min(volumes[ab[0]], volumes[ab[1]]))
-            key = ordered_pair(a, b)
-            pairs[key] = row["same"]
-            manual.add(key)
+        stamp = row["period"]
+        first, last = ((stamp + "-01", stamp + "-12") if len(stamp) == 4 else (stamp, stamp))
+        left, right = index[row["left"]], index[row["right"]]
+        if not left or not right:
+            continue
+
+        def rank(edge):
+            a, b = edge
+            active = sum(periods[i][0] <= last and periods[i][1] >= first for i in edge)
+            gap = sum(abs(int(periods[i][0][:4]) - int(stamp[:4])) for i in edge)
+            return (active == 2, periods[a][2] == periods[b][2], active, -gap,
+                    min(volumes[a], volumes[b]), max(volumes[a], volumes[b]))
+
+        # Some reviews name the year the parent first appeared, before
+        # the shorter variant was nominated. Use one closest shared episode.
+        a, b = max(((i, j) for i in left for j in right), key=rank)
+        key = ordered_pair(a, b)
+        pairs[key] = row["same"]
+        manual.add(key)
     return pairs, manual, labelled
 
 
@@ -465,12 +484,22 @@ def relation_training(work, windows, inventory, exposures, training, w2v):
     terms.update(row[k] for row in reviewed for k in ("left", "right"))
     observations = relation_observations(work, windows, inventory, sorted(terms))
     months = [month for period in windows for month in period]
-    return train_links(*relation_samples(*observations, months, exposures, training, w2v, reviewed))
+    # A judgement of a whole group does not supervise every edge in it.
+    labelled = [r for r in training if r.get("source") != "feedback"]
+    learned = train_links(*relation_samples(*observations, months, exposures, labelled, w2v, reviewed))
+    nodes, _, examples = observations
+    readings = (examples.filter("literal").select("node", "date", "norm")
+                .join(nodes.select("node", "term"), on="node").drop("node"))
+    return learned, readings
 
 
 def relation_observations(work, windows, inventory, terms):
     """Use the actual nominated forms, including spans recovered from quoted text."""
     nodes, history, samples = [], [], []
+    # A recovered clause can only come from a nominated substring.
+    # Restrict the training join without changing the graph's full inventory.
+    fragments = {s[a:b] for s in terms for a in range(len(s)) for b in range(a + 2, len(s) + 1)}
+    inventory = inventory.filter(pl.col("term").is_in(sorted(fragments)))
     offset = 0
     for k, period in enumerate(windows):
         labels, uses, quotes = collect_uses(period, work, inventory.filter(pl.col("month").is_in(period)))
@@ -489,7 +518,7 @@ def relation_observations(work, windows, inventory, terms):
 
 
 def relation_samples(nodes, history, examples, months, exposures, training, w2v, reviewed):
-    """Represent a checked pair in each window where the two nominated uses coexist."""
+    """Train on the dated uses of checked pairs and their actual neighbours."""
     nodes = nodes.sort("node")
     pairs, manual, labelled = relation_examples(training, lexical_matches(nodes, training),
                                                 examples, nodes, reviewed)
@@ -498,7 +527,6 @@ def relation_samples(nodes, history, examples, months, exposures, training, w2v,
     text, vectors, boundaries = representations(nodes, examples, w2v)
     terms = nodes["term"].to_list()
     volumes = nodes["n"].to_numpy()
-    windows = nodes["window"].to_numpy()
     proposed, shared, same, support, phones = propose_edges(nodes, examples)
     proposed = np.union1d(proposed, contextual_edges(terms, vectors, profiles))
     for i, j in zip(*unpack_edges(proposed)):
@@ -518,23 +546,19 @@ def relation_samples(nodes, history, examples, months, exposures, training, w2v,
                 pairs.setdefault(ordered_pair(i, ids[j]), False)
                 break
 
-    uses = defaultdict(dict)
-    for i in np.argsort(volumes):
-        uses[terms[i]][windows[i]] = i
-    chosen = {}
-    for a, b in pairs:
-        key = tuple(sorted((terms[a], terms[b])))
-        rank = (a, b) in manual, min(volumes[a], volumes[b])
-        if key not in chosen or rank > chosen[key][0]:
-            chosen[key] = rank, (a, b)
+    # A pair may recur at many dates. Keep each labelled observation, giving
+    # equal total training mass to each pair of expressions in train_links.
+    explicit = {tuple(sorted((terms[i], terms[j]))) for i, j in manual}
     observations, edges, labels, checked = [], [], [], []
-    for (s, t), ((explicit, _), pair) in chosen.items():
-        local = [(uses[s][k], uses[t][k]) for k in sorted(uses[s].keys() & uses[t].keys())]
-        for a, b in local or [pair]:
-            observations.append(ordered_pair(a, b))
-            edges.append((s, t))
-            labels.append(pairs[pair])
-            checked.append(explicit)
+    for (i, j), same_family in pairs.items():
+        key = tuple(sorted((terms[i], terms[j])))
+        reviewed_pair = (i, j) in manual
+        if not reviewed_pair and key in explicit:
+            continue
+        observations.append((i, j))
+        edges.append(key)
+        labels.append(same_family)
+        checked.append(reviewed_pair)
     x = link_features(*np.asarray(observations).T, terms, volumes, text, vectors, profiles,
                       shared, same, support, phones, boundaries)
     return x, np.asarray(labels), np.asarray(checked), edges
@@ -667,7 +691,13 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned):
     # Competing plausible meanings create ambiguity. Rejected background neighbours do not.
     strong = weights >= reference
     pressure = relative_degree(left[strong], right[strong], nodes.height) ** 0.25
-    membership = density_partition(nodes.height, left, right, weights, reference, pressure)
+    # In a sparse graph two variants can both share a strong link with
+    # the core without being direct neighbours. Give confident links the
+    # information content of rejecting them, preserving the single-edge cutoff.
+    def evidence(probability):
+        return -np.log1p(-np.minimum(probability, 1 - 0.5 / len(predictor.estimators_)))
+
+    membership = density_partition(nodes.height, left, right, evidence(weights), evidence(reference), pressure)
     cohesion = community_features(membership, left, right, weights, same_utterance)
     print(f"{membership.max() + 1:,} communities, {counts['same_pairs']:,} learned same-phenomenon pairs; density {reference:.4f}", flush=True)
     return membership, vectors, boundaries, cohesion, learned, {
