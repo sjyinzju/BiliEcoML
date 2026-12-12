@@ -462,13 +462,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workbook", type=Path)
     parser.add_argument("--preset", choices=("pilot", "full"), default="pilot")
-    parser.add_argument("--publish", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--publish", action="store_true")
+    output.add_argument("--experiment", type=Path, help="在 BilibiliData/outputs 下的结果目录复算传播数据")
     parser.add_argument("--independent", type=Path)
     parser.add_argument("--hard-cases", type=Path)
     parser.add_argument("--calibration", type=Path, help="入选概率分层随机抽查的判定记录")
     parser.add_argument("--audit", type=Path)
     args = parser.parse_args()
-    check_results = args.publish or args.independent is not None or args.audit is not None
+    measure = args.publish or args.experiment is not None
+    check_results = measure or args.independent is not None or args.audit is not None
     if check_results and (args.preset != "full" or not args.independent or not args.audit):
         parser.error("全期结果评价须提供独立测试和冻结模型的随机抽查。")
     store = ParquetStore()
@@ -477,8 +480,8 @@ def main():
     months = list(PILOT) if args.preset == "pilot" else archive_months(store)
     files = seal_split(args.workbook, base)
     if check_results:
-        if args.publish and (saved_format(work, "observation") != OBSERVATION_FORMAT
-                             or saved_format(work, "relation") != RELATION_FORMAT):
+        if measure and (saved_format(work, "observation") != OBSERVATION_FORMAT
+                        or saved_format(work, "relation") != RELATION_FORMAT):
             parser.error("当前工作区需要重新运行自主发现并完成评价。")
         chosen = pl.read_parquet(work / "selected.parquet", columns=["cluster"])["cluster"].unique()
         review = load_partition(args.audit)
@@ -496,13 +499,20 @@ def main():
         summary["audit"] = {"size": len(audited), "correct": correct, "accuracy": accuracy}
         (work / "final_metrics.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False), flush=True)
-        if not args.publish:
+        if not measure:
             return
         existing, unobserved = summary["workbook"]["recall"], summary["independent"]["recall"]
-        if accuracy < 0.90 or existing is None or existing < 0.90 or unobserved is None or unobserved < 0.80:
+        if args.publish and (accuracy < 0.90 or (existing or 0) < 0.90 or (unobserved or 0) < 0.80):
             parser.error("冻结评估未达到发布目标。结果已写入 final_metrics.json。")
+        destination = None
+        if args.experiment is not None:
+            destination = (args.experiment / "传播数据").resolve()
+            if not destination.is_relative_to((store.data_root / "outputs").resolve()):
+                parser.error("实验结果目录须位于 BilibiliData/outputs 下。")
         from processing.culture_release import publish
-        publish(store, months, work, summary, records, mismatches)
+        rejected = {r["cluster"] for r in mismatches}
+        rejected.update(r["cluster"] for r in audited + review.get("unseen_sample", []) if not r["positive"])
+        publish(store, months, work, summary, records, independent, rejected, destination)
         return
     train, validation = (window_subset(load_partition(f), months) for f in files[:2])
     train.extend(window_subset(field_cases(), months))

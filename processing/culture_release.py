@@ -336,7 +336,7 @@ def observed_coverage(known, selected, samples, observations, rejected):
             and row["cluster"] not in excluded}
 
 
-def publish(store, months, work, metrics, known, mismatches):
+def publish(store, months, work, metrics, known, independent, rejected, experiment=None):
     selected = pl.read_parquet(work / "selected.parquet")
     samples = (scan_cluster_examples(work, clusters=selected["cluster"].unique())
                .join(selected.select("cluster", "term").lazy(), on=["cluster", "term"], how="semi")
@@ -397,7 +397,8 @@ def publish(store, months, work, metrics, known, mismatches):
         pl.col("comment_exposure").fill_null(0) + pl.col("danmaku_exposure").fill_null(0)).replace(0, None)
     day = day.with_columns(video_rate.alias("video_ppm"), interaction_rate.alias("interaction_ppm")).with_columns(
         (pl.col("video_ppm").log1p().fill_null(0) + 0.6 * pl.col("interaction_ppm").log1p().fill_null(0)).alias("intensity"))
-    rediscovered = observed_coverage(known, selected, samples, observed, {r["cluster"] for r in mismatches})
+    rediscovered = observed_coverage(known, selected, samples, observed, rejected)
+    metrics["observed_independent"] = len(observed_coverage(independent, selected, samples, observed, rejected))
     metrics["observed_by_label_year"] = dict(sorted(Counter(rediscovered.values()).items()))
     catalog = summaries(occurrences, day, selected, quote_group, names, store.end, rediscovered, categories)
     lookup = pl.DataFrame([(key, value[0]) for key, value in names.items()],
@@ -439,10 +440,10 @@ def publish(store, months, work, metrics, known, mismatches):
         temporary.replace(destination)
         written.append(destination)
     staged["culture_occurrences"] = written
-    state = store.checkpoint_file.parent
+    state = store.checkpoint_file.parent if experiment is None else work
     with FileLock(state / "write.lock"):
         for table, files in staged.items():
-            live = store._table_dir(table)
+            live = store._table_dir(table) if experiment is None else experiment / table
             live.mkdir(parents=True, exist_ok=True)
             current = set()
             for path in files:
