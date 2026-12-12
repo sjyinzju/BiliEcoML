@@ -293,7 +293,7 @@ tables:
       actual: [tickets_sold, attendance, revenue]
       proxy: []
       control: [price]
-      estimated_sources: [performance_market_reports]
+      estimated_sources: [performance_market_reports, culture_market_reports]
     fields:
       entity_id: string
       name: string
@@ -307,6 +307,27 @@ tables:
       revenue: float64
       price: float64
     sources:
+      culture_awards:
+        enabled: true
+        note: 演出奖补、资金拨付及政府审核披露的单场售票和票房，按公示范围保存。
+      culture_postshows:
+        enabled: true
+        note: 会展、音乐、电竞及文化活动的展后报告和举办结果，仅采用实际指标。
+      culture_acgn_calendar:
+        enabled: true
+        url: https://yunmanzhan.com/date.php
+        note: 次元黄页历史排期。票价仅作控制变量，结束状态用于筛选活动候选。
+      culture_beijing_permits:
+        enabled: true
+        url: https://banshi.whlyj.beijing.gov.cn/cms/web/whj/index.jsp
+        note: 北京市营业性演出批准文书中的历史候选，采用许可日期范围。
+      culture_koyomi_archive:
+        enabled: true
+        url: https://koyomi.today/events.htm
+        note: 2020 至次元黄页存档起点之前有可识别大陆城市的同人、动漫及游戏等展会排期。
+      culture_market_reports:
+        enabled: true
+        note: 演出行业协会、灯塔及地方文旅部门公开的分城市和类别市场统计，按原频率保存。
       cfl_schedule:
         enabled: true
         url: https://www.cfl-china.cn/zh/fixtures/list.html

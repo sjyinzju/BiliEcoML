@@ -259,6 +259,7 @@ def performance_market_reports(store, reports):
 
 def collect(store, sources):
     from scripts.economic_events_cn import collect_attendance_charts, enrich
+    from scripts.economic_events_culture import collect as collect_culture
 
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     if sources is None or "performance_market_reports" in sources:
@@ -276,4 +277,5 @@ def collect(store, sources):
             from scripts.economic_events_trail import collect_trail_finishers
 
             collect_trail_finishers(store, client)
+        collect_culture(store, client, sources)
         enrich(store, client, sources)

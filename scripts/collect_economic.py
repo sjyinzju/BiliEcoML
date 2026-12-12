@@ -83,6 +83,24 @@ class EconomicStore:
                 ((category, source, key + self.checkpoint_scope) for key in keys),
             )
 
+    def write_sources(self, category, source, origins):
+        """Attach provenance to the entity and observation date without changing the formal schema."""
+        if origins.is_empty():
+            return
+        path = self.data_root / category / source / "_sources.parquet"
+        pending = path.with_suffix(".tmp")
+        with FileLock(self.state_dir / f"{category}.{source}.origins.lock"):
+            merged = origins.lazy()
+            if path.is_file():
+                merged = pl.concat([pl.scan_parquet(path), merged], how="diagonal_relaxed")
+            try:
+                merged.unique(subset=["entity_id", "date"], keep="last").sink_parquet(
+                    pending, compression=self.storage["compression"],
+                )
+                pending.replace(path)
+            finally:
+                pending.unlink(missing_ok=True)
+
     def schema(self, category) -> pl.Schema:
         return pl.Schema({name: TYPES[kind][0] for name, kind in self.tables[category]["fields"].items()})
 
@@ -251,6 +269,12 @@ class EconomicStore:
                 f"* EXCLUDE (filename), list_extract({parts}, -4) AS source, "
                 f"list_extract({parts}, -3) AS frequency"
             ).create_view("products_kleardata_metadata")
+        paths = sorted((self.data_root / "events").glob("culture_*/_sources.parquet"))
+        if paths:
+            parts = "string_split(replace(filename, chr(92), '/'), '/')"
+            connection.read_parquet([str(path) for path in paths], filename=True, union_by_name=True).project(
+                f"* EXCLUDE (filename), list_extract({parts}, -2) AS source"
+            ).create_view("events_culture_metadata")
         return connection
 
     def audit(self) -> dict:

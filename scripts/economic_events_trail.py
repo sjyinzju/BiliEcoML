@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 import httpx
 import polars as pl
 from bs4 import BeautifulSoup
-from filelock import FileLock
 from pypinyin import lazy_pinyin
 
 from scripts.economic_services import CITY_CODES
@@ -94,19 +93,8 @@ def race_observations(store, client, race):
 def write_origins(store, origins):
     if not origins:
         return
-    path = store.data_root / CATEGORY / SOURCE / "_sources.parquet"
-    pending = path.with_suffix(".tmp")
-    with FileLock(store.state_dir / f"{CATEGORY}.{SOURCE}.origins.lock"):
-        found = pl.from_dicts(origins).with_columns(pl.col("archive_version").cast(pl.String)).lazy()
-        if path.is_file():
-            found = pl.concat([pl.scan_parquet(path), found])
-        try:
-            found.unique(subset=["entity_id", "date"], keep="last").sink_parquet(
-                pending, compression=store.storage["compression"],
-            )
-            pending.replace(path)
-        finally:
-            pending.unlink(missing_ok=True)
+    data = pl.from_dicts(origins, schema_overrides={"archive_version": pl.String})
+    store.write_sources(CATEGORY, SOURCE, data)
 
 
 def collect_trail_finishers(store, client):
