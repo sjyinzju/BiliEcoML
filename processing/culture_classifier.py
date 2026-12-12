@@ -164,8 +164,15 @@ def training_instances(matches):
     for row in matches:
         if row["cluster"] is not None:
             by_cluster[row["cluster"]].append(row)
-    return [max(group, key=lambda r: r["aligned_score"]) for _, group in sorted(by_cluster.items())
-            if len({row["family"] for row in group}) == 1 and len({row["label"] in POSITIVE for row in group}) == 1]
+    cases = []
+    for _, group in sorted(by_cluster.items()):
+        # A review of this exact cluster, grounded in its BVs, is more
+        # specific than a workbook family projected from shared words.
+        reviewed = [row for row in group if row.get("source") == "feedback"]
+        group = reviewed or group
+        if len({r["family"] for r in group}) == 1 and len({r["label"] in POSITIVE for r in group}) == 1:
+            cases.append(max(group, key=lambda r: r["aligned_score"]))
+    return cases
 
 
 def project_contexts(texts, matcher, idf):
@@ -180,7 +187,7 @@ def project_contexts(texts, matcher, idf):
 
 def usage_context_features(training, examples, size):
     rows = examples.select("cluster", "channel", "norm", "term", "literal")
-    cases = training_instances(row for row in training if row.get("context_reference", True))
+    cases = [row for row in training_instances(training) if row.get("context_reference", True)]
     lookup = pl.LazyFrame({
         "cluster": np.asarray([r["cluster"] for r in cases], dtype=np.int32),
         "family": [r["family"] for r in cases], "label": [r["label"] for r in cases],
