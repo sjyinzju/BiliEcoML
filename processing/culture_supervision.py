@@ -244,6 +244,8 @@ def align(annotations, mapping, examples):
             anchors, uses, related, complete = set(), set(), set(), set()
             seen, grounded = Counter(), Counter()
             exact = aliases.intersection(phrases)
+            # A full alternative wording can recur alongside a distinct, witnessed name.
+            jointly_used = set()
             common = {t for t in phrases if not t.isascii() and any(t in g for g in frames)}
             for bv, text, term in quotes[cluster]:
                 if term not in text:
@@ -252,6 +254,9 @@ def align(annotations, mapping, examples):
                 direct = any(a in text for a in aliases)
                 if direct:
                     complete.add(bv)
+                    if term in exact and any(a not in term and term not in a and a in text
+                                             for a in witnessed):
+                        jointly_used.add(bv)
                 if not direct and term in common:
                     direct = any(term in frame and frame in text for frame in frames)
                 if not direct and term in phrases and context.get(term):
@@ -269,7 +274,7 @@ def align(annotations, mapping, examples):
                 confirmed = row["name"] in exact and anchors
             else:
                 confirmed = anchors or (len(related) >= 2 and (
-                    (exact & (named | witnessed)) or len(exact) >= 2 or any(
+                    (exact & (named | witnessed)) or len(exact) >= 2 or len(jointly_used) >= 2 or any(
                         sum(t in text for text in originals) >= 2 for t in phrases)))
             # A short form can inherit the label only if independent uses
             # actually supply its missing words or the original cited works.
