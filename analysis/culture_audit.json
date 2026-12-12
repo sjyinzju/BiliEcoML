@@ -374,5 +374,367 @@
       "term": "人类高质量男性",
       "reason": "模仿人物口吻与普通婚恋评价、男性用品广告混群"
     }
+  ],
+  "unseen_sample": [
+    {
+      "cluster": 4900671,
+      "term": "豪到你了",
+      "positive": true,
+      "reason": "用带口音的反问配合换字接话和游戏场景"
+    },
+    {
+      "cluster": 1201560,
+      "term": "豪大大鸡排",
+      "positive": true,
+      "reason": "把鸡排叫卖声移植到不同角色和翻唱"
+    },
+    {
+      "cluster": 358573,
+      "term": "这瓜保熟吗",
+      "positive": true,
+      "reason": "买瓜对白在角色扮演和问答中反复改写"
+    },
+    {
+      "cluster": 716617,
+      "term": "电摇嘲讽",
+      "positive": true,
+      "reason": "把电摇嘲讽动作用在游戏、考试和黏土制作中"
+    },
+    {
+      "cluster": 1589481,
+      "term": "土耳其舞蹈",
+      "positive": true,
+      "reason": "不同创作者复刻同一段卡点舞并改编场景"
+    },
+    {
+      "cluster": 1434910,
+      "term": "悲伤鼠鼠",
+      "positive": true,
+      "reason": "小鼠的失落形象变成换角短动画和改唱"
+    },
+    {
+      "cluster": 4382089,
+      "term": "电梯跳舞",
+      "positive": true,
+      "reason": "用同段电梯舞音乐做换角和场景重制"
+    },
+    {
+      "cluster": 787238,
+      "term": "我没惹你们任何人",
+      "positive": true,
+      "reason": "多人借同一句无辜申辩替不同对象发言"
+    },
+    {
+      "cluster": 432003,
+      "term": "感谢大自然的馈赠",
+      "positive": true,
+      "reason": "把野外觅食的感谢句借到游戏拾取等意外收获"
+    },
+    {
+      "cluster": 2978300,
+      "term": "我是最棒的小羊",
+      "positive": true,
+      "reason": "用小羊自夸句给日常小成就配旁白"
+    },
+    {
+      "cluster": 854666,
+      "term": "背景假",
+      "positive": true,
+      "reason": "质疑背景真实性的反问被移入游戏和不同角色"
+    },
+    {
+      "cluster": 1150049,
+      "term": "羌族小煞",
+      "positive": false,
+      "reason": "杨迪早期节目回放和人物报道占主导，少量改名仿作混入"
+    },
+    {
+      "cluster": 1424744,
+      "term": "咸鱼梦想家",
+      "positive": false,
+      "reason": "直播切片、本人近况和系列倒放混群，没有统一的模仿内容"
+    },
+    {
+      "cluster": 1335695,
+      "term": "叮咚鸡",
+      "positive": true,
+      "reason": "用拟声旋律做舞蹈、翻奏和角色改编"
+    },
+    {
+      "cluster": 2692706,
+      "term": "成都超人",
+      "positive": true,
+      "reason": "把成都超人形象移入动画、历史改编和游戏"
+    },
+    {
+      "cluster": 1277886,
+      "term": "泰酷辣",
+      "positive": true,
+      "reason": "以夸张谐音模仿感叹口气，借到各种日常评价"
+    },
+    {
+      "cluster": 4559920,
+      "term": "白菜对我笑",
+      "positive": true,
+      "reason": "白菜谐音唱段被编成动作和不同角色版本"
+    },
+    {
+      "cluster": 1462625,
+      "term": "骷髅打金服",
+      "positive": true,
+      "reason": "用同一音效改写游戏和不同人物的片段"
+    },
+    {
+      "cluster": 813891,
+      "term": "小黑子露出鸡脚了吧",
+      "positive": true,
+      "reason": "用露鸡脚的谐音句接话，替换人物和句尾"
+    },
+    {
+      "cluster": 1106578,
+      "term": "银行不妙曲",
+      "positive": true,
+      "reason": "把同一段配乐用到游戏、乐器翻奏和反转桥段"
+    },
+    {
+      "cluster": 4380658,
+      "term": "疯狂的鸽子",
+      "positive": true,
+      "reason": "把鸽子玩法的主体换成角色、猫和其他游戏"
+    },
+    {
+      "cluster": 358278,
+      "term": "你就是歌姬吧",
+      "positive": true,
+      "reason": "用歌姬谐音句指向不同虚拟人物和游戏对手"
+    },
+    {
+      "cluster": 81104,
+      "term": "只因你太美",
+      "positive": true,
+      "reason": "对同一唱跳片段进行翻唱、模仿和谐音接话"
+    },
+    {
+      "cluster": 2013911,
+      "term": "跺脚变装",
+      "positive": true,
+      "reason": "用跺脚衔接换装，校园、游戏角色和艺人均有复刻"
+    },
+    {
+      "cluster": 1043997,
+      "term": "咖啡你冲不冲",
+      "positive": true,
+      "reason": "咖啡问句衍生改唱、拼曲和游戏版本"
+    },
+    {
+      "cluster": 803136,
+      "term": "嘎子偷狗",
+      "positive": true,
+      "reason": "把偷狗桥段改编为不同游戏和追逐故事"
+    },
+    {
+      "cluster": 936432,
+      "term": "我们简直就是萌妹的代表词",
+      "positive": true,
+      "reason": "替换句式中的主语，用同一句话给不同人物配文"
+    },
+    {
+      "cluster": 2687242,
+      "term": "库里之歌",
+      "positive": true,
+      "reason": "库里唱段被改成舞蹈、合拍和角色翻唱"
+    },
+    {
+      "cluster": 1670525,
+      "term": "阿玛特拉斯",
+      "positive": true,
+      "reason": "模仿招式的发音，把喊招式的动作借到不同人物"
+    },
+    {
+      "cluster": 2567949,
+      "term": "鸟儿摇",
+      "positive": true,
+      "reason": "重复同一舞曲的手势、翻奏和改唱"
+    },
+    {
+      "cluster": 482510,
+      "term": "大肠包小肠",
+      "positive": true,
+      "reason": "人生无常的押韵句被改写成钓鱼、养宠和游戏感叹"
+    },
+    {
+      "cluster": 1413251,
+      "term": "不嘻嘻",
+      "positive": true,
+      "reason": "用笑与不笑的切换给剧情和生活反转接话"
+    },
+    {
+      "cluster": 409672,
+      "term": "穷叉叉",
+      "positive": true,
+      "reason": "拼接唱段衍生成不同作品的群像接唱"
+    },
+    {
+      "cluster": 260607,
+      "term": "什么是快乐星球",
+      "positive": true,
+      "reason": "复刻问答节拍，另有换字和角色版"
+    },
+    {
+      "cluster": 794155,
+      "term": "我刚提的新车",
+      "positive": true,
+      "reason": "用刚提车的喊话给游戏事故配音并替换物品"
+    },
+    {
+      "cluster": 5117453,
+      "term": "这不是烟头叔叔吗",
+      "positive": true,
+      "reason": "将认出叔叔的语调和句子移给不同角色"
+    },
+    {
+      "cluster": 787465,
+      "term": "任何邪恶终将绳之以法",
+      "positive": true,
+      "reason": "替换口号中的对象或结尾做配音与混音"
+    },
+    {
+      "cluster": 905774,
+      "term": "为爱冲锋的勇士",
+      "positive": true,
+      "reason": "原事件的勇士称呼被借给猫、游戏角色及夸张爱情情景"
+    },
+    {
+      "cluster": 4861372,
+      "term": "烟头叔叔",
+      "positive": true,
+      "reason": "不同人物借烟头叔叔称呼接话、配音和手绘"
+    },
+    {
+      "cluster": 849698,
+      "term": "空吧哇",
+      "positive": true,
+      "reason": "角色问候声衍生空耳、加速和跨作品配音"
+    },
+    {
+      "cluster": 983345,
+      "term": "躲闪摇",
+      "positive": true,
+      "reason": "把躲闪动作移到作业、游戏和猫的表演中"
+    },
+    {
+      "cluster": 5492761,
+      "term": "来杯好茶爻一爻",
+      "positive": true,
+      "reason": "广告唱段引出手势舞、倒放和谐音改词"
+    },
+    {
+      "cluster": 631813,
+      "term": "ikun进",
+      "positive": false,
+      "reason": "同一人物视频招揽粉丝的固定标题与恶搞文案混群"
+    },
+    {
+      "cluster": 2686888,
+      "term": "幻梦都破碎",
+      "positive": true,
+      "reason": "复刻唱腔、跳舞并用谐音改写歌词"
+    },
+    {
+      "cluster": 1107323,
+      "term": "阳光开朗大男孩",
+      "positive": true,
+      "reason": "同一叙事歌改成多部作品的角色手书"
+    },
+    {
+      "cluster": 352252,
+      "term": "吃个桃桃",
+      "positive": true,
+      "reason": "叠词口吻在吃东西、模仿和评论中接唱"
+    },
+    {
+      "cluster": 1225779,
+      "term": "oiiaioooooiai",
+      "positive": true,
+      "reason": "拟声旋律在不同角色和歌曲间移植"
+    },
+    {
+      "cluster": 305472,
+      "term": "蓝色战衣",
+      "positive": false,
+      "reason": "不同主播着装、服饰称呼与变装挑战共用名称"
+    },
+    {
+      "cluster": 1593897,
+      "term": "太带派了",
+      "positive": false,
+      "reason": "东北口头评价、产品推销和模仿口吻混在一起"
+    },
+    {
+      "cluster": 1381529,
+      "term": "马云你听我说",
+      "positive": true,
+      "reason": "改写喊话对象和语言，衍生换角演唱"
+    },
+    {
+      "cluster": 1497202,
+      "term": "特辣的海藻",
+      "positive": true,
+      "reason": "用谐音记录唱段并替换海藻等词接唱"
+    },
+    {
+      "cluster": 535469,
+      "term": "我真的栓Q",
+      "positive": true,
+      "reason": "把谐音感谢用在倒霉的具体经历中"
+    },
+    {
+      "cluster": 1435835,
+      "term": "我是毒液",
+      "positive": true,
+      "reason": "模仿夸张自称，接上不同节奏和角色"
+    },
+    {
+      "cluster": 840581,
+      "term": "熊出没片尾曲",
+      "positive": true,
+      "reason": "把同段片尾曲套在无关的游戏和综艺场景上"
+    },
+    {
+      "cluster": 2450735,
+      "term": "屋内不许荡秋千",
+      "positive": true,
+      "reason": "用禁止荡秋千的台词换人物和场所"
+    },
+    {
+      "cluster": 539135,
+      "term": "拴Q",
+      "positive": true,
+      "reason": "将近音致谢写成拴字来反讽无奈经历"
+    },
+    {
+      "cluster": 1414861,
+      "term": "乐意效劳",
+      "positive": true,
+      "reason": "同曲衍生角色手书、摩斯电码和舞蹈"
+    },
+    {
+      "cluster": 1486093,
+      "term": "大狗大狗叫叫叫",
+      "positive": true,
+      "reason": "用狗叫节奏改编游戏配乐和人物喊话"
+    },
+    {
+      "cluster": 3909673,
+      "term": "阿米嘎蒂朵喵喵",
+      "positive": true,
+      "reason": "将拟声歌词配在角色、猫和旅行视频上"
+    },
+    {
+      "cluster": 1562108,
+      "term": "李羲承进行曲",
+      "positive": true,
+      "reason": "不同年龄的创作者和动画角色复刻同一套动作"
+    }
   ]
 }
