@@ -417,34 +417,25 @@ def combine_windows(windows, work):
     buffer.replace(target)
 
 
-def remove_background(mapping, quotes, background):
-    keys = ["cluster", "term"]
-    members = (mapping.join(background, on=keys, how="anti")
-               .sort("node").drop("node").with_row_index("node"))
-    return members, quotes.join(background.lazy(), on=keys, how="anti")
+def phenomenon_uses(work):
+    """Share the same dated forms between alignment, scoring and evaluation.
 
-
-def phenomenon_uses(work, *, frozen=False):
-    """A peripheral expression belongs to the group where it is most prevalent.
-
-    Keep a local main form even when another sense dominates elsewhere. This
-    preserves independent usages of one spelling across periods.
+    A variant may legitimately belong to another sense in a later window.
+    Its global frequency there says nothing about this local association.
     """
-    mapping = pl.scan_parquet(work / "membership.parquet").drop(*USAGE_MOMENTS).collect(engine="streaming")
-    forms = mapping.group_by("cluster", "term").agg(pl.col("n").sum())
-    n = pl.col("n")
-    background = forms.filter((n < n.max().over("term")) & (n < n.max().over("cluster"))).drop("n")
-    if frozen:
-        background = pl.concat([background, pl.read_parquet(work / "context_mismatches.parquet")])
-    return remove_background(mapping, scan_cluster_examples(work), background)
+    keys = ["cluster", "term"]
+    background = pl.scan_parquet(work / "context_mismatches.parquet")
+    members = (pl.scan_parquet(work / "membership.parquet").drop(*USAGE_MOMENTS)
+               .join(background, on=keys, how="anti")
+               .sort("node").drop("node").with_row_index("node").collect(engine="streaming"))
+    return members, scan_cluster_examples(work).join(background, on=keys, how="anti")
 
 
 def classification_stage(work, training, validation, *, store, inventory, background, calibration=None):
-    mapping, quotes = phenomenon_uses(work)
     matrix = np.load(feature_path(work), mmap_mode="r")
-    context, mismatches = usage_context_features(work, mapping, len(matrix))
+    context, mismatches = usage_context_features(work, len(matrix))
     mismatches.write_parquet(work / "context_mismatches.parquet")
-    mapping, quotes = remove_background(mapping, quotes, mismatches)
+    mapping, quotes = phenomenon_uses(work)
     aligned = align(training + validation, mapping, quotes)
     validation_rows = aligned[len(training):]
     # The full refit uses the workbook as supervision. Its development scores
@@ -493,7 +484,7 @@ def draw_audit_sample(work):
 
 
 def evaluate(work, known, independent, mismatches):
-    mapping, quotes = phenomenon_uses(work, frozen=True)
+    mapping, quotes = phenomenon_uses(work)
     selected = pl.read_parquet(work / "selected.parquet")
     scores = pl.read_parquet(work / "predictions.parquet").sort("cluster")["score"].to_numpy()
     summary = json.loads((work / "validation.json").read_text(encoding="utf-8"))

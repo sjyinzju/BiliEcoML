@@ -349,12 +349,10 @@ def usage_senses(forms):
         pl.Series("sense", windows > np.repeat(first, counts)))
 
 
-def usage_context_features(work, mapping, groups):
-    retained = mapping.lazy().select("cluster", "term").unique()
+def usage_context_features(work, groups):
     moments = [name for name in USAGE_MOMENTS if name not in ("top_context", "title_square")]
     moments = (pl.scan_parquet(work / "membership.parquet")
                .group_by("cluster", "term").agg(pl.sum("n", *moments), pl.max("top_context"))
-               .join(retained, on=["cluster", "term"], how="semi")
                .sort(["cluster", "n", "term"], descending=[False, True, False])
                .collect(engine="streaming"))
     forms = moments.select("cluster", "term").with_row_index("form")
