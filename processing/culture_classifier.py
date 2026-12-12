@@ -318,6 +318,10 @@ def project_uses(quotes, terms, learned):
     return pl.DataFrame(totals)
 
 
+def adoption_signal(moments):
+    return moments["sum_context"].to_numpy() / np.sqrt(np.maximum(moments["square_context"].to_numpy(), 1e-12))
+
+
 def usage_senses(forms):
     """Separate sustained changes of use at the strongest observed reversal."""
     ordered = forms.sort("expression", "window")
@@ -364,7 +368,7 @@ def usage_context_features(work, mapping, groups):
     # quotation containing the full anchor is still an instance of the phrase.
     cluster = forms["cluster"].to_numpy()
     leading = np.flatnonzero(np.r_[True, np.diff(cluster) != 0])
-    signal = contrast_sum / np.sqrt(np.maximum(contrast_square, 1e-12))
+    signal = adoption_signal(moments)
     anchor = signal[leading][cluster]
     opposing = (anchor * signal < 0) & (np.minimum(np.abs(anchor), np.abs(signal)) > norm.ppf(0.95))
     different = forms.filter(opposing).with_columns(

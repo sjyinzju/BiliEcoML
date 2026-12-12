@@ -15,12 +15,13 @@ from scipy.sparse.csgraph import connected_components
 
 from processing.culture_classifier import (
     RELATIVE_ACTIVITY, candidates_table, choose_cutoff, classify, contextual_features, engagement_features,
-    feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features, usage_senses,
+    adoption_signal, feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features,
+    usage_senses,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
-    cluster_uses, collect_uses, density_partition, learn_embeddings, relation_training,
-    relative_degree, usage_rates,
+    cluster_uses, collect_uses, density_partition, learn_embeddings, relation_observations, relation_samples,
+    relative_degree, train_links, usage_rates,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -32,7 +33,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "community-overlap"
+RELATION_FORMAT = "dated-adoption"
 
 
 def archive_months(store):
@@ -123,13 +124,36 @@ def refresh_study(work):
     return True
 
 
+def relation_training(work, windows, inventory, exposures, training, w2v):
+    """Learn links on actual window candidates, after recovering complete spans."""
+    file = Path(__file__).resolve().parents[1] / "analysis" / "culture_relations.jsonl"
+    reviewed = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+    terms = {t for row in training for t in row["aliases"]}
+    terms.update(row[k] for row in reviewed for k in ("left", "right"))
+    observations = relation_observations(work, windows, inventory, sorted(terms))
+    months = [month for period in windows for month in period]
+    # A judgement of a whole group does not supervise every edge in it.
+    labelled = [r for r in training if r.get("source") != "feedback"]
+    nodes, _, examples = observations
+    readings = (examples.filter("literal").select("node", "date", "norm")
+                .join(nodes.select("node", "term"), on="node").drop("node"))
+    projector = learn_usage_context(training, readings)
+    usage = project_uses(examples.lazy().join(nodes.select("node", "term").lazy(), on="node"),
+                         nodes.sort("node")["term"], projector)
+    learned = train_links(*relation_samples(*observations, months, exposures, labelled, w2v, reviewed,
+                                            adoption_signal(usage)))
+    return learned, readings, projector
+
+
 def write_window(store, period, observations, phrases, observed_exposures, w2v, association, name, projector):
     print(f"Graph window {period[0]} to {period[-1]}", flush=True)
     nodes, history, examples = collect_uses(period, observations, phrases)
     print(f"{nodes.height:,} contextual expressions and {examples.height:,} representative uses", flush=True)
     rate, total = usage_rates(nodes, history, period, observed_exposures)
+    readings = examples.lazy().join(nodes.select("node", "term").lazy(), on="node")
+    usage = project_uses(readings, nodes["term"], projector)
     membership, vectors, boundaries, cohesion, association, graph = cluster_uses(
-        nodes, examples, rate, w2v, association)
+        nodes, examples, rate, w2v, association, adoption_signal(usage))
     matrix = feature_matrix(nodes, history, membership, rate, total, vectors)
     mass = np.log1p(nodes["n"].to_numpy())
     context_boundaries = np.zeros((len(matrix), boundaries.shape[1]), dtype=np.float32)
@@ -140,7 +164,6 @@ def write_window(store, period, observations, phrases, observed_exposures, w2v, 
     local = nodes.select("node", "term", "year", "episode", "start", "end", "support", "n").with_columns(
         pl.Series("cluster", membership)).sort("node")
     readings = examples.lazy().join(local.select("node", "cluster", "term").lazy(), on="node")
-    usage = project_uses(readings, local["term"], projector)
     local.hstack(usage).write_parquet(name.with_suffix(".membership.parquet"), compression="zstd")
     quotes = (readings.drop("node")
               .unique(["cluster", "term", "bvid", "text"])
@@ -175,10 +198,12 @@ def relation_stage(store, months, base, work, training, *, observations=None):
     observed_exposures = exposures(months, observations)
     if pending_periods:
         if not saved.exists():
-            learned = relation_training(observations, windows, phrases, observed_exposures, training, w2v)
-            dump(learned, saved, compress=3)
-        association, reference = load(saved)
-        projector = learn_usage_context(training, reference)
+            association, reference, projector = relation_training(
+                observations, windows, phrases, observed_exposures, training, w2v)
+            dump((association, reference), saved, compress=3)
+        else:
+            association, reference = load(saved)
+            projector = learn_usage_context(training, reference)
         del reference
     results = []
     graphs = []

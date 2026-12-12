@@ -4,7 +4,6 @@ from array import array
 from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import combinations
-import json
 import math
 from pathlib import Path
 import random
@@ -43,6 +42,7 @@ def contextual_forms(nodes, examples):
                   .filter((pl.col("form").str.len_chars() > pl.col("term").str.len_chars())
                           & pl.col("form").str.contains(pl.col("term"), literal=True))
                   .drop("term", "node").rename({"form": "term"})
+                  .with_columns(pl.col("date").dt.year().alias("year"))
                   .join(nodes.select("term", "year").unique().lazy(), on=["term", "year"], how="anti")
                   .unique(["term", "bvid", "date", "text"])
                   .filter(pl.col("bvid").n_unique().over("term", "year") > 1)
@@ -94,7 +94,9 @@ def collect_uses(months, work, inventory):
                 .filter((pl.col("text") == pl.col("content"))
                         | text_expr(pl.col("content")).str.contains(pl.col("term"), literal=True))
                 .drop("term", "text").rename({"content": "text"})
-                .unique(["node", "bvid", "text"]).with_columns(
+                # Keep the first direct use, even when another channel repeats it later.
+                .sort(["literal", "date", "order"], descending=[True, False, False])
+                .unique(["node", "bvid", "text"], keep="first").with_columns(
                     text_expr(pl.col("text"), separated=True).alias("norm"),
                     pl.col("bvid").hash(seed=982).alias("host")).collect(engine="streaming"))
     additions = contextual_forms(nodes, examples)
@@ -395,7 +397,6 @@ def propose_edges(nodes, examples):
     shared = common_uses(origin, nodes.height)
     print(f"{len(shared[0]):,} repeated origins", flush=True)
     quoted = examples.filter("literal").select("node", pl.col("order").alias("use")).unique()
-    quote_support = np.bincount(quoted["node"].to_numpy(), minlength=nodes.height)
     # A literal co-use in the same utterance is more specific than a shared video.
     repeated = quoted.filter(pl.len().over("use") > 1)
     same_utterance = common_uses(repeated, nodes.height)
@@ -418,7 +419,7 @@ def propose_edges(nodes, examples):
             .filter(pl.len().over("key") > 1).collect(engine="streaming"))
     slots = keys.join(keys, on="key").filter(pl.col("node") < pl.col("node_right"))
     proposals.append(edge_keys(slots["node"].to_numpy(), slots["node_right"].to_numpy()))
-    return np.unique(np.concatenate(proposals)), shared, same_utterance, quote_support, phonetic
+    return np.unique(np.concatenate(proposals)), shared, same_utterance, phonetic
 
 
 def relation_examples(training, lexical, examples, nodes, reviewed):
@@ -476,23 +477,6 @@ def relation_examples(training, lexical, examples, nodes, reviewed):
     return pairs, manual, labelled
 
 
-def relation_training(work, windows, inventory, exposures, training, w2v):
-    """Learn links on actual window candidates, after recovering complete spans."""
-    file = Path(__file__).resolve().parents[1] / "analysis" / "culture_relations.jsonl"
-    reviewed = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
-    terms = {t for row in training for t in row["aliases"]}
-    terms.update(row[k] for row in reviewed for k in ("left", "right"))
-    observations = relation_observations(work, windows, inventory, sorted(terms))
-    months = [month for period in windows for month in period]
-    # A judgement of a whole group does not supervise every edge in it.
-    labelled = [r for r in training if r.get("source") != "feedback"]
-    learned = train_links(*relation_samples(*observations, months, exposures, labelled, w2v, reviewed))
-    nodes, _, examples = observations
-    readings = (examples.filter("literal").select("node", "date", "norm")
-                .join(nodes.select("node", "term"), on="node").drop("node"))
-    return learned, readings
-
-
 def relation_observations(work, windows, inventory, terms):
     """Use the actual nominated forms, including spans recovered from quoted text."""
     nodes, history, samples = [], [], []
@@ -517,7 +501,7 @@ def relation_observations(work, windows, inventory, terms):
     return tuple(pl.concat(parts, how="vertical_relaxed") for parts in (nodes, history, samples))
 
 
-def relation_samples(nodes, history, examples, months, exposures, training, w2v, reviewed):
+def relation_samples(nodes, history, examples, months, exposures, training, w2v, reviewed, adoption):
     """Train on the dated uses of checked pairs and their actual neighbours."""
     nodes = nodes.sort("node")
     pairs, manual, labelled = relation_examples(training, lexical_matches(nodes, training),
@@ -527,7 +511,7 @@ def relation_samples(nodes, history, examples, months, exposures, training, w2v,
     text, vectors, boundaries = representations(nodes, examples, w2v)
     terms = nodes["term"].to_list()
     volumes = nodes["n"].to_numpy()
-    proposed, shared, same, support, phones = propose_edges(nodes, examples)
+    proposed, shared, _, phones = propose_edges(nodes, examples)
     proposed = np.union1d(proposed, contextual_edges(terms, vectors, profiles))
     for i, j in zip(*unpack_edges(proposed)):
         if i in labelled and j in labelled and labelled[i] != labelled[j] and terms[i] != terms[j]:
@@ -550,7 +534,7 @@ def relation_samples(nodes, history, examples, months, exposures, training, w2v,
     # equal total training mass to each pair of expressions in train_links.
     explicit = {tuple(sorted((terms[i], terms[j]))) for i, j in manual}
     observations, edges, labels, checked = [], [], [], []
-    for (i, j), same_family in pairs.items():
+    for (i, j), same_family in sorted(pairs.items(), key=lambda item: sorted(terms[i] for i in item[0])):
         key = tuple(sorted((terms[i], terms[j])))
         reviewed_pair = (i, j) in manual
         if not reviewed_pair and key in explicit:
@@ -560,7 +544,7 @@ def relation_samples(nodes, history, examples, months, exposures, training, w2v,
         labels.append(same_family)
         checked.append(reviewed_pair)
     x = link_features(*np.asarray(observations).T, terms, volumes, text, vectors, profiles,
-                      shared, same, support, phones, boundaries)
+                      shared, adoption, phones, boundaries)
     return x, np.asarray(labels), np.asarray(checked), edges
 
 
@@ -604,15 +588,13 @@ def pair_support(keys, known):
     return np.where(pairs[slots] == keys, counts[slots], 0)
 
 
-def link_features(a, b, terms, volumes, text, embeddings, profiles, shared, same_utterance,
-                  quote_support, phones, boundaries):
+def link_features(a, b, terms, volumes, text, embeddings, profiles, shared, adoption, phones, boundaries):
     ta, tb = [terms[i] for i in a], [terms[i] for i in b]
     pa, pb = [phones[i] for i in a], [phones[i] for i in b]
     same_shape = process.cpdist(ta, tb, scorer=Indel.normalized_similarity)
     same_sound = process.cpdist(pa, pb, scorer=Indel.normalized_similarity)
     keys = edge_keys(a, b)
     overlap = pair_support(keys, shared)
-    co_use = pair_support(keys, same_utterance)
     shape, context = (sparse_cosines(a, b, mat.data, mat.indices, mat.indptr) for mat in text)
     # Keep direction. A clipped fragment and a productive shorter form can
     # have the same character overlap with an expansion but opposite usage.
@@ -627,7 +609,9 @@ def link_features(a, b, terms, volumes, text, embeddings, profiles, shared, same
         np.minimum(la, lb) / np.maximum(la, lb), np.log1p(np.minimum(la, lb)),
         np.sqrt(np.maximum(0, context)),
         (small - large) / (small + large),
-        np.log1p(overlap), co_use / np.maximum(1, np.minimum(quote_support[a], quote_support[b])),
+        # A full span and its nested short form rarely share an exact quote.
+        # Use the weaker side's masked context to distinguish a generic parent.
+        np.log1p(overlap), np.minimum(adoption[a], adoption[b]),
         complete[short], complete[long],
         np.fromiter((x in y or y in x for x, y in zip(ta, tb)), np.float32),
         np.fromiter((any(c.isdigit() for c in x + y) for x, y in zip(ta, tb)), np.float32),
@@ -663,12 +647,12 @@ def community_features(membership, left, right, weights, uses):
     ]).astype(np.float32)
 
 
-def cluster_uses(nodes, examples, rates, vectors_model, learned):
+def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
     tfidf, vectors, boundaries = representations(nodes, examples, vectors_model)
     print(f"{tfidf[0].nnz:,} sparse text features", flush=True)
     profiles = normalize(np.log1p(rates).sum(axis=2))
     terms = nodes["term"].to_list()
-    possible, shared, same_utterance, quote_support, phones = propose_edges(nodes, examples)
+    possible, shared, same_utterance, phones = propose_edges(nodes, examples)
     direct_edges = len(possible)
     possible = np.union1d(possible, contextual_edges(terms, vectors, profiles))
     added_edges = len(possible) - direct_edges
@@ -677,7 +661,7 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned):
 
     def features(left, right):
         return link_features(left, right, terms, nodes["n"].to_numpy(), tfidf, vectors, profiles,
-                             shared, same_utterance, quote_support, phones, boundaries)
+                             shared, adoption, phones, boundaries)
     left, right = unpack_edges(possible)
     predictor, reference, counts = learned
     if not len(possible):
