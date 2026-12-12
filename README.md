@@ -52,7 +52,7 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 
 ## 热梗与潮流自主发现
 
-逐月读取原始稿件和互动，联合学习 N-gram、TF-IDF、Word2Vec、跨作品共用和传播时间。Leiden 归并现象和变体，随机森林在现象级统一判定。提名前的词条提供历史用量，监督工作簿只在候选生成后用于关联学习、分类训练和评价。数据按现象家族划分。
+逐月读取原始稿件和互动，联合学习 N-gram、TF-IDF、Word2Vec、跨作品共用和传播时间。Leiden 归并现象和变体，随机森林在现象级统一判定。提名前的词条提供历史用量，监督工作簿只在候选生成后用于关联学习、分类训练和评价。关联训练按现象家族划分。全期分类用原表和已复核的候选共同训练，工作点使用真实候选的分层随机抽查校准，未见现象另作独立评价。
 
 在项目根目录运行，`$labels` 指向已确认的监督标注工作簿。
 
@@ -60,14 +60,14 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 $py = '.\.venv\Scripts\python.exe'
 $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流监督标注样本.xlsx' -File | Select-Object -First 1).FullName
 & $py -X utf8 -B -m processing.culture_pipeline $labels --preset pilot
-& $py -X utf8 -B -m processing.culture_pipeline $labels --preset full
+& $py -X utf8 -B -m processing.culture_pipeline $labels --preset full --hard-cases 'BilibiliData/outputs/热梗与潮流训练补充.json' --calibration analysis/culture_calibration.json
 ~~~
 
-使用已对齐的误收难例时，运行全期命令并加上 `--hard-cases 'BilibiliData/outputs/热梗与潮流训练补充.json'`。
+命令中的补充文件含前期复核的 97 组候选。程序自动读取 [实际候选标注](analysis/culture_cases.jsonl) 和 [关联样本](analysis/culture_relations.jsonl)。监督样本仅用于学习和评价。
 
-全期运行会在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。抽查记录保留每条样本的 `cluster` 和布尔字段 `positive`。用 `--preset full --independent <独立测试文件> --audit <抽查记录文件>` 计算冻结评价。三个发布指标达到要求后，加上 `--publish` 计算并更新日度传播数据。
+全期运行会在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。校准与抽查记录只对应本次冻结的分数和群编号。抽查文件中 `sample` 记录随机群判定，`mismatches` 记录原表的错误对应。用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 计算本版冻结评价。三个发布指标达到要求后，加上 `--publish` 计算并更新日度传播数据。
 
-通过 DuckDB 查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。独立稿件按显式原稿链接、清洗阶段的同源映射和重复长标题计算。日度互动量来自原库实际收录。冻结评估和各年覆盖见 [全期实验报告](reports/culture_discovery_2026-12-11.md)。
+通过 DuckDB 查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。独立稿件按显式原稿链接、清洗阶段的同源映射和重复长标题计算。日度互动量来自原库实际收录。冻结评估和各年覆盖见 [全期实验报告](reports/culture_discovery_2026-12-12.md)。
 
 ## 全期视频清理
 
