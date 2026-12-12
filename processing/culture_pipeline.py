@@ -478,7 +478,8 @@ def main():
     train, validation = (window_subset(load_partition(f), months) for f in files[:2])
     train.extend(window_subset(field_cases(), months))
     if refresh_study(work) or not (work / "membership.parquet").is_file() or not feature_path(work).is_file():
-        relation_stage(store, months, base, work, train)
+        # Post-clustering feedback concerns the final group, never its graph edges.
+        relation_stage(store, months, base, work, [r for r in train if r.get("source") != "feedback"])
     supplements = load_partition(args.hard_cases) if args.hard_cases else []
     if args.preset == "full":
         supplements.extend(load_partition(files[2]))

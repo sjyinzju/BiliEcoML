@@ -124,7 +124,7 @@ def window_subset(records, months):
     return selected
 
 
-def lexical_matches(nodes, annotations):
+def lexical_matches(nodes, annotations, *, full_period=False):
     phrases = defaultdict(list)
     index = defaultdict(list)
     aliases = {term for row in annotations for term in row["aliases"]}
@@ -159,7 +159,7 @@ def lexical_matches(nodes, annotations):
             if exact and (len(term) >= 3 or (len(term) == 2 and (row.get("source") or sum(term in s for s in witness) >= 2))):
                 for node in exact:
                     candidates[node] = 1.0 + min(0.14, len(term) * 0.012)
-            elif len(term) >= 4 and any(term in text for text in witness):
+            if (full_period or not exact) and len(term) >= 4 and sum(term in text for text in witness) >= (2 if exact else 1):
                 for nearby in (year - 1, year + 1):
                     for previous in phrases.get((nearby, term), ()):
                         candidates[previous] = 0.94 + min(0.10, len(term) * 0.01)
@@ -181,7 +181,7 @@ def lexical_matches(nodes, annotations):
 
 def align(annotations, mapping, examples):
     """Choose one observed group per annotation, independently of model scores."""
-    lexical = lexical_matches(mapping, annotations)
+    lexical = lexical_matches(mapping, annotations, full_period=True)
     membership = mapping["cluster"].to_numpy()
     node_words = mapping["term"]
     interesting = sorted({int(membership[i]) for aliases in lexical.values() for i in aliases})
@@ -203,6 +203,11 @@ def align(annotations, mapping, examples):
         # Independent parts on either side of a variable slot can corroborate
         # a phrase. Overlapping substrings of the anchor are not corroboration.
         title = compact(row["name"])
+        named = {term for term in aliases if len(term) >= 4 and term in title}
+        # Keep the common frame of different recorded completions. A truncated
+        # node must recur with that whole frame in its own independent quotes.
+        frames = Counter(g for text in originals for g in grams(text, 4))
+        frames = {g for g, n in frames.items() if n >= 2 and any(g in a for a in aliases)}
         context = {}
         by_cluster = defaultdict(dict)
         for node, score in lexical[row["id"]].items():
@@ -215,14 +220,19 @@ def align(annotations, mapping, examples):
             by_cluster[int(membership[node])][term] = score
         ranking = []
         for cluster, phrases in by_cluster.items():
-            anchors, uses, related = set(), set(), set()
+            anchors, uses, related, complete = set(), set(), set(), set()
             seen, grounded = Counter(), Counter()
             exact = aliases.intersection(phrases)
+            common = {t for t in phrases if not t.isascii() and any(t in g for g in frames)}
             for bv, text, term in quotes[cluster]:
                 if term not in text:
                     continue
                 seen[term] += 1
                 direct = any(a in text for a in aliases)
+                if direct:
+                    complete.add(bv)
+                if not direct and term in common:
+                    direct = any(term in frame and frame in text for frame in frames)
                 if not direct and term in phrases and context.get(term):
                     direct = any(g in text.replace(term, " ") for g in context[term])
                 if direct:
@@ -236,9 +246,9 @@ def align(annotations, mapping, examples):
                 confirmed = row["name"] in exact and anchors
             else:
                 confirmed = anchors or (len(related) >= 2 and (
-                    title in exact or (exact & witnessed) or len(exact) >= 2 or any(
+                    (exact & (named | witnessed)) or len(exact) >= 2 or any(
                         sum(t in text for text in originals) >= 2 for t in phrases)))
-            if not confirmed:
+            if not confirmed or (not exact and len(complete) < 2):
                 continue
             # Partially matching forms count only to the extent that their literal
             # uses actually contain the labelled expression. Pool recurring periods.
@@ -246,13 +256,17 @@ def align(annotations, mapping, examples):
             support = sum(n * grounded[t] / max(1, seen[t]) for t, n in mass.items())
             purity = support / max(1, sum(mass.values()))
             dominant = max(mass, key=mass.get)
+            if title in exact and len(exact) == 1:
+                # The intact phrase and its component nodes can share one work.
+                # Use the fraction of distinct works that contain the whole phrase.
+                purity = max(purity, len(complete) / max(1, len({bv for bv, _, _ in quotes[cluster]})))
             if row["label"] in POSITIVE and (len(uses) < 2 or (
                     purity < 0.5 and not (dominant in exact and seen[dominant] >= 2))):
                 continue
-            specificity = max((len(t) for t in exact & witnessed), default=0)
-            strength = (max(phrases.values()) + 0.3 * len(anchors) + 0.35 * np.log1p(specificity)
-                        + 0.3 * (dominant in exact) + 0.35 * (title in exact) + 0.35 * purity
-                        + 0.1 * np.log1p(len(related)))
+            specificity = max((len(t) for t in exact & (named | witnessed)), default=0)
+            strength = (max(phrases.values()) + 0.3 * bool(anchors) + 0.3 * np.log1p(specificity)
+                        + 0.3 * (dominant in exact) + 0.6 * (dominant in named) + 0.6 * (title in exact)
+                        + 0.4 * purity + 0.08 * np.log1p(len(related)))
             ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t])))
         score, cluster, terms = max(ranking, default=(None, None, []))
         matches.append(dict(row, cluster=cluster, terms=terms, aligned_score=score))
