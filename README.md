@@ -65,7 +65,7 @@ $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流�
 
 命令中的补充文件含前期复核的 97 组候选。程序自动读取 [实际候选标注](analysis/culture_cases.jsonl) 和 [关联样本](analysis/culture_relations.jsonl)。监督样本仅用于学习和评价。
 
-全期运行会在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。校准与抽查记录只对应本次冻结的分数和群编号。抽查文件中 `sample` 记录随机群判定，`mismatches` 记录原表的错误对应。用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 计算本版冻结评价。三个发布指标达到要求后，加上 `--publish` 计算并更新日度传播数据。
+全期运行会在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。上版校准样本用于选定 0.80 分界。本版抽查记录对应纠正混群标签后重新训练的输出。抽查文件中 `sample` 记录随机群判定，`mismatches` 记录原表的错误对应。用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 计算本版冻结评价。三个发布指标达到要求后，加上 `--publish` 计算并更新日度传播数据。
 
 通过 DuckDB 查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。独立稿件按显式原稿链接、清洗阶段的同源映射和重复长标题计算。日度互动量来自原库实际收录。冻结评估和各年覆盖见 [全期实验报告](reports/culture_discovery_2026-12-12.md)。
 
