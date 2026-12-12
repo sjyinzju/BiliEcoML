@@ -15,9 +15,8 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from processing.culture_classifier import (
-    RELATIVE_ACTIVITY, adoption_examples, adoption_features, archive_temporal_features, candidates_table, choose_cutoff, classify,
-    engagement_features, feature_matrix,
-    source_spread_features, title_independence_features, usage_context_features, variant_spread_features,
+    RELATIVE_ACTIVITY, candidates_table, choose_cutoff, classify, contextual_features, engagement_features,
+    feature_matrix, usage_context_features,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
@@ -114,8 +113,8 @@ def refresh_study(work):
             if directory.resolve() != root / name:
                 raise ValueError(f"Unexpected culture cache path: {directory}")
             rmtree(directory)
-    for name in ("association.joblib", "membership.parquet", "community_map.parquet", "features.npy",
-                 "relations.json", "predictions.parquet", "selected.parquet", "forest.joblib",
+    for name in ("association.joblib", "membership.parquet", "community_map.parquet", "context_mismatches.parquet",
+                 "features.npy", "relations.json", "predictions.parquet", "selected.parquet", "forest.joblib",
                  "validation.json", "validation_rows.json", "release_sample.json", "final_metrics.json"):
         (work / name).unlink(missing_ok=True)
     work.mkdir(parents=True, exist_ok=True)
@@ -408,7 +407,14 @@ def combine_windows(windows, work):
     buffer.replace(target)
 
 
-def phenomenon_uses(work):
+def remove_background(mapping, quotes, background):
+    keys = ["cluster", "term"]
+    members = (mapping.join(background, on=keys, how="anti")
+               .sort("node").drop("node").with_row_index("node"))
+    return members, quotes.join(background.lazy(), on=keys, how="anti")
+
+
+def phenomenon_uses(work, *, frozen=False):
     """A peripheral expression belongs to the group where it is most prevalent.
 
     Keep a local main form even when another sense dominates elsewhere. This
@@ -418,10 +424,9 @@ def phenomenon_uses(work):
     forms = mapping.group_by("cluster", "term").agg(pl.col("n").sum())
     n = pl.col("n")
     background = forms.filter((n < n.max().over("term")) & (n < n.max().over("cluster"))).drop("n")
-    members = (mapping.join(background, on=["cluster", "term"], how="anti")
-               .sort("node").drop("node").with_row_index("node"))
-    uses = scan_cluster_examples(work).join(background.lazy(), on=["cluster", "term"], how="anti")
-    return members, uses
+    if frozen:
+        background = pl.concat([background, pl.read_parquet(work / "context_mismatches.parquet")])
+    return remove_background(mapping, scan_cluster_examples(work), background)
 
 
 def classification_stage(work, training, validation, *, store, inventory, background, calibration=None):
@@ -432,11 +437,15 @@ def classification_stage(work, training, validation, *, store, inventory, backgr
     # use out-of-bag votes. The independent archive is opened only in evaluate.
     train = aligned if work.name == "full" else aligned[:len(training)]
     matrix = np.load(feature_path(work), mmap_mode="r")
-    contextual = np.c_[usage_context_features(train, quotes, len(matrix)),
-                       source_spread_features(quotes, len(matrix)), variant_spread_features(mapping, len(matrix)),
-                       archive_temporal_features(store, inventory, mapping, len(matrix), background=background),
-                       title_independence_features(quotes, len(matrix)),
-                       adoption_features(mapping, len(matrix), pl.concat(list(adoption_examples(store))))]
+    context, mismatches = usage_context_features(train, work, mapping, len(matrix))
+    mismatches.write_parquet(work / "context_mismatches.parquet")
+    mapping, quotes = remove_background(mapping, quotes, mismatches)
+    excluded = set(mismatches.iter_rows())
+    affected = [row for row in aligned if any((row["cluster"], term) in excluded for term in row["terms"])]
+    if affected:
+        for row, new_match in zip(affected, align(affected, mapping, quotes)):
+            row.update(new_match)
+    contextual = contextual_features(work, mapping, context, store=store, inventory=inventory, background=background)
     print(f"Forest training and scoring for {len(matrix):,} communities", flush=True)
     scores, kinds, forest, label_counts = classify(matrix, contextual, train)
     cutoff, result, judged = choose_cutoff(validation_rows, scores, train, forest[0], calibration)
@@ -478,7 +487,7 @@ def draw_audit_sample(work):
 
 
 def evaluate(work, known, independent, mismatches):
-    mapping, quotes = phenomenon_uses(work)
+    mapping, quotes = phenomenon_uses(work, frozen=True)
     selected = pl.read_parquet(work / "selected.parquet")
     scores = pl.read_parquet(work / "predictions.parquet").sort("cluster")["score"].to_numpy()
     summary = json.loads((work / "validation.json").read_text(encoding="utf-8"))
@@ -564,7 +573,8 @@ def main():
     if refresh_study(work) or not (work / "membership.parquet").is_file() or not feature_path(work).is_file():
         # Post-clustering feedback concerns the final group, never its graph edges.
         relation_stage(store, months, base, work, [r for r in train if r.get("source") != "feedback"])
-    supplements = load_partition(args.hard_cases) if args.hard_cases else []
+    supplements = ([dict(r, sample_group="supplement") for r in load_partition(args.hard_cases)]
+                   if args.hard_cases else [])
     if args.preset == "full":
         supplements.extend(load_partition(files[2]))
     prepare(store, months, base)
