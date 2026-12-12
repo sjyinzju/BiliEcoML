@@ -15,7 +15,7 @@ from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from processing.culture_corpus import compact, matching_text, normalized, text_expr, words
+from processing.culture_corpus import compact, matching_text, normalized, raw_texts, text_expr, words
 from processing.culture_graph import embedding_center
 from processing.culture_supervision import POSITIVE, align, mixed_clusters
 from processing.culture_observations import (
@@ -218,6 +218,29 @@ def weekly_life(rows, end_date):
     return start, maximum, None if ongoing or not observed_after else last_active, status
 
 
+def observed_examples(store, samples, observed):
+    """Only quote forms attributed to this group on the original host, day and channel."""
+    keys = ["bvid", "date", "channel"]
+    forms = (observed.select(*keys, "cluster", pl.col("variants").alias("term")).explode("term")
+             .collect(engine="streaming"))
+    visible = text_expr(pl.col("text")).str.contains(pl.col("term"), literal=True)
+    examples = (samples.filter(pl.col("literal") & visible)
+                .join(forms, on=[*keys, "cluster", "term"], how="semi")
+                .select(*keys, "cluster", "term", "text", "order"))
+    # The bounded sample may only contain uses assigned to a stronger, longer form.
+    missing = (forms.join(examples.select("cluster").unique(), on="cluster", how="anti")
+               .with_columns(pl.col("date").dt.strftime("%Y-%m").alias("month"),
+                             (pl.col("channel") == "video").alias("video")))
+    for (month, video), subset in missing.partition_by("month", "video", as_dict=True).items():
+        table = "videos" if video else "interactions"
+        raw = store.scan(table, month=month).filter(pl.col("bvid").is_in(subset["bvid"].implode()))
+        extra = (raw_texts(raw, table).select(*keys, "text").join(subset.lazy(), on=keys)
+                 .filter(visible).with_columns(pl.struct("bvid", "text").hash(seed=827).alias("order"))
+                 .select(examples.columns).collect(engine="streaming"))
+        examples.vstack(extra, in_place=True)
+    return example_group(examples, "cluster")
+
+
 def summaries(frame, daily, selected, reps, names, end, known, categories):
     totals = (frame.group_by("cluster").agg(
         pl.col("bvid").n_unique().alias("video_count"),
@@ -234,7 +257,7 @@ def summaries(frame, daily, selected, reps, names, end, known, categories):
         score, kind = models[cluster]
         observed = days[cluster]
         start, peak, end_date, status = weekly_life(observed, end)
-        near = sorted((r for r in reps[cluster] if r["literal"] and r["term"] in compact(r["text"])),
+        near = sorted(reps[cluster],
                       key=lambda r: (-sum(compact(a) in compact(r["text"]) for a in aliases[:8]),
                                      r["channel"] != "video", abs(len(r["text"]) - 24), r["order"]))
         quotes = {}
@@ -342,8 +365,7 @@ def publish(store, months, work, metrics, known, independent, rejected, experime
                .join(selected.select("cluster", "term").lazy(), on=["cluster", "term"], how="semi")
                .collect(engine="streaming"))
     replay = replay_partitions(store, months, work, selected, samples)
-    quote_group = example_group(samples, "cluster")
-    names = choose_names(selected, quote_group)
+    names = choose_names(selected, example_group(samples, "cluster"))
     files = [path for month in months if (path := replay / f"{month}.parquet").is_file()]
     referenced = (pl.scan_parquet(files).select("source_bvid").drop_nulls().unique()
                   .collect(engine="streaming")["source_bvid"])
@@ -400,6 +422,7 @@ def publish(store, months, work, metrics, known, independent, rejected, experime
     rediscovered = observed_coverage(known, selected, samples, observed, rejected)
     metrics["observed_independent"] = len(observed_coverage(independent, selected, samples, observed, rejected))
     metrics["observed_by_label_year"] = dict(sorted(Counter(rediscovered.values()).items()))
+    quote_group = observed_examples(store, samples, observed)
     catalog = summaries(occurrences, day, selected, quote_group, names, store.end, rediscovered, categories)
     lookup = pl.DataFrame([(key, value[0]) for key, value in names.items()],
                           schema={"cluster": pl.Int32, "phenomenon_id": pl.String}, orient="row")
