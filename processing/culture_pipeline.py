@@ -544,19 +544,20 @@ def main():
         if (not audited or len(identifiers) != len(audited) or identifiers != final_audit_ids(chosen)
                 or any(type(row.get("positive")) is not bool for row in audited)):
             parser.error("抽查记录须逐一对应冻结模型的随机入选样本。")
-        correct = sum(row["positive"] for row in audited)
-        accuracy = correct / len(audited)
         records = [row for file in files for row in load_partition(file)]
         independent = load_partition(args.independent)
         mismatches = review.get("mismatches", ())
         summary = evaluate(work, records, independent, mismatches)
-        summary["audit"] = {"size": len(audited), "correct": correct, "accuracy": accuracy}
+        for name, sample in (("audit", audited), ("unseen_sample", review.get("unseen_sample"))):
+            if sample:
+                correct = sum(row["positive"] for row in sample)
+                summary[name] = {"size": len(sample), "correct": correct, "accuracy": correct / len(sample)}
         (work / "final_metrics.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False), flush=True)
         if not measure:
             return
         existing, unobserved = summary["workbook"]["recall"], summary["independent"]["recall"]
-        if args.publish and (accuracy < 0.90 or (existing or 0) < 0.90 or (unobserved or 0) < 0.80):
+        if args.publish and (summary["audit"]["accuracy"] < 0.90 or (existing or 0) < 0.90 or (unobserved or 0) < 0.80):
             parser.error("冻结评估未达到发布目标。结果已写入 final_metrics.json。")
         destination = None
         if args.experiment is not None:
