@@ -1,6 +1,7 @@
 """Learn one phenomenon-level binary decision from observed adoption."""
 
 from collections import Counter, defaultdict
+from functools import lru_cache
 
 from ahocorasick_rs import BytesAhoCorasick
 import numpy as np
@@ -118,41 +119,52 @@ IMITATION = ("跟风", "跟个风", "我也来", "复刻", "翻跳", "模仿", "
 
 
 def adoption_examples(store):
-    cues = EXPLANATION + IMITATION
+    cues = EXPLANATION + IMITATION + ("梗",)
     for table, field in (("videos", "title"), ("interactions", "text")):
         for path in sorted(store._partition_paths(table)):
             content = pl.col(field)
             if table == "interactions":
                 content = reply_body(content, pl.col("content_type"))
-            frame = (pl.scan_parquet(path).filter(pl.col(field).str.contains_any(cues))
-                     .select("bvid", content.alias("text"), pl.lit(path.stem).alias("month"))
-                     .filter(pl.col("text").str.contains_any(cues))
-                     .with_columns(pl.col("text").str.contains_any(EXPLANATION).alias("explains"),
-                                   text_expr(pl.col("text"), separated=True).str.replace_all(
-                                       "|".join(cues), " \x01 ").alias("surround"))
-                     .drop("text").collect(engine="streaming"))
-            yield frame
+            yield (pl.scan_parquet(path).filter(pl.col(field).str.contains_any(cues))
+                   .select("bvid", text_expr(content).alias("caption"), pl.lit(path.stem).alias("month"))
+                   .filter(pl.col("caption").str.contains_any(cues)).collect(engine="streaming"))
 
 
-def citation_uses(documents):
-    # Split around the explicit cue and retain complete, adjacent forms.
-    cue = pl.col("surround")
-    groups = documents.with_columns(cue.str.replace_all(r" *\x01 *", "\x01"))
-    uses = []
-    for pattern in (r"(?:^| )([^ \x01]+)\x01", r"\x01([^ \x01]+)(?: |$)"):
-        uses.append(groups.select("month", "bvid", "explains", "surround", cue.str.extract(pattern, 1).alias("term")))
-    return (pl.concat(uses).filter(pl.col("term").str.len_chars() >= 2)
-            .unique(["term", "surround"], keep="first").with_columns(pl.col("month").str.head(4).cast(pl.Int32).alias("year"))
-            .select("term", "year", "month", "bvid", "explains"))
+def citation_uses(documents, vocabulary):
+    # Search only previously observed forms. An explanation can appear after
+    # the burst that nominated a phrase or use different punctuation.
+    matches = pl.col("caption").str.extract_many(vocabulary.to_list(), overlapping=True).list.unique()
+    hits = documents.with_columns(matches.alias("term")).explode("term").drop_nulls("term").lazy()
+    left, right = pl.col("left"), pl.col("right")
+    split = pl.col("caption").str.split_exact(pl.col("term"), 1).struct
+    hits = (hits.with_columns(split.field("field_0").str.tail(6).alias("left"),
+                              split.field("field_1").str.head(6).alias("right"))
+            .select("term", "bvid", "month", pl.col("caption").str.replace_all("[a-z0-9]+", "0").hash().alias("frame"),
+                    (right.str.contains(r"^(?:是|的|到底|什么|啥|这个|这|个|又是){0,3}梗")
+                     | left.str.contains(r"(?:梗百科|梗指南|热梗|名梗|什么梗|玩梗|空耳)$")).alias("reference"),
+                    (left.str.contains("梗") | right.str.contains("梗")).alias("mentioned"),
+                    (left.str.contains_any(IMITATION) | right.str.contains_any(IMITATION)).alias("adopted"))
+            .filter(pl.any_horizontal("reference", "mentioned", "adopted"))
+            .sort("month", "bvid").unique(["term", "frame"], keep="first"))
+    return hits.drop("frame").collect(engine="streaming")
 
 
 def adoption_features(mapping, size, documents):
-    periods = mapping.lazy().select("cluster", "term", "year", "start", "end")
-    cited = (citation_uses(documents).lazy().join(periods, on=["term", "year"])
-             .with_columns(pl.col("month").is_between("start", "end").alias("during"))
-             .group_by("cluster", "bvid").agg(pl.col("explains", "during").any())
-             .group_by("cluster").agg(pl.col("explains").sum(), (~pl.col("explains")).sum().alias("imitates"),
-                                      pl.col("during").sum()).collect(engine="streaming"))
+    terms = mapping.select("term").unique().filter(~pl.col("term").str.contains_any(EXPLANATION + IMITATION))
+    hits = pl.concat([citation_uses(documents, part["term"]) for part in terms.iter_slices(400_000)])
+    signals = ("reference", "mentioned", "adopted")
+    # A mention belongs to the nearest observed use of that spelling, once.
+    def month(field):
+        return (pl.col(field).str.head(4).cast(pl.Int32) * 12 + pl.col(field).str.tail(2).cast(pl.Int32))
+
+    months = hits.select("term", "month").unique().lazy()
+    assigned = (months.join(mapping.lazy().select("term", "start", "end", "cluster", "n"), on="term")
+                .with_columns(pl.max_horizontal(0, month("start") - month("month"),
+                                                month("month") - month("end")).alias("distance"))
+                .group_by("term", "month").agg(
+                    pl.col("cluster").sort_by(["distance", "n", "cluster"], descending=[False, True, False]).first()))
+    cited = (hits.lazy().join(assigned, on=["term", "month"]).group_by("cluster", "bvid").agg(pl.col(*signals).any())
+             .group_by("cluster").agg(pl.sum(*signals)).collect(engine="streaming"))
     measures = np.zeros((size, 3), dtype=np.float32)
     measures[cited["cluster"].to_numpy()] = cited.drop("cluster").to_numpy()
     scale = np.bincount(mapping["cluster"].to_numpy(), weights=mapping["n"].to_numpy(), minlength=size)
@@ -231,6 +243,7 @@ def usage_context_features(training, examples, size):
         masses.append(profile.sum())
     prior = max(np.finfo(np.float32).eps, np.median(masses))
 
+    @lru_cache(maxsize=None)
     def context_weights(leave_out=None):
         counts = class_counts
         if leave_out is not None:
@@ -241,7 +254,14 @@ def usage_context_features(training, examples, size):
         background = counts.sum(axis=0) + prior / counts.shape[1]
         background /= background.sum()
         conditional = (counts + prior * background) / (counts.sum(axis=1, keepdims=True) + prior)
-        return np.log(conditional / background).astype(np.float32)
+        # The binary contrast pools all subtypes. A context unique to a small
+        # negative subtype should not win a six-way maximum by construction.
+        pooled = np.stack((counts[:-2].sum(axis=0), counts[-2:].sum(axis=0)))
+        smoothed = pooled + prior * background
+        probability = smoothed / smoothed.sum(axis=1, keepdims=True)
+        precision = 1.0 / np.sqrt((1.0 / smoothed).sum(axis=0))
+        contrast = np.log(probability[1] / probability[0]) * precision
+        return np.vstack([np.log(conditional / background), contrast]).astype(np.float32)
 
     weights = context_weights()
     families = {r["cluster"]: r["family"] for r in cases}
@@ -261,7 +281,8 @@ def usage_context_features(training, examples, size):
         for cluster in np.unique(ids[np.isin(ids, training_clusters)]):
             held_out = ids == cluster
             similarity[held_out] = projection[held_out] @ context_weights(families[cluster]).T
-        compare = similarity[:, -2:].max(axis=1) - similarity[:, :-2].max(axis=1)
+        compare = similarity[:, -1]
+        similarity = similarity[:, :-1]
         is_title = (part["channel"] == "video").to_numpy()
         np.add.at(count, ids, 1)
         np.add.at(total, ids, similarity)
