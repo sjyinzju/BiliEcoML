@@ -20,12 +20,13 @@ from rapidfuzz import process
 from rapidfuzz.distance import Indel
 from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfTransformer, TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.metrics import precision_recall_curve
 from sklearn.preprocessing import normalize
 
 from processing.culture_corpus import reply_body, text_expr, words
-from processing.culture_supervision import POSITIVE, lexical_matches, window_subset
+from processing.culture_supervision import POSITIVE, lexical_matches
 from processing.culture_observations import USE_CUES, aggregate_block, prepare_documents
 
 
@@ -165,31 +166,48 @@ def embedding_center(model):
     return np.average(model.vectors, axis=0, weights=model.expandos["count"]).astype(np.float32)
 
 
+@njit
+def add_context_vectors(words_by_quote, owners, stops, embeddings, background, size):
+    """Average the distinct words in each masked quote before pooling by expression."""
+    width = embeddings.shape[1]
+    vectors = np.zeros((size, width), dtype=np.float32)
+    readings = np.zeros(size, dtype=np.int32)
+    value = np.zeros(width, dtype=np.float32)
+    start = 0
+    for stop in stops:
+        owner = owners[start]
+        value.fill(0)
+        for i in range(start, stop):
+            value += embeddings[words_by_quote[i]]
+        value /= np.float32(stop - start)
+        value -= background
+        length = np.sqrt(np.dot(value, value))
+        if length:
+            vectors[owner] += value / length
+            readings[owner] += 1
+        start = stop
+    return vectors, readings
+
+
 def representations(nodes, examples, vectors_model):
     original = nodes["term"].to_list()
     # Keep the lexical shape and masked context as separate representations.
     embeddings = vectors_model.vectors
     background = embedding_center(vectors_model)
     vocabulary = vectors_model.key_to_index
-    vectors = np.zeros((len(original), vectors_model.vector_size), dtype=np.float32)
     boundaries = np.zeros((len(original), 6), dtype=np.float32)
-    tokens, owners = array("I"), array("I")
+    tokens, owners, stops = array("I"), array("I"), array("I")
     for node, utterances in examples.group_by("node").agg("norm").iter_rows():
         term = original[node]
         uses = list(dict.fromkeys(utterances))
         left, right = Counter(), Counter()
-        readings = 0
         for utterance in uses:
             masked = utterance.replace(" ", "").replace(term, " ")
             indices = {vocabulary[w] for w in words(masked) if w in vocabulary}
             if indices:
                 tokens.extend(indices)
                 owners.extend([node] * len(indices))
-                vector = embeddings[list(indices)].mean(axis=0) - background
-                length = np.linalg.norm(vector)
-                if length:
-                    vectors[node] += vector / length
-                    readings += 1
+                stops.append(len(tokens))
             start = utterance.find(term)
             if start >= 0:
                 end = start + len(term)
@@ -200,13 +218,17 @@ def representations(nodes, examples, vectors_model):
             if total:
                 boundaries[node, index * 2] = side[" "] / total
                 boundaries[node, index * 2 + 1] = -sum(n / total * math.log(n / total) for n in side.values())
-        if readings > 1:
-            boundaries[node, 4] = (vectors[node] @ vectors[node] - readings) / (readings * (readings - 1))
-        boundaries[node, 5] = math.log1p(readings)
+    token_ids, node_ids = np.asarray(tokens), np.asarray(owners)
+    vectors, readings = add_context_vectors(token_ids, node_ids, np.asarray(stops), embeddings, background, len(original))
+    norm = np.einsum("ij,ij->i", vectors, vectors)
+    many = readings > 1
+    r = readings[many].astype(np.float64)
+    boundaries[many, 4] = (norm[many] - r) / (r * (r - 1))
+    boundaries[:, 5] = np.log1p(readings)
     # Keep singleton n-grams: discarding them makes two rare phrases with one
     # common fragment identical, particularly on supervised subgraphs.
     shape = TfidfVectorizer(analyzer="char", ngram_range=(2, 3), dtype=np.float32).fit_transform(original)
-    counts = csr_matrix((np.ones(len(tokens), dtype=np.float32), (owners, tokens)),
+    counts = csr_matrix((np.ones(len(tokens), dtype=np.float32), (node_ids, token_ids)),
                         shape=(len(original), len(vocabulary)))
     context = TfidfTransformer(sublinear_tf=True).fit_transform(counts)
     shape.sort_indices()
@@ -345,6 +367,15 @@ def contextual_edges(terms, embeddings, profiles):
     return np.concatenate(edges) if edges else np.empty(0, dtype=np.uint64)
 
 
+def variation_slots(forms):
+    """Group spellings differing at one position without comparing every pair."""
+    term, slot = pl.col("term"), pl.col("slot")
+    key = pl.struct(slot, term.str.head(slot).alias("before"), term.str.slice(slot + 1).alias("after"))
+    return (forms.filter(pl.col("letters") >= 4)
+            .with_columns(pl.int_ranges(0, "letters").alias("slot")).explode("slot")
+            .with_columns(key.hash().alias("key")))
+
+
 def propose_edges(nodes, examples):
     term_nodes = defaultdict(list)
     sounds = defaultdict(list)
@@ -354,7 +385,7 @@ def propose_edges(nodes, examples):
         term_nodes[term].append(i)
         pron = pronunciation(term)
         phonetic.append(pron)
-        if len(term) >= 3:
+        if len(term) >= 2:
             sounds[pron].append(i)
     proposals = []
     for collection in (term_nodes, sounds):
@@ -379,6 +410,11 @@ def propose_edges(nodes, examples):
                         yield (min(node, other) << 32) | max(node, other)
 
     proposals.append(np.fromiter(containment(), dtype=np.uint64))
+    forms = nodes.lazy().select("node", "term", pl.col("term").str.len_chars().alias("letters"))
+    keys = (variation_slots(forms).select("node", "key")
+            .filter(pl.len().over("key") > 1).collect(engine="streaming"))
+    slots = keys.join(keys, on="key").filter(pl.col("node") < pl.col("node_right"))
+    proposals.append(edge_keys(slots["node"].to_numpy(), slots["node_right"].to_numpy()))
     return np.unique(np.concatenate(proposals)), shared, same_utterance, quote_support, phonetic
 
 
@@ -422,74 +458,116 @@ def relation_examples(training, lexical, examples, nodes, reviewed):
 
 
 def relation_training(work, windows, inventory, exposures, training, w2v):
-    """Fit once across archive windows, on the same observed-use representation as inference."""
+    """Learn links on actual window candidates, after recovering complete spans."""
     file = Path(__file__).resolve().parents[1] / "analysis" / "culture_relations.jsonl"
-    checked = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
-    # All expressions here have already been discovered without supervision.
-    candidates = inventory.select("term", pl.col("month").str.head(4).cast(pl.Int32).alias("year")).unique()
-    matches = lexical_matches(candidates.with_row_index("node"), training)
-    ids = sorted({i for row in matches.values() for i, weight in row.items() if weight >= 0.94})
-    vocabulary = set(candidates["term"].gather(ids))
-    vocabulary.update(row[k] for row in checked for k in ("left", "right"))
-    small = inventory.filter(pl.col("term").is_in(sorted(vocabulary)))
-    del candidates, matches
-    fitted = {}
-    for period in windows:
-        years = {m[:4] for m in period}
-        active = window_subset([row for row in training if str(row["year"]) in years], period)
-        reviewed = [r for r in checked if r["period"] in period or r["period"] in years]
-        scope = small.filter(pl.col("month").is_in(period))
-        if scope.height < 2:
-            continue
-        nodes, history, examples = collect_uses(period, work, scope)
-        pairs, manual, labelled = relation_examples(active, lexical_matches(nodes, active), examples, nodes, reviewed)
-        if not pairs and len(labelled) < 2:
-            continue
-        rates, _ = usage_rates(nodes, history, period, exposures)
-        profiles = normalize(np.log1p(rates).sum(axis=2))
-        text, vectors, boundaries = representations(nodes, examples, w2v)
-        proposed, shared, same, support, phones = propose_edges(nodes, examples)
-        terms = nodes["term"].to_list()
-        # Use actual graph neighbours plus the closest rival for each labelled term.
-        proposed = np.union1d(proposed, contextual_edges(terms, vectors, profiles))
-        for i, j in zip(*unpack_edges(proposed)):
-            if i in labelled and j in labelled and labelled[i] != labelled[j]:
-                pairs.setdefault((i, j), False)
-        ids = sorted(labelled)
-        if len(ids) > 1:
-            rivals = (text[0][ids] @ text[0][ids].T).toarray()
-            for i, row in zip(ids, rivals):
-                rival = next((ids[j] for j in np.argsort(-row) if row[j] > 0 and labelled[ids[j]] != labelled[i]), None)
-                if rival is not None:
-                    pairs.setdefault(ordered_pair(i, rival), False)
-        if not pairs:
-            continue
-        values = link_features(*np.asarray(list(pairs)).T, terms, nodes["n"].to_numpy(),
-                               nodes["sources"].list.len().to_numpy(), text, vectors, profiles, shared,
-                               same, support, phones, profiles.argmax(axis=1), boundaries)
-        for edge, x in zip(pairs, values):
-            a, b = edge
-            example = edge in manual
-            truth = pairs[edge]
-            key = ((1, *sorted((terms[a], terms[b]))) if example or truth
-                   else (0, *sorted((labelled[a], labelled[b]))))
-            rank = (example, x[0] + x[1] + x[4] + x[5] + x[8])
-            if key not in fitted or rank > fitted[key][0]:
-                fitted[key] = (rank, x, truth)
-    features = np.stack([x for _, x, _ in fitted.values()])
-    y = np.array([truth for _, _, truth in fitted.values()])
-    reviewed = np.array([rank[0] for rank, _, _ in fitted.values()])
-    # Give direct judgments more influence than automatically paired references.
-    groups = 2 * reviewed + y
-    weights = len(y) / (4 * np.bincount(groups)[groups])
-    model = LogisticRegression(C=0.8, max_iter=300, random_state=405)
-    model.fit(features, y, sample_weight=weights)
-    probability = model.predict_proba(features)[:, 1]
-    precision, recall, thresholds = precision_recall_curve(y, probability, sample_weight=weights)
+    reviewed = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+    terms = {t for row in training for t in row["aliases"]}
+    terms.update(row[k] for row in reviewed for k in ("left", "right"))
+    observations = relation_observations(work, windows, inventory, sorted(terms))
+    months = [month for period in windows for month in period]
+    return train_links(*relation_samples(*observations, months, exposures, training, w2v, reviewed))
+
+
+def relation_observations(work, windows, inventory, terms):
+    """Use the actual nominated forms, including spans recovered from quoted text."""
+    nodes, history, samples = [], [], []
+    offset = 0
+    for k, period in enumerate(windows):
+        labels, uses, quotes = collect_uses(period, work, inventory.filter(pl.col("month").is_in(period)))
+        chosen = labels.filter(pl.col("term").is_in(terms))
+        key = chosen.select("node").with_row_index("index", offset=offset)
+
+        def subset(frame):
+            return frame.join(key, on="node").drop("node").rename({"index": "node"})
+
+        nodes.append(subset(chosen).with_columns(pl.lit(k, dtype=pl.Int32).alias("window")))
+        history.append(subset(uses))
+        samples.append(subset(quotes))
+        offset += key.height
+        del labels, uses, quotes
+    return tuple(pl.concat(parts, how="vertical_relaxed") for parts in (nodes, history, samples))
+
+
+def relation_samples(nodes, history, examples, months, exposures, training, w2v, reviewed):
+    """Represent a checked pair in each window where the two nominated uses coexist."""
+    nodes = nodes.sort("node")
+    pairs, manual, labelled = relation_examples(training, lexical_matches(nodes, training),
+                                                examples, nodes, reviewed)
+    rates, _ = usage_rates(nodes, history, months, exposures)
+    profiles = normalize(np.log1p(rates).sum(axis=2))
+    text, vectors, boundaries = representations(nodes, examples, w2v)
+    terms = nodes["term"].to_list()
+    volumes = nodes["n"].to_numpy()
+    windows = nodes["window"].to_numpy()
+    proposed, shared, same, support, phones = propose_edges(nodes, examples)
+    proposed = np.union1d(proposed, contextual_edges(terms, vectors, profiles))
+    for i, j in zip(*unpack_edges(proposed)):
+        if i in labelled and j in labelled and labelled[i] != labelled[j] and terms[i] != terms[j]:
+            pairs.setdefault((i, j), False)
+    # Also learn from the closest competing labelled phrase, not arbitrary negatives.
+    ids = {}
+    for i in sorted(labelled, key=volumes.__getitem__):
+        ids[terms[i]] = i
+    ids = list(ids.values())
+    rivals = (text[0][ids] @ text[0][ids].T).toarray()
+    for i, row in zip(ids, rivals):
+        for j in np.argsort(-row):
+            if row[j] <= 0:
+                break
+            if labelled[ids[j]] != labelled[i]:
+                pairs.setdefault(ordered_pair(i, ids[j]), False)
+                break
+
+    uses = defaultdict(dict)
+    for i in np.argsort(volumes):
+        uses[terms[i]][windows[i]] = i
+    chosen = {}
+    for a, b in pairs:
+        key = tuple(sorted((terms[a], terms[b])))
+        rank = (a, b) in manual, min(volumes[a], volumes[b])
+        if key not in chosen or rank > chosen[key][0]:
+            chosen[key] = rank, (a, b)
+    observations, edges, labels, checked = [], [], [], []
+    for (s, t), ((explicit, _), pair) in chosen.items():
+        local = [(uses[s][k], uses[t][k]) for k in sorted(uses[s].keys() & uses[t].keys())]
+        for a, b in local or [pair]:
+            observations.append(ordered_pair(a, b))
+            edges.append((s, t))
+            labels.append(pairs[pair])
+            checked.append(explicit)
+    x = link_features(*np.asarray(observations).T, terms, volumes, text, vectors, profiles,
+                      shared, same, support, phones, boundaries)
+    return x, np.asarray(labels), np.asarray(checked), edges
+
+
+def train_links(x, y, checked, edges):
+    # Equal total weight for each pair, with all connected forms held out together.
+    net = ig.Graph.TupleList([edge for edge, use in zip(edges, checked | y) if use])
+    group = dict(zip(net.vs["name"], net.connected_components().membership))
+    first = {e: i for i, e in enumerate(edges)}
+    ids = np.array([i for i in first.values() if checked[i]])
+    families = np.array([group[edges[i][0]] for i in ids])
+    counts = Counter(edges)
+    mass = np.array([1.0 / counts[e] for e in edges])
+    weights = mass * np.where(checked, 2.0, 1.0)
+    model = RandomForestClassifier(n_estimators=160, min_samples_leaf=2, random_state=405, n_jobs=4)
+    splits = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=405)
+    probability = np.zeros(len(y))
+    for _, hold in splits.split(x[ids], y[ids], families):
+        excluded = set(families[hold])
+        train = [i for i, (a, b) in enumerate(edges) if group.get(a) not in excluded and group.get(b) not in excluded]
+        test = [i for i, (a, _) in enumerate(edges) if checked[i] and group[a] in excluded]
+        model.fit(x[train], y[train], sample_weight=weights[train])
+        probability[test] = model.predict_proba(x[test])[:, 1]
+    model.fit(x, y, sample_weight=weights)
+    precision, recall, threshold = precision_recall_curve(y[checked], probability[checked], sample_weight=mass[checked])
     value = precision[:-1] * recall[:-1] / np.maximum(1e-8, precision[:-1] + recall[:-1])
-    reference = float(thresholds[np.argmax(value)])
-    counts = dict(same_pairs=int(y.sum()), different_pairs=int((~y).sum()),
-                  reviewed_same=int(y[reviewed].sum()), reviewed_different=int((~y[reviewed]).sum()))
+    best = np.argmax(value)
+    reference = float(threshold[best])
+    unique = y[list(first.values())]
+    counts = dict(same_pairs=int(unique.sum()), different_pairs=int((~unique).sum()),
+                  reviewed_same=int(y[ids].sum()), reviewed_different=int((~y[ids]).sum()),
+                  held_out_recall=float(recall[best]), held_out_precision=float(precision[best]))
     print("Relation training", counts, "density", reference, flush=True)
     return model, reference, counts
 
@@ -502,41 +580,40 @@ def pair_support(keys, known):
     return np.where(pairs[slots] == keys, counts[slots], 0)
 
 
-def link_features(a, b, terms, volumes, sources, text, embeddings, profiles, shared, same_utterance,
-                  quote_support, phones, peaks, boundaries):
+def link_features(a, b, terms, volumes, text, embeddings, profiles, shared, same_utterance,
+                  quote_support, phones, boundaries):
     ta, tb = [terms[i] for i in a], [terms[i] for i in b]
     pa, pb = [phones[i] for i in a], [phones[i] for i in b]
     same_shape = process.cpdist(ta, tb, scorer=Indel.normalized_similarity)
     same_sound = process.cpdist(pa, pb, scorer=Indel.normalized_similarity)
-    contained = np.fromiter((min(len(x), len(y)) / max(len(x), len(y))
-                             if x in y or y in x else 0 for x, y in zip(ta, tb)), dtype=np.float32)
     keys = edge_keys(a, b)
     overlap = pair_support(keys, shared)
     co_use = pair_support(keys, same_utterance)
-    low = np.minimum(sources[a], sources[b])
-    # When one expression contains the other, scale the lexical evidence by
-    # their relative support. A very frequent fragment is a weak identifier.
-    na, nb = np.log1p(volumes[a]), np.log1p(volumes[b])
-    specificity = np.where(contained > 0, np.minimum(na, nb) / np.maximum(na, nb), 1)
-    complete = boundaries[:, 0] + boundaries[:, 2]
     shape, context = (sparse_cosines(a, b, mat.data, mat.indices, mat.indptr) for mat in text)
+    # Keep direction. A clipped fragment and a productive shorter form can
+    # have the same character overlap with an expansion but opposite usage.
+    la, lb = np.asarray([len(t) for t in ta]), np.asarray([len(t) for t in tb])
+    swap = (la > lb) | ((la == lb) & (volumes[a] > volumes[b]))
+    short, long = np.where(swap, b, a), np.where(swap, a, b)
+    small, large = np.log1p(volumes[short]), np.log1p(volumes[long])
+    complete = boundaries[:, 0] + boundaries[:, 2]
     return np.column_stack([
-        shape * specificity,
-        np.einsum("ij,ij->i", embeddings[a], embeddings[b]),
-        np.einsum("ij,ij->i", profiles[a], profiles[b]), np.log1p(np.abs(peaks[a] - peaks[b])),
-        same_shape * specificity, same_sound * specificity, contained * specificity, np.log1p(overlap),
+        shape, np.einsum("ij,ij->i", embeddings[a], embeddings[b]),
+        np.einsum("ij,ij->i", profiles[a], profiles[b]), same_shape, same_sound,
+        np.minimum(la, lb) / np.maximum(la, lb), np.log1p(np.minimum(la, lb)),
         np.sqrt(np.maximum(0, context)),
-        overlap / np.maximum(1, low),
-        co_use / np.maximum(1, np.minimum(quote_support[a], quote_support[b])),
-        np.minimum(complete[a], complete[b]),
-        np.fromiter((sum(c.isdigit() for c in x + y) / (len(x) + len(y)) for x, y in zip(ta, tb)), np.float32),
+        (small - large) / (small + large),
+        np.log1p(overlap), co_use / np.maximum(1, np.minimum(quote_support[a], quote_support[b])),
+        complete[short], complete[long],
+        np.fromiter((x in y or y in x for x, y in zip(ta, tb)), np.float32),
+        np.fromiter((any(c.isdigit() for c in x + y) for x, y in zip(ta, tb)), np.float32),
     ]).astype(np.float32)
 
 
 def degree_pressure(left, right, size):
     degree = np.bincount(left, minlength=size) + np.bincount(right, minlength=size)
     typical = max(1, np.log1p(np.median(degree)))
-    return np.maximum(1, np.sqrt(np.log1p(degree) / typical))
+    return np.maximum(1, (np.log1p(degree) / typical) ** 0.25)
 
 
 def density_partition(size, left, right, weights, reference, pressure):
@@ -573,11 +650,10 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned):
     added_edges = len(possible) - direct_edges
     print(f"{nodes.height:,} expression uses, {len(possible):,} candidate relationships"
           f" ({added_edges:,} inferred from context and timing)", flush=True)
-    sources = nodes["sources"].list.len().to_numpy()
-    peaks = np.argmax(profiles, axis=1)
+
     def features(left, right):
-        return link_features(left, right, terms, nodes["n"].to_numpy(), sources, tfidf, vectors, profiles,
-                             shared, same_utterance, quote_support, phones, peaks, boundaries)
+        return link_features(left, right, terms, nodes["n"].to_numpy(), tfidf, vectors, profiles,
+                             shared, same_utterance, quote_support, phones, boundaries)
     left, right = unpack_edges(possible)
     predictor, reference, counts = learned
     if not len(possible):
@@ -588,8 +664,6 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned):
         stop = min(len(possible), base + 48_000)
         a, b = left[base:stop], right[base:stop]
         weights[base:stop] = predictor.predict_proba(features(a, b))[:, 1]
-    # Penalize unsupported pairs inside a cluster. Modularity gave a high
-    # reward to sparse chains through frequent words even when their uses varied.
     # Competing plausible meanings create ambiguity. Rejected background neighbours do not.
     strong = weights >= reference
     pressure = degree_pressure(left[strong], right[strong], nodes.height)

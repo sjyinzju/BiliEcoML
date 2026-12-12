@@ -11,6 +11,8 @@ from shutil import rmtree
 from joblib import dump, load
 import numpy as np
 import polars as pl
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 
 from processing.culture_classifier import (
     RELATIVE_ACTIVITY, adoption_examples, adoption_features, archive_temporal_features, candidates_table, choose_cutoff, classify,
@@ -19,7 +21,8 @@ from processing.culture_classifier import (
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
-    cluster_uses, collect_uses, degree_pressure, density_partition, learn_embeddings, pronunciation, relation_training, usage_rates,
+    cluster_uses, collect_uses, degree_pressure, density_partition, learn_embeddings, pronunciation, relation_training,
+    usage_rates, variation_slots,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -31,7 +34,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "observed-contrast-pairs-v3"
+RELATION_FORMAT = "observed-uses-family-holdout-v4"
 
 
 def archive_months(store):
@@ -199,53 +202,77 @@ def relation_stage(store, months, base, work, training, *, observations=None):
 
 
 def variant_links(forms):
-    """Compare recurring anchor phrases in the same slots, including phonetic variants."""
+    """Compare distinct anchors first, then expand each lexical link to its observed windows."""
     def pronunciation_key(term):
         reduced = "".join(char for char, _ in groupby(term))
         return pronunciation(reduced if len(reduced) >= 4 else term)
 
     anchors = (forms.group_by("cluster").agg(
         pl.struct("term", "share", "window").sort_by(["n", "term"], descending=[True, False])
-        .first().alias("anchor"))
-        .unnest("anchor").with_columns(pl.col("term").str.len_chars().alias("letters"))
-        .filter(pl.col("letters") >= 4)
-        .with_columns(pl.col("window").n_unique().over("term").alias("periods"))
+        .first().alias("anchor")).unnest("anchor").filter(pl.col("term").str.len_chars() >= 4)
         .collect(engine="streaming").lazy())
-
-    def link_rows(pairs, similarity):
-        anchor = pl.col("share") * pl.col("share_right")
-        recurring = pl.min_horizontal("periods", "periods_right") > 1
-        return (pairs.filter((pl.col("term") != pl.col("term_right"))
-                             & ((pl.col("window") != pl.col("window_right")) | recurring))
-                .select(pl.min_horizontal("cluster", "cluster_right").alias("left"),
-                        pl.max_horizontal("cluster", "cluster_right").alias("right"),
-                        (similarity * recurring).cast(pl.Float32).alias("lexical"), anchor.alias("anchor"),
-                        (anchor * similarity / pl.col("documents").log1p()).alias("importance")))
-
+    terms = (anchors.group_by("term").agg(pl.len().alias("uses"), pl.col("window").n_unique().alias("periods"))
+             .with_columns(pl.col("term").str.len_chars().alias("letters")).collect(engine="streaming")
+             .with_row_index("id").lazy())
     letters, term = pl.col("letters"), pl.col("term")
-    pronounced = anchors.with_columns(term.map_elements(pronunciation_key, return_dtype=pl.String).alias("key"))
-    # Leave one character out at the same position on both sides. Only repeated
-    # anchors can supply a variable slot; a coincidentally shared prefix cannot.
-    slots = (anchors.filter(pl.col("periods") > 1)
-             .with_columns(pl.int_ranges(0, letters).alias("pos")).explode("pos")
-             .with_columns(pl.struct("pos", term.str.slice(0, pl.col("pos")).alias("before"),
-                                     term.str.slice(pl.col("pos") + 1).alias("after")).hash().alias("key")))
-    variations = []
+    pronounced = terms.with_columns(term.map_elements(pronunciation_key, return_dtype=pl.String).alias("key"))
+    slots = variation_slots(terms.filter(pl.col("periods") > 1))
+    links = []
     for names, certainty in ((pronounced, pl.lit(1.0)), (slots, (letters - 1) / letters)):
-        keyed = names.with_columns(pl.len().over("key").alias("documents")).filter(pl.col("documents") > 1)
-        same_key = keyed.join(names, on="key").filter(pl.col("cluster") < pl.col("cluster_right"))
-        variations.append(link_rows(same_key, certainty))
+        keys = (names.select("id", "uses", "letters", "key").filter(pl.len().over("key") > 1)
+                .with_columns(pl.col("uses").sum().over("key").alias("documents")).collect(engine="streaming").lazy())
+        links.append(keys.join(keys.select("key", "id"), on="key").filter(pl.col("id") < pl.col("id_right"))
+                     .select("id", "id_right", "documents", certainty.alias("similarity")))
 
-    # Both the long and the short form must be observed as independent anchors.
-    stems = (anchors.with_columns(pl.int_ranges(((letters + 1) // 2).clip(4), letters).alias("width"))
-             .explode("width").drop_nulls("width")
-             .with_columns(pl.concat_list(term.str.head(pl.col("width")),
-                                          term.str.tail(pl.col("width"))).alias("key")).explode("key"))
-    short = anchors.with_columns(term.alias("key"), pl.len().over("term").alias("documents"))
-    variations.append(link_rows(stems.join(short, on="key"),
-                                2 * pl.col("letters_right") / (letters + pl.col("letters_right"))))
-    return (pl.concat(variations).group_by("left", "right")
-            .agg(pl.col("lexical", "anchor", "importance").max()))
+    stems = (terms.select("id", "letters", "term").filter(letters > 4)
+             .with_columns(pl.int_ranges(((letters + 1) // 2).clip(4), letters).alias("width"))
+             .explode("width").with_columns(pl.concat_list(term.str.head(pl.col("width")),
+                                                          term.str.tail(pl.col("width"))).alias("key"))
+             .explode("key").select("id", "letters", "key"))
+    short = terms.select("id", term.alias("key"), pl.col("uses").alias("documents"), "letters")
+    links.append(stems.join(short, on="key")
+                 .select(pl.min_horizontal("id", "id_right").alias("id"),
+                         pl.max_horizontal("id", "id_right").alias("id_right"), "documents",
+                         (2 * pl.col("letters_right") / (letters + pl.col("letters_right"))).alias("similarity")))
+
+    confidence = pl.col("similarity") / pl.col("documents").log1p()
+    distinct = (pl.concat(links).group_by("id", "id_right").agg(
+        pl.col("similarity").max(), confidence.max().alias("confidence")))
+    occurrences = anchors.join(terms.select("term", "periods", "id"), on="term").drop("term")
+    pairs = (distinct.join(occurrences, on="id")
+             .join(occurrences.rename({"id": "id_right"}), on="id_right"))
+    recurring = pl.min_horizontal("periods", "periods_right") > 1
+    share = pl.col("share") * pl.col("share_right")
+    return (pairs.filter((pl.col("window") != pl.col("window_right")) | recurring)
+            .select(pl.min_horizontal("cluster", "cluster_right").alias("left"),
+                    pl.max_horizontal("cluster", "cluster_right").alias("right"),
+                    (pl.col("similarity") * recurring).cast(pl.Float32).alias("lexical"),
+                    share.alias("anchor"), (share * pl.col("confidence")).alias("importance")))
+
+
+def group_components(size, left, right, weights, resolution):
+    """Leiden CPM separates over disconnected components. Keep complete components together."""
+    pressure = degree_pressure(left, right, size)
+    network = csr_matrix((np.ones(len(left), dtype=bool), (left, right)), shape=(size, size))
+    _, roots = connected_components(network, directed=False)
+    del network
+    batches = 1 + len(left) // 3_000_000
+    roots %= batches
+    owner = roots[left]
+    local = np.empty(size, dtype=np.int32)
+    family = np.empty(size, dtype=np.int32)
+    offset = 0
+    for block in range(batches):
+        nodes = np.flatnonzero(roots == block)
+        if not len(nodes):
+            continue
+        local[nodes] = np.arange(len(nodes), dtype=np.int32)
+        edges = owner == block
+        labels = density_partition(len(nodes), local[left[edges]], local[right[edges]], weights[edges],
+                                   resolution, pressure[nodes])
+        family[nodes] = labels + offset
+        offset += labels.max() + 1
+    return family
 
 
 def cross_window_families(mapping, vectors, offset):
@@ -265,7 +292,8 @@ def cross_window_families(mapping, vectors, offset):
     forms = (mapping.group_by("cluster", "term", "window").agg(pl.col("n").sum())
              .with_columns((pl.col("n") / pl.col("n").sum().over("cluster")).cast(pl.Float32).alias("share")))
     bridges = (forms.with_columns(pl.col("term").hash(seed=4217).alias("expression"))
-               .select("expression", "cluster", "window", "share")
+               .select("expression", "cluster", "window", "share",
+                       pl.col("term").str.len_chars().cast(pl.Float32).log(2).alias("specificity"))
                .with_columns(pl.len().over("expression").alias("documents"))
                .filter(pl.col("documents") > 1)
                .with_columns((pl.col("expression") % 64).cast(pl.UInt8).alias("block"))
@@ -278,19 +306,25 @@ def cross_window_families(mapping, vectors, offset):
         importance = batch["importance"].to_numpy()
         total_importance += importance.sum(dtype=np.float64)
         comparisons += len(importance)
-        affinity = np.einsum("ij,ij->i", centres[left], centres[right]) - background + context_scale * bonus
-        kept = (affinity > 0) & available[left] & available[right]
+        affinity = np.einsum("ij,ij->i", centres[left], centres[right])
+        # A quote consisting only of the phrase has an empty masked context.
+        # Its context is neutral, so only a distinctive intact match can carry it.
+        affinity[~(available[left] & available[right])] = median
+        affinity += context_scale * bonus - background
+        kept = affinity > 0
         if kept.any():
             edges.append(np.column_stack([left[kept], right[kept]]))
             weights.append((affinity[kept] * importance[kept]).astype(np.float32))
 
-    # A shared fragment should carry little weight if it is peripheral on either side.
+    # A repeated, intact phrase may travel to very different contexts. Use
+    # the overlap of its two volume shares to preserve this link across time.
     for part in bridges.partition_by("block", include_key=False):
         pairs = (part.lazy().join(part.select("expression", "cluster", "window", "share").lazy(), on="expression")
                  .filter(pl.col("window") < pl.col("window_right"))
                  .with_columns((pl.col("share") * pl.col("share_right")).alias("anchor"))
-                 .select("cluster", "cluster_right", "anchor",
-                         (pl.col("anchor") / pl.col("documents").log1p()).alias("importance")))
+                 .select("cluster", "cluster_right",
+                         (pl.col("anchor") * pl.col("specificity")).alias("anchor"),
+                         pl.col("anchor").sqrt().alias("importance")))
         for batch in pairs.collect_batches(chunk_size=140_000, engine="streaming"):
             left, right = batch["cluster"].to_numpy(), batch["cluster_right"].to_numpy()
             bridge(batch, left, right, batch["anchor"].to_numpy())
@@ -305,7 +339,7 @@ def cross_window_families(mapping, vectors, offset):
         del edges
         resolution = max(np.finfo(np.float32).eps, noise.sum() / max(1, len(noise))
                          * total_importance / comparisons)
-        family = density_partition(offset, left, right, weights, resolution, degree_pressure(left, right, offset))
+        family = group_components(offset, left, right, weights, resolution)
     return family
 
 
