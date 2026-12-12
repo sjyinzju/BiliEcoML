@@ -1,0 +1,315 @@
+games:
+  cn-genshin: {name: 原神, category: 二次元角色扮演, archive: genshin}
+  cn-star-rail: {name: 崩坏：星穹铁道, category: 二次元角色扮演, archive: hsr}
+  cn-zenless-zone-zero: {name: 绝区零, category: 二次元动作, archive: zzz}
+  cn-wuthering-waves: {name: 鸣潮, category: 二次元动作, archive: wuwa}
+  cn-arknights-endfield: {name: 明日方舟：终末地, category: 二次元角色扮演, archive: endfield}
+  cn-neverness-to-everness: {name: 异环, category: 二次元角色扮演, archive: nte}
+  cn-chaos-zero-nightmare: {name: 卡厄思梦境, category: 二次元卡牌, archive: czn}
+  cn-stella-sora: {name: 星塔旅人, category: 二次元动作, archive: stellasora}
+  cn-love-and-deepspace: {name: 恋与深空, category: 女性向恋爱, archive: lads}
+  cn-honor-of-kings: {name: 王者荣耀, category: 竞技}
+  cn-game-for-peace: {name: 和平精英, category: 射击竞技}
+  cn-fantasy-westward-journey-mobile: {name: 梦幻西游手游, category: 角色扮演}
+  cn-three-kingdoms-strategy: {name: 三国志·战略版, category: 策略}
+  cn-eggyparty: {name: 蛋仔派对, category: 休闲派对}
+  cn-tft: {name: 金铲铲之战, category: 策略竞技}
+  cn-happy-match: {name: 开心消消乐, category: 休闲益智}
+  cn-subway-surfers: {name: 地铁跑酷, category: 休闲跑酷}
+  cn-ant-legion: {name: 小小蚁国, category: 策略}
+  cn-decompression-simulator: {name: 解压模拟器, category: 休闲}
+  cn-bright-adventure: {name: 光明冒险, category: 角色扮演}
+  cn-super-world: {name: 超能世界, category: 角色扮演}
+  cn-metal-slug-awakening: {name: 合金弹头：觉醒, category: 射击动作}
+  cn-demi-gods-2: {name: 天龙八部2, category: 角色扮演}
+  cn-wangdachui: {name: 王大锤的幸福生活, category: 休闲经营}
+  cn-last-primitive: {name: 最后的原始人, category: 角色扮演}
+  cn-torchlight-infinite: {name: 火炬之光：无限, category: 动作角色扮演}
+  cn-find-difference-2: {name: 全民找茬2, category: 休闲益智}
+  cn-dnf-mobile: {name: 地下城与勇士：起源, category: 动作角色扮演}
+  cn-league-of-legends-mobile: {name: 英雄联盟手游, category: 竞技}
+  cn-crossfire-mobile: {name: 穿越火线：枪战王者, category: 射击竞技}
+  cn-justice-mobile: {name: 逆水寒手游, category: 开放世界角色扮演}
+  cn-whiteout-survival: {name: 无尽冬日, category: 策略}
+  cn-fishing-battle: {name: 捕鱼大作战, category: 街机}
+  cn-naruto-mobile: {name: 火影忍者手游, category: 格斗}
+  cn-identity-v: {name: 第五人格, category: 非对称竞技}
+  cn-happy-fishing-master: {name: 欢乐钓鱼大师, category: 休闲体育}
+  cn-color-battle: {name: 颜色大作战, category: 休闲}
+  cn-dreamstar: {name: 元梦之星, category: 休闲派对}
+  cn-minecraft-mobile: {name: 我的世界：中国版手游, category: 沙盒}
+  cn-naraka-mobile: {name: 永劫无间手游, category: 动作竞技}
+  cn-delta-force-mobile: {name: 三角洲行动手游, category: 射击竞技}
+  cn-snake-off: {name: 贪吃蛇大作战, category: 休闲竞技}
+  cn-zombie-fire: {name: 向僵尸开炮, category: 弹幕射击}
+  cn-no-hero-flash: {name: 英雄没有闪, category: 放置刷宝}
+  cn-where-winds-meet-mobile: {name: 燕云十六声手游, category: 开放世界动作}
+  cn-dragon-nest-world: {name: 龙之谷世界, category: 角色扮演}
+  cn-nba-all-star: {name: 美职篮全明星, category: 体育竞技}
+  cn-time-big-bang: {name: 时光大爆炸, category: 模拟经营}
+  cn-eternal-blue-planet: {name: 永远的蔚蓝星球, category: 弹幕射击}
+  cn-hero-land-mobile: {name: 英勇之地手游, category: 动作角色扮演}
+  gbit-zhangjian-cn: {name: 杖剑传说（大陆版）, category: 放置角色扮演}
+  cn-dragonheir: {name: 龙息：神寂, category: 卡牌角色扮演}
+  cn-nikke: {name: 胜利女神：新的希望, category: 二次元卡牌}
+  cn-super-snail: {name: 最强蜗牛, category: 放置休闲}
+  cn-dungeon-with-lantern: {name: 提灯与地下城, category: 动作角色扮演}
+  cn-endless-adventure: {name: 无尽大冒险, category: 放置休闲}
+  cn-yugong-3: {name: 愚公移山3：智叟的反击, category: 放置休闲}
+  cn-beyond-the-world: {name: 世界之外, category: 女性向恋爱}
+  cn-fusheng: {name: 浮生忆玲珑, category: 角色扮演}
+  cn-shrek-academy: {name: 斗罗大陆：史莱克学院, category: 角色扮演}
+  cn-doomsday-city: {name: 荒野迷城, category: 策略}
+  cn-resonance: {name: 雷索纳斯, category: 二次元角色扮演}
+  cn-ni-no-kuni: {name: 二之国：交错世界, category: 角色扮演}
+  cn-galaxy-reavers: {name: 银河掠夺者, category: 策略}
+  cn-curse-domain: {name: 零界战线：咒术领域, category: 二次元卡牌}
+  cn-ragnarok-love: {name: 仙境传说：爱如初见, category: 角色扮演}
+  cn-wuxia-stars: {name: 武侠大明星, category: 武侠角色扮演}
+  cn-condor-heroes: {name: 射雕, category: 武侠角色扮演}
+  cn-one-piece-dream: {name: 航海王：梦想指针, category: 二次元角色扮演}
+  cn-persona-5x: {name: 女神异闻录：夜幕魅影, category: 二次元角色扮演}
+  cn-wuhua-mixin: {name: 物华弥新, category: 二次元卡牌}
+  cn-kingdom-song: {name: 王国之歌：英雄与征服, category: 策略}
+  cn-battle-heavens-promise: {name: 斗破苍穹：三年之约, category: 角色扮演}
+  cn-dawn-defense: {name: 曙光防线, category: 策略}
+  cn-go-go-muffin: {name: 出发吧麦芬, category: 放置角色扮演}
+  cn-westward-ink: {name: 西游：笔绘西行, category: 卡牌角色扮演}
+  cn-three-kingdoms-conquest: {name: 三国：谋定天下, category: 策略}
+  cn-beast-lord: {name: 野兽领主：新世界, category: 策略}
+  cn-cross-gate: {name: 魔力宝贝：复兴, category: 角色扮演}
+  cn-lost-light: {name: 萤火突击, category: 射击竞技}
+  cn-battle-heavens-duel: {name: 斗破苍穹：巅峰对决, category: 动作角色扮演}
+  cn-world-awakening: {name: 世界启元, category: 策略}
+  cn-heartopia: {name: 心动小镇, category: 社交模拟}
+  cn-need-for-speed: {name: 极品飞车：集结, category: 赛车竞技}
+  cn-afk-journey: {name: 剑与远征：启程, category: 放置角色扮演}
+  cn-find-tao: {name: 寻道大千, category: 放置角色扮演}
+  cn-lucky-defense: {name: 快来当领主, category: 休闲塔防}
+  cn-marvel-snap: {name: 漫威终极逆转, category: 卡牌竞技}
+  cn-nba-peak: {name: 美职篮巅峰对决, category: 体育竞技}
+  cn-ruyuan: {name: 如鸢, category: 女性向恋爱}
+  cn-dragon-raja-cassell: {name: 龙族：卡塞尔之门, category: 角色扮演}
+  cn-call-of-dragons: {name: 万龙觉醒, category: 策略}
+  cn-destiny-convenant: {name: 命运圣契, category: 二次元卡牌}
+  cn-watcher-of-realms: {name: 潮汐守望者, category: 塔防角色扮演}
+  cn-mercenary-town: {name: 佣兵小镇, category: 模拟经营}
+  cn-new-moon: {name: 新月同行, category: 二次元角色扮演}
+  cn-fengshen-fantasy: {name: 封神幻想世界, category: 角色扮演}
+  cn-haikyu: {name: 排球少年：新的征程, category: 体育角色扮演}
+  cn-pokemon-unite: {name: 宝可梦大集结, category: 竞技}
+  cn-heroes-chronicle: {name: 群英风华录, category: 策略卡牌}
+  cn-archero-2: {name: 弓箭传说2, category: 动作休闲}
+  cn-dream-unbound: {name: 无尽梦回, category: 动作角色扮演}
+  cn-isekai-slow-life: {name: 异世界慢生活, category: 模拟经营}
+  cn-infinity-nikki: {name: 无限暖暖, category: 开放世界换装}
+  cn-one-piece-fighting: {name: 航海王：壮志雄心, category: 格斗竞技}
+  cn-capybara-go: {name: 冒险者日记, category: 放置角色扮演}
+  cn-defend-sunflower: {name: 保卫向日葵, category: 休闲塔防}
+  cn-lihuozhijing: {name: 离火之境, category: 角色扮演}
+
+# 逐页核对原表数值及原始计量单位。图中未标数字的柱形留空。
+qimai_reports:
+  - month: "2021-03"
+    publisher: 华金证券
+    version: "2021-04-26"
+    url: https://pdf.dfcfw.com/pdf/H3_AP202104261487942112_1.pdf
+    page: 9
+    metrics:
+      - [revenue, CNY_10K, {cn-honor-of-kings: 10600, cn-game-for-peace: 6763.75, cn-three-kingdoms-strategy: 3177.00}]
+  - month: "2021-04"
+    publisher: 华金证券
+    version: "2021-05-04"
+    url: https://qccdata.qichacha.com/ReportData/PDF/bd823e47670f1769ce150fd9820f3b7d.pdf
+    page: 10
+    metrics:
+      - [revenue, CNY_10K, {cn-honor-of-kings: 10500, cn-game-for-peace: 6234.34, cn-fantasy-westward-journey-mobile: 3569.33}]
+  - month: "2021-05"
+    publisher: 华金证券
+    version: "2021-06-28"
+    url: https://pdf.dfcfw.com/pdf/H3_AP202106281500528947_1.pdf
+    page: 9
+    metrics:
+      - [revenue, CNY_10K, {cn-honor-of-kings: 10474.58, cn-game-for-peace: 6585.18, cn-fantasy-westward-journey-mobile: 3532.21}]
+  - month: "2023-02"
+    publisher: 浙商证券
+    version: "2023-03-20"
+    url: https://pdf.dfcfw.com/pdf/H3_AP202303211584430606_1.pdf
+    page: 6
+    metrics:
+      - [downloads, COUNT_10K, {cn-eggyparty: 303.8, cn-honor-of-kings: 296.5, cn-game-for-peace: 283.2, cn-subway-surfers: 212.1, cn-happy-match: 187.8, cn-ant-legion: 169.9, cn-decompression-simulator: 135.7, cn-tft: 130.5, cn-bright-adventure: 105.5, cn-genshin: 102.7}]
+      - [revenue, USD_10K, {cn-honor-of-kings: 9381.2, cn-game-for-peace: 5315.4, cn-genshin: 4148.9}]
+  - month: "2023-04"
+    publisher: 浙商证券
+    version: "2023-05-06"
+    url: https://pdf.dfcfw.com/pdf/H301_AP202305091586388369_1.pdf
+    page: 12
+    metrics:
+      - [downloads, COUNT, {cn-super-world: 3915864, cn-metal-slug-awakening: 2978489, cn-honor-of-kings: 2838877, cn-eggyparty: 2652346, cn-game-for-peace: 1756663, cn-demi-gods-2: 1536209, cn-tft: 1420738, cn-star-rail: 1391116, cn-happy-match: 1260633, cn-wangdachui: 1221836}]
+  - month: "2023-05"
+    publisher: 浙商证券
+    version: "2023-06-09"
+    url: https://pdf.dfcfw.com/pdf/H301_AP202306121590850098_1.pdf
+    page: 12
+    metrics:
+      - [downloads, COUNT, {cn-honor-of-kings: 2977837, cn-eggyparty: 2933604, cn-last-primitive: 2350862, cn-game-for-peace: 1903101, cn-tft: 1593561, cn-star-rail: 1581262, cn-torchlight-infinite: 1473375, cn-find-difference-2: 1425697, cn-super-world: 1353224, cn-happy-match: 1296363}]
+
+diandian_reports:
+  - month: "2024-01"
+    frequency: yearly
+    period_end: 2024-12-31
+    publisher: 点点数据
+    version: "2025年全球移动游戏行业白皮书"
+    url: https://download.s21i.co99.net/30295522/0/0/ABUIABA9GAAgur2JvwYokPXKlgY.pdf
+    page: 8
+    metrics:
+      - [revenue, CNY_100M, {cn-honor-of-kings: 177.1, cn-game-for-peace: 88.9, cn-dnf-mobile: 71.0, cn-tft: 37.0, cn-fantasy-westward-journey-mobile: 35.9, cn-league-of-legends-mobile: 31.7, cn-crossfire-mobile: 27.4, cn-justice-mobile: 26.7, cn-whiteout-survival: 23.3, cn-fishing-battle: 21.0, cn-three-kingdoms-strategy: 20.0, cn-genshin: 20.0, cn-star-rail: 19.5, cn-naruto-mobile: 19.0, cn-identity-v: 15.5}]
+  - month: "2024-01"
+    frequency: yearly
+    period_end: 2024-12-31
+    publisher: 点点数据
+    version: "2025年全球移动游戏行业白皮书"
+    url: https://download.s21i.co99.net/30295522/0/0/ABUIABA9GAAgur2JvwYokPXKlgY.pdf
+    page: 9
+    metrics:
+      # 新品按上线月份排列，金额仍为全年。两款与第8页重叠时采用本页两位小数。
+      - - revenue
+        - CNY_100M
+        - cn-love-and-deepspace: 15.23
+          cn-zombie-fire: 13.26
+          cn-beyond-the-world: 6.35
+          cn-fusheng: 1.69
+          cn-shrek-academy: 1.53
+          cn-doomsday-city: 1.61
+          cn-resonance: 0.22
+          cn-ni-no-kuni: 0.17
+          cn-galaxy-reavers: 0.12
+          cn-curse-domain: 0.05
+          cn-happy-fishing-master: 2.55
+          cn-ragnarok-love: 2.53
+          cn-wuxia-stars: 0.66
+          cn-condor-heroes: 0.63
+          cn-one-piece-dream: 0.26
+          cn-persona-5x: 1.06
+          cn-wuhua-mixin: 0.55
+          cn-kingdom-song: 0.46
+          cn-battle-heavens-promise: 0.43
+          cn-dawn-defense: 0.23
+          cn-dnf-mobile: 71.01
+          cn-whiteout-survival: 23.28
+          cn-go-go-muffin: 7.14
+          cn-wuthering-waves: 3.42
+          cn-westward-ink: 1.67
+          cn-three-kingdoms-conquest: 13.82
+          cn-beast-lord: 1.33
+          cn-cross-gate: 1.16
+          cn-lost-light: 0.80
+          cn-battle-heavens-duel: 0.61
+          cn-zenless-zone-zero: 6.08
+          cn-naraka-mobile: 5.67
+          cn-world-awakening: 1.50
+          cn-heartopia: 1.42
+          cn-need-for-speed: 1.17
+          cn-afk-journey: 4.79
+          cn-find-tao: 1.10
+          cn-lucky-defense: 1.10
+          cn-marvel-snap: 0.87
+          cn-nba-peak: 0.72
+          cn-ruyuan: 3.07
+          cn-delta-force-mobile: 1.84
+          cn-dragon-raja-cassell: 1.61
+          cn-call-of-dragons: 0.91
+          cn-destiny-convenant: 0.85
+          cn-watcher-of-realms: 1.26
+          cn-mercenary-town: 0.41
+          cn-new-moon: 0.34
+          cn-fengshen-fantasy: 0.27
+          cn-haikyu: 0.22
+          cn-pokemon-unite: 0.48
+          cn-heroes-chronicle: 0.37
+          cn-archero-2: 0.36
+          cn-dream-unbound: 0.27
+          cn-isekai-slow-life: 0.08
+          cn-infinity-nikki: 1.04
+          cn-one-piece-fighting: 0.74
+          cn-capybara-go: 0.64
+          cn-defend-sunflower: 0.17
+          cn-lihuozhijing: 0.15
+  - month: "2024-01"
+    frequency: yearly
+    period_end: 2024-12-31
+    publisher: 点点数据
+    version: "2025年全球移动游戏行业白皮书"
+    url: https://download.s21i.co99.net/30295522/0/0/ABUIABA9GAAgur2JvwYokPXKlgY.pdf
+    page: 10
+    metrics:
+      - [downloads, COUNT_10K, {cn-honor-of-kings: 6854, cn-dnf-mobile: 6479, cn-game-for-peace: 3699, cn-eggyparty: 3093, cn-happy-match: 2623, cn-tft: 2147, cn-identity-v: 1593, cn-happy-fishing-master: 1414, cn-color-battle: 1379, cn-dreamstar: 1377, cn-subway-surfers: 1368, cn-minecraft-mobile: 1245, cn-naraka-mobile: 1226, cn-delta-force-mobile: 1180, cn-snake-off: 1175}]
+  - month: "2025-01"
+    frequency: irregular
+    period_end: 2025-06-30
+    publisher: 点点数据
+    version: "2026全球移动游戏行业白皮书（2026-02-06镜像）"
+    url: https://pdf.dfcfw.com/pdf/H3_AP202602061819815161_1.pdf
+    page: 6
+    metrics:
+      - [revenue, CNY_100M, {cn-honor-of-kings: 85.1, cn-game-for-peace: 49.4, cn-dnf-mobile: 26.1, cn-whiteout-survival: 20.9, cn-crossfire-mobile: 18.9, cn-tft: 17.1, cn-fantasy-westward-journey-mobile: 16.4, cn-identity-v: 11.2, cn-naruto-mobile: 10.8, cn-league-of-legends-mobile: 9.0, cn-zombie-fire: 8.5, cn-delta-force-mobile: 8.5, cn-love-and-deepspace: 8.2, cn-genshin: 7.6, cn-fishing-battle: 6.9}]
+  - month: "2025-01"
+    frequency: irregular
+    period_end: 2025-06-30
+    publisher: 点点数据
+    version: "2026全球移动游戏行业白皮书（2026-02-06镜像）"
+    url: https://pdf.dfcfw.com/pdf/H3_AP202602061819815161_1.pdf
+    page: 7
+    metrics:
+      - [revenue, CNY_100M, {cn-no-hero-flash: 6.82, cn-where-winds-meet-mobile: 5.04, cn-dragon-nest-world: 2.80, cn-nba-all-star: 2.31, cn-time-big-bang: 1.71, cn-eternal-blue-planet: 1.64, cn-hero-land-mobile: 1.41, gbit-zhangjian-cn: 1.37, cn-dragonheir: 1.28, cn-nikke: 0.84}]
+      - [downloads, COUNT_10K, {cn-no-hero-flash: 336.8, cn-where-winds-meet-mobile: 831.0, cn-dragon-nest-world: 178.2, cn-nba-all-star: 237.9, cn-time-big-bang: 247.3, cn-eternal-blue-planet: 240.8, cn-hero-land-mobile: 265.5, gbit-zhangjian-cn: 100.6, cn-dragonheir: 103.0, cn-nikke: 88.0}]
+
+# 中国大陆为单一自主发行市场。最强蜗牛、无尽大冒险采用游戏运营收入列，
+# 其港澳台或日本业务通过第三方发行。提灯与地下城为大陆独立上线版本。
+# 愚公移山3的平均MAU来自仅列中国内地的简体中文发行版本。
+qingci_filings:
+  - month: "2020-01"
+    frequency: yearly
+    period_end: 2020-12-31
+    publisher: 青瓷游戏
+    version: "2021-12-06"
+    url: https://www1.hkexnews.hk/listedco/listconews/sehk/2021/1206/2021120600014_c.pdf
+    page: 183
+    metrics:
+      - [revenue, CNY_1K, {cn-super-snail: 1063345, cn-endless-adventure: 5743}]
+  - month: "2020-01"
+    frequency: yearly
+    period_end: 2020-12-31
+    publisher: 青瓷游戏
+    version: "2021-12-06"
+    url: https://www1.hkexnews.hk/listedco/listconews/sehk/2021/1206/2021120600014_c.pdf
+    page: 18
+    metrics:
+      - [active_players, COUNT_1K, {cn-yugong-3: 11}]
+  - month: "2020-01"
+    frequency: irregular
+    period_end: 2020-06-30
+    publisher: 青瓷游戏
+    version: "2021-12-06"
+    url: https://www1.hkexnews.hk/listedco/listconews/sehk/2021/1206/2021120600014_c.pdf
+    page: 183
+    metrics:
+      - [revenue, CNY_1K, {cn-super-snail: 50207, cn-endless-adventure: 4182}]
+  - month: "2021-01"
+    frequency: irregular
+    period_end: 2021-06-30
+    publisher: 青瓷游戏
+    version: "2021-12-06"
+    url: https://www1.hkexnews.hk/listedco/listconews/sehk/2021/1206/2021120600014_c.pdf
+    page: 183
+    metrics:
+      - [revenue, CNY_1K, {cn-super-snail: 490960, cn-endless-adventure: 1743, cn-dungeon-with-lantern: 229392}]
+  - month: "2021-01"
+    frequency: irregular
+    period_end: 2021-06-30
+    publisher: 青瓷游戏
+    version: "2021-12-06"
+    url: https://www1.hkexnews.hk/listedco/listconews/sehk/2021/1206/2021120600014_c.pdf
+    page: 18
+    metrics:
+      - [active_players, COUNT_1K, {cn-dungeon-with-lantern: 1401, cn-yugong-3: 4}]

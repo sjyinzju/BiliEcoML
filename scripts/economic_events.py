@@ -2,9 +2,12 @@
 
 import json
 import re
+from calendar import monthrange
 from datetime import date, datetime
 from decimal import Decimal
+from functools import cache
 from html.parser import HTMLParser
+from io import BytesIO
 from pathlib import Path
 from time import sleep
 from zoneinfo import ZoneInfo
@@ -12,6 +15,8 @@ from zoneinfo import ZoneInfo
 import duckdb
 import httpx
 import yaml
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 
 CATEGORY = "events"
@@ -175,20 +180,37 @@ def organizer_notices(store, client, notices):
     rows_by_frequency = {}
     completed = []
     source = "organizer_official"
+
+    @cache
+    def notice_text(url, page, encoding):
+        response = get(client, url)
+        if page:
+            text = PdfReader(BytesIO(response.content)).pages[page - 1].extract_text()
+            return "".join(text.split())
+        if encoding:
+            response.encoding = encoding
+        parser = NoticeText()
+        parser.feed(response.text)
+        parser.close()
+        return parser.body()
+
     for notice in notices:
         key = notice["key"]
-        checkpoint = f"{key}:{notice['start']}"
-        if (store.is_done(CATEGORY, source, key) or store.is_done(CATEGORY, source, checkpoint)
-                or notice.get("end", notice["start"]) > store.end):
+        start = notice["start"]
+        end = notice.get("end", start)
+        observed = notice.get("date", start)
+        checkpoint = f"{key}:{start}"
+        if (not store.start <= observed <= store.end or end > store.end
+                or (store.years and observed.year not in store.years)
+                or (store.objects and f"events:{key}" not in store.objects)):
             continue
-        parser = NoticeText()
+        if store.is_done(CATEGORY, source, key) or store.is_done(CATEGORY, source, checkpoint):
+            continue
         try:
-            parser.feed(get(client, notice["url"]).text)
-            parser.close()
-        except httpx.HTTPError as error:
+            body = notice_text(notice["url"], notice.get("page"), notice.get("encoding"))
+        except (httpx.HTTPError, PdfReadError) as error:
             print(f"{source} {key} {error}", flush=True)
             continue
-        body = parser.body()
         values = {}
         for field, pattern in notice["metrics"].items():
             value = numeric_value(pattern, body)
@@ -198,12 +220,10 @@ def organizer_notices(store, client, notices):
                 print(f"{source} {key} 公告未匹配 {field}", flush=True)
         if not values:
             continue
-        start = notice["start"]
-        end = notice.get("end", start)
         frequency = notice.get("frequency", "irregular")
         rows_by_frequency.setdefault(frequency, []).append(event_row(
             key, notice["name"], notice["category"], notice.get("city"), start, end,
-            date=notice.get("date", start), **values,
+            date=observed, **values,
         ))
         if len(values) == len(notice["metrics"]):
             completed.append(checkpoint)
@@ -214,10 +234,35 @@ def organizer_notices(store, client, notices):
     store.mark_done(CATEGORY, source, completed)
 
 
+def performance_market_reports(store, reports):
+    source = "performance_market_reports"
+    for report in reports:
+        checkpoint = report["url"]
+        if store.is_done(CATEGORY, source, checkpoint):
+            continue
+        periods = [date.fromisoformat(f"{month}-01") for month in report["months"]]
+        rows = [
+            event_row(
+                key, series["name"], series["category"], None,
+                month, month.replace(day=monthrange(month.year, month.month)[1]),
+                revenue=float(Decimal(str(amount)) * 100_000_000),
+            )
+            for key, series in report["series"].items()
+            for month, amount in zip(periods, series["revenue_yi"], strict=True)
+            if amount is not None
+        ]
+        count = store.write(CATEGORY, source, "monthly", rows)
+        if count == len(rows):
+            store.mark_done(CATEGORY, source, [checkpoint])
+        print(f"{source} {report['provider']} 写入 {count} 条月度观测", flush=True)
+
+
 def collect(store, sources):
     from scripts.economic_events_cn import collect_attendance_charts, enrich
 
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    if sources is None or "performance_market_reports" in sources:
+        performance_market_reports(store, config.get("performance_market_reports", []))
     with httpx.Client(timeout=16, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
         if sources is None or "organizer_official" in sources:
             organizer_notices(store, client, config["organizer_official"])
@@ -227,4 +272,8 @@ def collect(store, sources):
             damai_listings(store, client, config.get("damai", []))
         if sources is None or "cfl_attendance_archives" in sources:
             collect_attendance_charts(store, client)
+        if sources is None or "deeptrail_finishers" in sources:
+            from scripts.economic_events_trail import collect_trail_finishers
+
+            collect_trail_finishers(store, client)
         enrich(store, client, sources)

@@ -3,7 +3,7 @@
 import calendar
 import re
 from subprocess import SubprocessError
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from time import sleep
 
@@ -142,19 +142,58 @@ def daily_archive(store):
         response = client.get(DAILY_ARCHIVE)
         response.raise_for_status()
         index = BeautifulSoup(response.content, "html.parser")
-        dates = {
-            date.fromisoformat(match[1]): urljoin(DAILY_ARCHIVE, link["href"])
-            for link in index.select("a[href]")
-            if (match := re.search(r"/daily/(\d{4}-\d{2}-\d{2})/?$", link["href"]))
-        }
-        # The archive dates its first retained snapshot to 2026-05-13. Its index only displays recent days.
-        first = max(store.start, date(2026, 5, 13))
-        last = min(store.end, max(dates, default=store.end))
-        for offset in range((last - first).days + 1):
-            day = first + timedelta(days=offset)
-            dates.setdefault(day, urljoin(DAILY_ARCHIVE, f"{day}/"))
-        todo = [(day, url) for day, url in sorted(dates.items())
-                if store.start <= day <= store.end and not store.is_done(CATEGORY, source, str(day))]
+        title = index.get_text(" ", strip=True)
+        if "国家电影专资办" not in title or "含服务费" not in title:
+            raise ValueError("历史日报目录未列明统计来源")
+        overview = {}
+        for table in index.select("table"):
+            heading = table.find_previous(["h2", "h3"])
+            match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月", heading.get_text(" ", strip=True)) if heading else None
+            columns = [cell.get_text(strip=True) for cell in table.select("th")]
+            if not match or columns != ["日期", "大盘", "影片", "日冠", "日冠票房"]:
+                continue
+            year, month = map(int, match.groups())
+            for tr in table.select("tr"):
+                cells = tr.select("td")
+                if len(cells) != len(columns) or "未完" in cells[1].get_text():
+                    continue
+                date_cell = cells[0].find(["a", "span"])
+                if not date_cell:
+                    continue
+                day = date.fromisoformat(f"{year}-{date_cell.get_text(strip=True)}")
+                if day.month != month or not store.start <= day <= store.end:
+                    continue
+                total = printed_yuan(cells[1].get_text(" ", strip=True))
+                name = advanced_day_title(cells[3].get_text(" ", strip=True))
+                gross = printed_yuan(cells[4].get_text(" ", strip=True))
+                if not total or (gross and gross > total):
+                    continue
+                overview[day] = total, name, gross
+        todo = [(day, urljoin(DAILY_ARCHIVE, f"{day}/")) for day in sorted(overview)
+                if not store.is_done(CATEGORY, source, str(day))]
+
+        def film_identity(name, day):
+            key = film_title_key(name)
+            candidates = monthly.get((day.replace(day=1), key)) or titles.get(key, {})
+            if len(candidates) == 1:
+                return next(iter(candidates.items()))
+            if not candidates:
+                return f"movies:film-fund-{sha1(key.encode()).hexdigest()[:16]}", None
+            return None, None
+
+        def market_row(day, value):
+            return {"entity_id": "movies:cn-market", "name": "大陆电影市场", "date": day,
+                    "category": "全国大陆票房", "box_office": value}
+
+        def overview_rows(day):
+            total, name, gross = overview[day]
+            rows = [market_row(day, total)]
+            if name and gross:
+                entity_id, released = film_identity(name, day)
+                if entity_id:
+                    rows.append({"entity_id": entity_id, "name": name, "release_date": released,
+                                 "date": day, "category": "单片日冠军", "box_office": gross})
+            return rows
 
         def parse(item):
             day, url = item
@@ -165,37 +204,33 @@ def daily_archive(store):
                 content = page.get_text(" ", strip=True)
                 if "数据未完" in page.title.text or "该日数据尚未跑完" in content:
                     return day, [], False
+                if "页面不存在" in page.title.text:
+                    return day, overview_rows(day), False
                 if "国家电影专资办" not in content or "含服务费" not in content or str(day) not in page.title.text:
                     raise ValueError("统计日期或出处未能核对")
                 market = re.search(r"([\d,.]+\s*[万亿元])\s+当日大盘", content)
                 rows = {}
                 value = printed_yuan(market[1]) if market else None
                 if value:
-                    rows["movies:cn-market"] = {
-                        "entity_id": "movies:cn-market", "name": "大陆电影市场", "date": day,
-                        "category": "全国大陆票房", "box_office": value,
-                    }
+                    rows["movies:cn-market"] = market_row(day, value)
                 table = page.find("table")
-                if not table or [x.get_text(strip=True) for x in table.select("th")] != [
-                    "#", "影片", "当日", "环比", "累计", "上座率", "天",
+                headers = [cell.get_text(strip=True) for cell in table.select("th")] if table else []
+                if [header for header in headers if header != "环比"] != [
+                    "#", "影片", "当日", "累计", "上座率", "天",
                 ]:
                     raise ValueError("影片日报表头不符")
                 total = 0
                 for tr in table.select("tr")[1:]:
                     cells = [cell.get_text(" ", strip=True) for cell in tr.select("td")]
-                    if len(cells) != 7 or not cells[0].isdigit():
+                    if len(cells) != len(headers) or not cells[0].isdigit():
                         continue
-                    name = advanced_day_title(cells[1])
-                    key = film_title_key(name)
-                    candidates = monthly.get((day.replace(day=1), key)) or titles.get(key, {})
-                    if len(candidates) == 1:
-                        (entity_id, released), = candidates.items()
-                    elif not candidates:
-                        entity_id, released = f"movies:film-fund-{sha1(key.encode()).hexdigest()[:16]}", None
-                    else:
+                    record = dict(zip(headers, cells))
+                    name = advanced_day_title(record["影片"])
+                    entity_id, released = film_identity(name, day)
+                    if not entity_id:
                         continue
-                    box_office = printed_yuan(cells[2])
-                    occupancy = re.fullmatch(r"([\d.]+)%", cells[5])
+                    box_office = printed_yuan(record["当日"])
+                    occupancy = re.fullmatch(r"([\d.]+)%", record["上座率"])
                     occupancy_rate = float(occupancy[1]) / 100 if occupancy else None
                     if not box_office and occupancy_rate is None:
                         continue
@@ -203,7 +238,7 @@ def daily_archive(store):
                         raise ValueError(f"同日影片名称存在歧义 {name}")
                     rows[entity_id] = {
                         "entity_id": entity_id, "name": name, "release_date": released, "date": day,
-                        "category": "单片点映" if re.fullmatch(r"-\d+", cells[6]) else "单片院线",
+                        "category": "单片点映" if re.fullmatch(r"-\d+", record["天"]) else "单片院线",
                         "box_office": box_office, "occupancy_rate": occupancy_rate,
                     }
                     total += box_office or 0
@@ -213,7 +248,7 @@ def daily_archive(store):
             except (httpx.HTTPError, ValueError, AttributeError) as exc:
                 print(f"{source} {day}：{exc}", flush=True)
                 blocked = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403, 429}
-                return day, [], blocked
+                return day, overview_rows(day), blocked
 
         written = 0
         with ThreadPoolExecutor(max_workers=3) as workers:
@@ -232,11 +267,12 @@ def daily_archive(store):
 
 
 def collect(store, sources):
-    from scripts.economic_movie_history import film_weekly, maoyan_rank
+    from scripts.economic_movie_history import film_news_history, film_weekly, maoyan_rank
 
     handlers = {
         "endata_cn_monthly": endata_monthly, "film_fund_daily_archive": daily_archive,
         "maoyan_day_rank": maoyan_rank, "film_fund_weekly": film_weekly,
+        "china_film_news_history": film_news_history,
     }
     if sources and sources - handlers.keys():
         raise ValueError(f"未知电影数据源：{', '.join(sorted(sources - handlers.keys()))}")

@@ -314,14 +314,16 @@ def hunan_baseline(store, client):
 HAINAN_MONTHLY = "https://stats.hainan.gov.cn/tjj/tjsu/jdsj/2026/18gb_list.html"
 
 
-def hainan_monthly(store, client):
-    from collections import defaultdict
-    from concurrent.futures import ThreadPoolExecutor
-    from decimal import Decimal
-    import subprocess
-    from urllib.parse import urljoin
+# Checked against the province and city tables in the image-only issues.
+# Province columns: total visitors, total spending, domestic visitors, domestic spending, overnight visitors.
+HAINAN_IMAGE_PROVINCE = {
+    date(2025, 5, 1): ("P020250627546942935848.pdf", (756.65, 147.69, 746.37, 142.76, 506.19)),
+    date(2025, 6, 1): ("P020250829566649541172.pdf", (673.74, 136.62, 662.92, 131.53, 488.41)),
+    date(2025, 7, 1): ("P020250826564941248718.pdf", (706.87, 161.49, 696.00, 156.20, 546.91)),
+}
 
-    source = "hainan_tourism_monthly"
+
+def hainan_monthly_reports(store, client, source):
     index, _ = html_text(client, HAINAN_MONTHLY)
     reports = {}
     indexes = {
@@ -340,9 +342,35 @@ def hainan_monthly(store, client):
                 day = date(year, int(match[2]), 1)
                 if store.start <= day <= store.end and not store.is_done("tourism", source, str(day)):
                     reports[day] = urljoin(link, entry["href"])
+    return reports
+
+
+def hainan_monthly(store, client):
+    from collections import defaultdict
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    import subprocess
+
+    source = "hainan_tourism_monthly"
+    reports = hainan_monthly_reports(store, client, source)
 
     def parse(item):
         day, url = item
+        reviewed = HAINAN_IMAGE_PROVINCE.get(day)
+        if reviewed and url.endswith(reviewed[0]):
+            total, spending, domestic, domestic_spending, overnight = reviewed[1]
+            return day, [
+                {
+                    "entity_id": f"tourism:province-460000-{key}", "name": label, "category": "省级地区",
+                    "date": day, "visitor_count": round(visits * 10000),
+                    "revenue": round(expense * 100_000_000) if expense is not None else None,
+                }
+                for key, label, visits, expense in (
+                    ("all-tourism", "海南全域接待", total, spending),
+                    ("domestic-tourism", "海南国内接待", domestic, domestic_spending),
+                    ("overnight-tourism", "海南过夜游客", overnight, None),
+                )
+            ]
         try:
             response = client.get(url)
             response.raise_for_status()
@@ -687,3 +715,186 @@ def scenic_operator_counts(store, client):
                 print(f"{source} {report} 写入 {written} 条", flush=True)
         except (httpx.HTTPError, subprocess.SubprocessError, OSError) as exc:
             print(f"{source} {report}：{exc}", flush=True)
+
+
+def pudong_scenic_yearbook(store):
+    collect_tourism_yearbook(store, "pudong_scenic_yearbook", "economic_tourism_pudong.csv")
+
+
+def suzhou_tourism_yearbook(store):
+    collect_tourism_yearbook(store, "suzhou_tourism_yearbook", "economic_tourism_suzhou.csv")
+
+
+def collect_tourism_yearbook(store, source, filename):
+    import csv
+    from decimal import Decimal
+    from hashlib import blake2s
+
+    path = store.data_root.parent / "configs" / filename
+    with path.open(encoding="utf-8", newline="") as file:
+        rows = []
+        for record in csv.DictReader(file):
+            name = record["name"]
+            key = f'{record["year"]}:{name}'
+            if store.is_done("tourism", source, key):
+                continue
+            revenue = record["revenue_10k_yuan"]
+            visitors = record["visitors_10k"]
+            rows.append((key, {
+                "entity_id": record.get("entity_id") or "tourism:shanghai-scenic-" + blake2s(name.encode(), digest_size=8).hexdigest(),
+                "name": name, "category": record.get("category", "景区统计年鉴"),
+                "city": record.get("city", "上海"),
+                "date": date(int(record["year"]), 1, 1),
+                "revenue": float(Decimal(revenue) * 10000) if revenue else None,
+                "visitor_count": int(Decimal(visitors) * 10000) if visitors else None,
+            }))
+    written = store.write("tourism", source, "yearly", (row for _, row in rows))
+    store.mark_done("tourism", source, (key for key, _ in rows))
+    print(f"{source} 写入 {written} 条", flush=True)
+
+
+def baidu_smoothed_archive(store, client):
+    from collections import defaultdict
+    from pypinyin import lazy_pinyin
+
+    from scripts.economic_tourism import baidu_names, economic_region, region_level
+
+    source = "baiduqianxi_research_smoothed_in"
+    if not store.start.year <= 2022 <= store.end.year or (store.years and 2022 not in store.years):
+        return
+    paths = (
+        "Fig S1/FigS1 a-c_Wave1_Biweekly_Inflow.xlsx",
+        "Fig S2/FigS2 a-c_Wave2_Biweekly_Inflow.xlsx",
+    )
+    if all(store.is_done("tourism", source, path) for path in paths):
+        return
+    names = baidu_names(client)
+    by_pinyin = defaultdict(set)
+    for code, native in names.items():
+        if region_level(code) != "city":
+            continue
+        names_for_city = {native, native.removesuffix("市")}
+        if native.endswith("自治州"):
+            names_for_city.add(native.split("自治州")[0])
+        for name in names_for_city:
+            by_pinyin["".join(lazy_pinyin(name)).lower()].add(code)
+    corrections = {"bayannaoer": "150800", "haixi": "632800", "eerduosi": "150600",
+                   "lasa": "540100", "rikaze": "540200", "hohhot": "150100",
+                   "harbin": "230100"}
+    homophones = {"Fujian_Fuzhou": "350100", "Jiangsu_Suzhou": "320500"}
+    root = "https://raw.githubusercontent.com/Liping-Peng/COVID19_China/main/Data/"
+    for path in paths:
+        if store.is_done("tourism", source, path):
+            continue
+        response = client.get(root + path)
+        response.raise_for_status()
+        rows, unknown = {}, set()
+        workbook = load_workbook(BytesIO(response.content), read_only=True, data_only=True)
+        try:
+            values = iter(workbook.active.values)
+            headers = next(values)
+            idx = [headers.index(field) for field in ("date", "city", "MobilityIndex")]
+            for row in values:
+                observed, city, estimate = [row[i] for i in idx]
+                if observed is None or city is None or estimate is None:
+                    continue
+                slug = city.split("_", 1)[-1].replace("'", "").lower()
+                codes = by_pinyin.get(slug, set())
+                code = homophones.get(city) or corrections.get(slug) or (next(iter(codes)) if len(codes) == 1 else None)
+                if not code:
+                    unknown.add(city)
+                    continue
+                observed = date.fromisoformat(str(observed)[:10])
+                identity = economic_region("city", code, names[code])
+                key = (code, observed)
+                previous = rows.get(key)
+                if previous and previous["migration_in"] != estimate:
+                    raise ValueError(f"复现表 {city} {observed} 迁入指数不一致")
+                rows[key] = {**identity, "category": "城市迁入指数（七日滑动平均）",
+                             "date": observed, "migration_in": estimate}
+        finally:
+            workbook.close()
+        if unknown:
+            raise ValueError(f"未识别研究城市 {sorted(unknown)}")
+        written = store.write("tourism", source, "daily", rows.values())
+        if written:
+            store.mark_done("tourism", source, [path])
+        print(f"{source} {path} 写入 {written} 条", flush=True)
+
+
+HAINAN_CITY_CODES = {
+    "海口市": "460100", "三亚市": "460200", "三沙市": "460300", "儋州市": "460400",
+    "五指山市": "469001", "琼海市": "469002", "文昌市": "469005", "万宁市": "469006",
+    "东方市": "469007", "定安县": "469021", "屯昌县": "469022", "澄迈县": "469023",
+    "临高县": "469024", "白沙县": "469025", "昌江县": "469026", "乐东县": "469027",
+    "陵水县": "469028", "保亭县": "469029", "琼中县": "469030",
+}
+
+
+# The image tables publish numbers in ten thousand visits. Physical PDF pages: May 38, June 47, July 38.
+HAINAN_IMAGE_CITY_NAMES = (
+    "海口市", "三亚市", "儋州市", "五指山市", "文昌市", "琼海市", "万宁市", "定安县", "屯昌县",
+    "澄迈县", "临高县", "东方市", "乐东县", "琼中县", "保亭县", "陵水县", "白沙县", "昌江县",
+)
+HAINAN_IMAGE_CITY_COUNTS = {
+    date(2025, 5, 1): (157.49, 175.70, 54.20, 8.25, 38.66, 42.65, 36.11, 6.23, 4.44,
+                      17.46, 12.79, 21.54, 21.06, 5.31, 9.48, 44.23, 6.44, 10.86),
+    date(2025, 6, 1): (141.70, 160.62, 51.80, 6.57, 35.29, 47.36, 35.00, 5.50, 4.24,
+                      15.35, 10.77, 17.19, 18.59, 4.12, 7.42, 40.83, 5.30, 9.17),
+    date(2025, 7, 1): (153.94, 210.56, 57.05, 8.05, 42.20, 53.59, 44.83, 5.32, 5.11,
+                      16.00, 11.44, 14.51, 17.55, 4.99, 9.04, 53.91, 5.82, 9.12),
+}
+
+
+def hainan_city_overnight(store, client):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    from subprocess import SubprocessError, check_output
+    from unicodedata import normalize
+
+    from scripts.economic_tourism import economic_region
+
+    source = "hainan_tourism_city_monthly"
+    reports = hainan_monthly_reports(store, client, source)
+
+    def row_for(name, day, visits):
+        return {**economic_region("city", HAINAN_CITY_CODES[name], name.removesuffix("市")),
+                "category": "市县接待过夜游客", "date": day, "visitor_count": round(visits * 10000)}
+
+    def read(item):
+        day, url = item
+        if day in HAINAN_IMAGE_CITY_COUNTS and url.endswith(HAINAN_IMAGE_PROVINCE[day][0]):
+            return day, [row_for(name, day, visits) for name, visits in
+                         zip(HAINAN_IMAGE_CITY_NAMES, HAINAN_IMAGE_CITY_COUNTS[day], strict=True)]
+        try:
+            response = client.get(url)
+            response.raise_for_status()
+            raw = check_output(["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"],
+                               input=response.content, timeout=20).decode()
+        except (httpx.HTTPError, SubprocessError) as exc:
+            print(f"{source} {day}：{exc}", flush=True)
+            return day, []
+        rows = {}
+        for page in normalize("NFKC", raw).split("\f"):
+            lines = [line for line in page.splitlines() if line.strip()]
+            if not lines or not re.fullmatch(r"分市县接待过夜人[数次]", re.sub(r"\s+", "", lines[0])):
+                continue
+            header = re.sub(r"\s+", "", "".join(lines[1:5]))
+            if not re.search(rf"(?<!\d){day.month}月1[-—至]{day.month}月", header) or "(万人次)" not in header:
+                continue
+            for line in lines[4:]:
+                match = re.match(r"\s*([^\d]+?)\s+([\d,.]+)\s+", line)
+                if not match:
+                    continue
+                name = re.sub(r"\s+", "", match[1]).removesuffix("(含洋浦)")
+                name = re.sub(r"(?:黎族苗族|黎族)自治县$", "县", name)
+                if name in HAINAN_CITY_CODES:
+                    rows[name] = row_for(name, day, Decimal(match[2].replace(",", "")))
+        return day, list(rows.values())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        data = list(pool.map(read, sorted(reports.items())))
+    rows = [row for _, group in data for row in group]
+    written = store.write("tourism", source, "monthly", rows)
+    store.mark_done("tourism", source, [str(day) for day, group in data if group])
+    print(f"{source} {sum(bool(group) for _, group in data)}/{len(data)} 个月，写入 {written} 条", flush=True)

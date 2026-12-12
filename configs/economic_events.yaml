@@ -1,5 +1,16 @@
 # Source locators and extraction rules for public event notices.
 # Match reports document venue attendance. Price means listed minimum face value in CNY.
+caapa_2022: &caapa_2022
+  start: 2022-01-01
+  end: 2022-12-31
+  frequency: yearly
+  url: https://www.ceta.com.cn/3/202304/3494.html
+
+shaanxi_ipo: &shaanxi_ipo
+  url: https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php?id=11580685&stockid=603402
+  category: 驻场旅游演艺
+  note: 陕西旅游招股说明书（上会稿）产品产销与主营业务收入表；按统计期保存实际购票人次，营收采用该剧的演艺业务收入。
+
 bilibili_show:
   - {id: 71422, category: 漫展}
   - {id: 85938, key: bml-2024, city: 上海, category: 演出}
@@ -272,3 +283,647 @@ organizer_official:
     end: 2025-10-26
     url: https://www.cfl-china.cn/zh/content/announcements/FEje.html
     metrics: {attendance: '中乙总观众(?P<amount>[\d,]+)人'}
+
+  - key: ccg-expo-2020
+    name: CCG EXPO 2020
+    category: 漫展（公告约数）
+    city: 上海
+    start: 2020-07-16
+    end: 2020-07-20
+    url: https://www.whb.cn/zhuzhan/xinwen/20200721/361877.html
+    metrics: {attendance: '客流总人次约(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: ccg-expo-2021
+    name: CCG EXPO 2021
+    category: 漫展
+    city: 上海
+    start: 2021-07-15
+    end: 2021-07-18
+    url: https://paper.xinmin.cn/html/xmwb/2021-07-19/12/111709.html
+    metrics: {attendance: '展会共接待观众(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: ccg-expo-2023
+    name: CCG EXPO 2023
+    category: 漫展
+    city: 上海
+    start: 2023-07-13
+    end: 2023-07-16
+    url: https://www.shobserver.cn/wx/detail.do?id=633075
+    metrics: {attendance: '(?P<amount>[\d.]+)(?P<unit>万)人次观展，第十八届'}
+  - key: ccg-expo-2024
+    name: CCG EXPO 2024
+    category: 漫展（公告下限）
+    city: 上海
+    start: 2024-07-04
+    end: 2024-07-07
+    url: https://www.jetro.go.jp/biznews/2024/07/3d7eb43112b3ad1a.html
+    metrics: {attendance: '4日間で延べ(?P<amount>[\d.]+)(?P<unit>万)人以上が来場した'}
+  - key: comicup-30
+    name: 第三十届 COMICUP 同人创作交流展
+    category: 漫展（两期合计）
+    city: 杭州
+    start: 2024-10-03
+    end: 2024-10-07
+    url: https://www.hzgcec.com/pc/cDetail/1843845049339482112.html?v=1
+    metrics: {attendance: '入场人次达(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: comicup-31
+    name: 第三十一届 COMICUP 创作交流展
+    category: 漫展（公告下限）
+    city: 杭州
+    start: 2025-05-17
+    end: 2025-05-18
+    url: https://www.megamai.com/news/520
+    metrics: {attendance: '总人流量超(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: cicaf-2020
+    name: 第十六届中国国际动漫节
+    category: 漫展（主分会场线下合计）
+    city: 杭州
+    start: 2020-09-29
+    end: 2020-10-04
+    url: https://www.entrepreneurdaily.cn/2020-10-12/9/2393890.html
+    metrics: {attendance: '(?P<amount>73\.92)(?P<unit>万)漫迷如约而至'}
+  - key: cicaf-2022
+    name: 第十八届中国国际动漫节
+    category: 漫展（现场参观）
+    city: 杭州
+    start: 2022-11-24
+    end: 2022-11-27
+    url: https://www.hzzx.gov.cn/cshz/content/2022-11/28/content_8411481.htm
+    metrics: {attendance: '现场参观人数达(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: cicaf-2023
+    name: 第十九届中国国际动漫节
+    category: 漫展（主分会场线下合计）
+    city: 杭州
+    start: 2023-06-20
+    end: 2023-06-24
+    url: https://www.xinhuanet.com/ent/20230626/1044fc11066341a6ad490d133529e894/c.html
+    metrics: {attendance: '线下参与各项活动的人数达(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: cicaf-2024
+    name: 第二十届中国国际动漫节
+    category: 漫展（主分会场线下合计）
+    city: 杭州
+    start: 2024-05-29
+    end: 2024-06-02
+    url: https://www.hzzx.gov.cn/cshz/content/2024-06/03/content_8738847.htm
+    metrics: {attendance: '走进主、副会场活动的观众人数达(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: cicaf-main-2025
+    name: 第二十一届中国国际动漫节主会场
+    category: 漫展（仅主会场）
+    city: 杭州
+    start: 2025-05-29
+    end: 2025-06-02
+    url: https://ori.hangzhou.com.cn/ornews/content/2025-06/05/content_9010122.htm
+    metrics: {attendance: '主会场观众人次(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: chinajoy-2023
+    name: 2023 ChinaJoy
+    category: 数字娱乐展
+    city: 上海
+    start: 2023-07-28
+    end: 2023-07-31
+    url: https://www.jpchinapress.com/static/content/CJ/2023-08-01/1135907595376167241.html
+    metrics: {attendance: '2023ChinaJoy总计观众达(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: bw-guangzhou-2020
+    name: BilibiliWorld 2020 广州站
+    category: 漫展（公告约数）
+    city: 广州
+    start: 2020-12-26
+    end: 2020-12-27
+    url: https://www.sumexpo.com/archives/1193.html
+    metrics: {attendance: '就吸引近(?P<amount>[\d.]+)(?P<unit>万)人次来到BW现场'}
+  - key: genshin-fes-2024
+    name: 原神 FES 2024
+    category: 游戏嘉年华（报道下限）
+    city: 上海
+    start: 2024-08-15
+    end: 2024-08-18
+    url: https://m.thepaper.cn/newsDetail_forward_32448691
+    metrics: {attendance: '活动观展人次已超(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: genshin-fes-2026
+    name: 原神 FES 2026
+    category: 游戏嘉年华
+    city: 上海
+    start: 2026-01-01
+    end: 2026-01-04
+    url: https://m.thepaper.cn/newsDetail_forward_32448691
+    metrics: {attendance: '新一届活动再次吸引了(?P<amount>[\d.]+)(?P<unit>万)名观众'}
+  - key: cicf-agf-2025
+    name: 2025 CICF×AGF 广州动漫游戏盛典
+    category: 漫展（公告下限）
+    city: 广州
+    start: 2025-10-02
+    end: 2025-10-05
+    url: https://static.nfnews.com/content/202510/06/c11794523.html
+    metrics: {attendance: '玩家粉丝超过(?P<amount>[\d.]+)(?P<unit>万)人次参与现场'}
+  - key: firefly-36
+    name: 第36届萤火虫动漫游戏嘉年华
+    category: 漫展
+    city: 广州
+    start: 2025-07-18
+    end: 2025-07-21
+    url: https://static.nfnews.com/content/202604/15/c12340692.html
+    metrics: {attendance: '第36届萤火虫动漫游戏嘉年华吸引(?P<amount>[\d.]+)(?P<unit>万)人次到场'}
+  - key: firefly-37
+    name: 第37届萤火虫动漫游戏嘉年华
+    category: 漫展
+    city: 广州
+    start: 2026-01-01
+    end: 2026-01-03
+    url: https://static.nfnews.com/content/202604/15/c12340692.html
+    metrics: {attendance: '第37届迎客(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: firefly-39
+    name: 第39届萤火虫动漫游戏嘉年华
+    category: 漫展（公告约数）
+    city: 广州
+    start: 2026-07-17
+    end: 2026-07-20
+    url: https://epaper.nfnews.com/nfdaily/html/202610/07/content_10182966.html
+    metrics: {attendance: '第39届萤火虫动漫游戏嘉年华在4天展期内累计吸引约(?P<amount>[\d.]+)(?P<unit>万)人次到场'}
+  - key: kpl-finals-2024
+    name: 2024 王者荣耀 KPL 年度总决赛
+    category: 电竞赛事（开场前即时入场）
+    city: 北京
+    start: 2024-11-16
+    end: 2024-11-16
+    url: https://m.thepaper.cn/newsDetail_forward_29376827
+    metrics: {attendance: '即时观众人数——(?P<amount>\d+)人'}
+  - key: strawberry-shijiazhuang-2025
+    name: 2025 石家庄草莓音乐节
+    category: 音乐节（公告约数）
+    city: 石家庄
+    start: 2025-08-23
+    end: 2025-08-24
+    url: https://www.sjz.gov.cn/columns/8e2f0b12-4574-4ced-b339-bcb378d54b2d/202508/25/ffaa1133-74c1-448c-bb92-240914b6077a.html
+    metrics: {attendance: '两日吸引近(?P<amount>[\d.]+)(?P<unit>万)名观众到场'}
+  - key: strawberry-guangzhou-2025
+    name: 2025 广州超级草莓音乐节
+    category: 音乐节（公告约数）
+    city: 广州
+    start: 2025-10-02
+    end: 2025-10-04
+    url: https://www.gzns.gov.cn/gznswglt/gkmlpt/content/10/10476/post_10476004.html
+    metrics: {attendance: '三日累计吸引近(?P<amount>[\d.]+)(?P<unit>万)人次乐迷参与'}
+  - key: strawberry-changsha-2025
+    name: 2025 长沙草莓音乐节
+    category: 音乐节（公告下限）
+    city: 长沙
+    start: 2025-06-01
+    end: 2025-06-02
+    url: https://www.csudgroup.com/portal/article/index/navId/62/id/3033/cid/45.html
+    metrics: {attendance: '两天吸引超(?P<amount>[\d.]+)(?P<unit>万)观众'}
+  - key: strawberry-xiamen-2024
+    name: 2024 厦门草莓音乐节
+    category: 音乐节
+    city: 厦门
+    start: 2024-10-19
+    end: 2024-10-20
+    url: https://news.xmnn.cn/xmxw/202410/t20241021_245113.html
+    metrics: {attendance: '来自全国各地的(?P<amount>[\d.]+)(?P<unit>万)名乐迷'}
+
+  - key: eason-haikou-2025
+    name: 陈奕迅 FEAR and DREAMS 海口站
+    category: 演唱会
+    city: 海口
+    start: 2025-06-14
+    end: 2025-06-22
+    url: https://m.thepaper.cn/newsDetail_forward_32516709
+    metrics: {tickets_sold: '大型演唱会演出售票人数为(?P<amount>3\.88)(?P<unit>万)人次', revenue: '售票收入规模为(?P<amount>6,747\.72)(?P<unit>万)元'}
+    note: 6月13日场次取消；14、15、20、21、22日五场合计。
+  - key: jacky-cheung-haikou-2025
+    name: 张学友 60+ 巡回演唱会海口站
+    category: 演唱会
+    city: 海口
+    start: 2025-02-21
+    end: 2025-02-23
+    url: https://m.thepaper.cn/newsDetail_forward_32516709
+    metrics: {tickets_sold: '大型演唱会演出售票人数为(?P<amount>2\.29)(?P<unit>万)人次', revenue: '售票收入规模为(?P<amount>4,303\.45)(?P<unit>万)元'}
+  - key: jay-chou-carnival-haikou-2023
+    name: 周杰伦嘉年华巡演海口站
+    category: 演唱会
+    city: 海口
+    start: 2023-06-29
+    end: 2023-07-02
+    url: https://www.thepaper.cn/newsDetail_forward_23723785
+    metrics: {attendance: '4场演唱会共吸引(?P<amount>[\d.]+)(?P<unit>万)人次观众入场'}
+  - key: jay-chou-carnival-fuzhou-2024
+    name: 周杰伦嘉年华巡演福州站
+    category: 演唱会（公告约数）
+    city: 福州
+    start: 2024-05-16
+    end: 2024-05-19
+    url: https://fz.fjsen.com/2024-05/20/content_31646384.htm
+    metrics: {attendance: '周杰伦演唱会吸引歌迷近(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: jay-chou-carnival-hangzhou-2024
+    name: 周杰伦嘉年华巡演杭州站
+    category: 演唱会
+    city: 杭州
+    start: 2024-04-18
+    end: 2024-04-21
+    url: https://zjnews.zjol.com.cn/yc/qmt/202404/t20240424_26797845.shtml
+    metrics: {attendance: '4场演唱会场内观众人数共(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: kanye-west-haikou-2024
+    name: Kanye West《Vultures》试听会海口站首场
+    category: 音乐演出（公告约数）
+    city: 海口
+    start: 2024-09-15
+    end: 2024-09-15
+    url: https://finance.sina.cn/tech/2024-09-20/detail-incpushr0851034.d.html
+    metrics: {tickets_sold: '9月15日当日售出约(?P<amount>[\d.]+)(?P<unit>万)张演唱会门票'}
+  - key: andy-lau-is-the-day-chengdu-2024
+    name: 刘德华今天是 the Day 巡演成都站
+    category: 演唱会（公告下限）
+    city: 成都
+    start: 2024-08-09
+    end: 2024-08-12
+    url: https://www.hzzx.gov.cn/cshz/content/2025-03/25/content_8959395_0.htm
+    metrics: {attendance: '现场观众累计超过(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: tnt-jiaguanli-shanghai-2025
+    name: 时代少年团加冠礼上海站
+    category: 演唱会（公告下限）
+    city: 上海
+    start: 2025-08-20
+    end: 2025-08-24
+    url: https://www.shanghai.gov.cn/nw4411/20250826/73afc1e2d2d14869bb2109fd91952661.html
+    metrics: {attendance: '演唱会落幕观众超(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: strawberry-dongguan-2024
+    name: 2024 东莞草莓音乐节
+    category: 音乐节（公告约数）
+    city: 东莞
+    start: 2024-10-04
+    end: 2024-10-05
+    url: https://webzdg.sun0769.com/web/news/content/802491?share=1
+    metrics: {attendance: '两天吸引近(?P<amount>[\d.]+)(?P<unit>万)名乐迷'}
+  - key: strawberry-dongguan-2026
+    name: 2026 东莞超级草莓音乐节
+    category: 音乐节（公告下限）
+    city: 东莞
+    start: 2026-05-02
+    end: 2026-05-04
+    url: https://finance.sina.com.cn/jjxw/2026-05-06/doc-inhwxhnn8379022.shtml
+    metrics: {attendance: '三天入场超(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: redland-2025
+    name: 首届 RED LAND 开放世界冒险岛
+    category: 漫展（登岛客流）
+    city: 上海
+    start: 2025-08-08
+    end: 2025-08-10
+    url: https://www.3elife.net/Art/internet/202601/05/105964.html
+    metrics: {attendance: '累计吸引(?P<amount>[\d.]+)(?P<unit>万)人次登岛'}
+  - key: waw-2025
+    name: 2025 微博游戏动漫展
+    category: 漫展
+    city: 北京
+    start: 2025-05-03
+    end: 2025-05-05
+    url: https://finance.sina.com.cn/tech/it/2025-05-06/doc-inevrkva2212085.shtml
+    metrics: {attendance: '首届观众入场人次达(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: commercial-performances-cn-excl-rural
+    name: 全国营业性演出（不含农村及娱乐场所演出）
+    category: 全国营业性演出（年度简报）
+    start: 2023-01-01
+    end: 2023-12-31
+    frequency: yearly
+    url: https://www.jjckb.cn/2024-03/20/c_1310768381.htm
+    metrics: {attendance: '观演人数(?P<amount>[\d.]+)(?P<unit>万)人次', revenue: '票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://www.jswmb.cn/article/13383/72742.html
+    metrics: {attendance: '观众人数(?P<amount>[\d.]+)(?P<unit>万)人次', revenue: '票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2024-01-01
+    end: 2024-03-31
+    frequency: quarterly
+    url: https://www.ceta.com.cn/3/202404/4827.html
+    metrics: {attendance: '观演人数(?P<amount>[\d.]+)(?P<unit>万)人次', revenue: '票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2026-01-01
+    end: 2026-06-30
+    url: https://finance.sina.cn/2026-08-03/detail-inikypet4805657.d.html?vt=4
+    metrics: {attendance: '观众规模达(?P<amount>9881\.18)(?P<unit>万)人次', revenue: '票房收入达(?P<amount>304\.08)(?P<unit>亿)元'}
+  - key: commercial-performances-shanghai
+    name: 上海营业性演出
+    category: 上海营业性演出
+    city: 上海
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://www.shanghai.gov.cn/gwk/search/content/de0da2798ab74c67930347954fbce6b2
+    metrics: {attendance: '接待观众(?P<amount>[\d.]+)(?P<unit>万)人次', revenue: '票房约(?P<amount>[\d.]+)(?P<unit>亿)元'}
+    note: 票房为公开约数。
+  - key: commercial-performances-shanghai-large
+    name: 上海大型营业性演出（演唱会及音乐节等）
+    category: 大型营业性演出（公告下限）
+    city: 上海
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://www.shanghai.gov.cn/gwk/search/content/de0da2798ab74c67930347954fbce6b2
+    metrics: {attendance: '大型营业性演出.{0,45}吸引观众超(?P<amount>[\d.]+)(?P<unit>万)人次', revenue: '吸引观众超[\d.]+万人次，票房(?P<amount>[\d.]+)(?P<unit>亿)元'}
+    note: 观众数为公告下限。
+  - key: commercial-performances-shanghai-theatres
+    name: 上海专业剧场营业性演出
+    category: 专业剧场演出
+    city: 上海
+    start: 2025-01-01
+    end: 2025-12-31
+    frequency: yearly
+    url: https://whlyj.sh.gov.cn/cysc/20260213/0590286c68fa4d51a01ce35bb4d8f6f8.html
+    metrics: {attendance: '专业剧场2025年1月-12月全年举办营业性演出.{0,60}观众(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: commercial-performances-beijing
+    name: 北京营业性演出
+    category: 北京营业性演出（公告下限）
+    city: 北京
+    start: 2025-01-01
+    end: 2025-06-30
+    url: https://peking.bjd.com.cn/content/s68d1fe01e4b0221b9bed3e45.html
+    metrics: {attendance: '观众超(?P<amount>697)(?P<unit>万)人次', revenue: '观众超697万人次，票房收入超(?P<amount>23)(?P<unit>亿)元'}
+  - key: commercial-performances-beijing
+    name: 北京营业性演出
+    category: 北京营业性演出
+    city: 北京
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://whlyj.beijing.gov.cn/zwgk/zxgs/tjxx/202507/P020250729573817391800.pdf#page=14
+    page: 14
+    metrics: {attendance: '观众(?P<amount>1280\.8)(?P<unit>万)人次', revenue: '票房收入超(?P<amount>39)(?P<unit>亿)元'}
+  - key: commercial-performances-cn-5000
+    name: 全国5000人以上大型营业性演出
+    category: 大型营业性演出
+    start: 2025-01-01
+    end: 2025-12-31
+    frequency: yearly
+    url: https://xinwen.bjd.com.cn/content/s6965fe5be4b0cd719e9c0f4b.html
+    metrics: {attendance: '观众人数(?P<amount>4338\.58)(?P<unit>万)人次', revenue: '票房收入(?P<amount>324\.48)(?P<unit>亿)元'}
+
+  - key: lol-worlds-grand-final-2020
+    name: 2020 英雄联盟全球总决赛冠亚军决赛
+    category: 电竞赛事（免费入场）
+    city: 上海
+    start: 2020-10-31
+    end: 2020-10-31
+    url: https://www.thepaper.cn/newsDetail_forward_9805593
+    metrics: {attendance: '(?P<amount>\d+)名通过摇号抽签获得门票的现场观众出现在了比赛看台'}
+  - key: cs-major-shanghai-finals-2024
+    name: 2024 上海 Major 决赛阶段
+    category: 电竞赛事（公告约数）
+    city: 上海
+    start: 2024-12-12
+    end: 2024-12-15
+    url: https://stcn.com/article/detail/1835165.html
+    metrics: {attendance: '上海Major[）)]总决赛期间，共吸引线下观众近(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: zzz-carnival-2025
+    name: 绝区零首届线下嘉年华
+    category: 游戏嘉年华（报道下限）
+    city: 广州
+    start: 2025-12-26
+    end: 2025-12-28
+    url: https://kandian.sina.cn/article_2131593523_7f0d893302001okre.html
+    metrics: {attendance: '三天时间，超过(?P<amount>[\d.]+)(?P<unit>万)人次到场'}
+  - key: honor-of-kings-national-final-13-2026
+    name: 第十三届王者荣耀全国大赛总决赛嘉年华
+    category: 电竞嘉年华（线下活动参与）
+    city: 长春
+    start: 2026-07-03
+    end: 2026-07-05
+    url: https://www.lolfun.cn/news/detail/22290.html
+    metrics: {attendance: '吸引近(?P<amount>[\d.]+)(?P<unit>万)名电竞爱好者汇聚北国春城'}
+  - key: star-rail-live-shanghai-2025
+    name: 2025 星铁 LIVE 演唱会
+    category: 游戏音乐会（报道约数）
+    city: 上海
+    start: 2025-05-01
+    end: 2025-05-03
+    url: https://paper.xinmin.cn/html/xmwb/2025-05-06/11/211086.html
+    metrics: {attendance: '2025演唱会吸引了全国近(?P<amount>[\d.]+)(?P<unit>万)名玩家'}
+  - key: csiaf-2024
+    name: 第二十三届中国上海国际艺术节
+    category: 艺术节（主板演出）
+    city: 上海
+    start: 2024-10-18
+    end: 2024-11-17
+    url: https://www.thepaper.cn/newsDetail_forward_29985614
+    metrics: {attendance: '共吸引(?P<amount>[\d.]+)(?P<unit>万)人次走进剧场观演', revenue: '主板演出总票房计达(?P<amount>[\d.]+)(?P<unit>万)元'}
+  - key: csiaf-2025
+    name: 第二十四届中国上海国际艺术节
+    category: 艺术节（剧场到场）
+    city: 上海
+    start: 2025-10-17
+    end: 2025-11-27
+    url: https://www.shanghai.gov.cn/nw4411/20260121/61e7ba94c1eb4deb92ebc90068b56d06.html
+    metrics: {attendance: '(?P<amount>[\d.]+)(?P<unit>万)人次走进剧场'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2023-04-01
+    end: 2023-06-30
+    frequency: quarterly
+    url: https://m.bjnews.com.cn/detail/1688714623169385.html
+    metrics: {attendance: '观众人数(?P<amount>4038\.44)(?P<unit>万)人次', revenue: '演出票房收入(?P<amount>118\.13)(?P<unit>亿)元'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2023-01-01
+    end: 2023-06-30
+    url: https://m.bjnews.com.cn/detail/1688714623169385.html
+    metrics: {attendance: '观众人数(?P<amount>6223\.66)(?P<unit>万)人次', revenue: '演出票房收入(?P<amount>167\.93)(?P<unit>亿)元'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2024-07-01
+    end: 2024-09-30
+    frequency: quarterly
+    url: https://www.cls.cn/detail/1820110
+    metrics: {attendance: '观众人数(?P<amount>5736\.65)(?P<unit>万)人次', revenue: '票房收入(?P<amount>208\.10)(?P<unit>亿)元'}
+  - key: commercial-performances-cn
+    name: 全国营业性演出
+    category: 全国营业性演出（不含娱乐场所）
+    start: 2024-10-01
+    end: 2024-10-07
+    url: https://www.cls.cn/detail/1820110
+    metrics: {attendance: '观众人数(?P<amount>1169\.97)(?P<unit>万)人次', revenue: '票房收入(?P<amount>22\.09)(?P<unit>亿)元'}
+  - key: commercial-performances-cn-5000
+    name: 全国5000人以上大型营业性演出
+    category: 大型营业性演出
+    start: 2026-01-01
+    end: 2026-06-30
+    url: https://finance.sina.cn/2026-08-03/detail-inikypet4805657.d.html?vt=4
+    metrics: {attendance: '接待观众(?P<amount>2328\.28)(?P<unit>万)人次', revenue: '实现票房收入(?P<amount>171\.11)(?P<unit>亿)元'}
+  - key: commercial-immersive-performances-cn
+    name: 全国沉浸式演艺
+    category: 沉浸式演艺
+    start: 2024-01-01
+    end: 2024-12-31
+    frequency: yearly
+    url: https://app.bjtitle.com/5620/newshow.php?did=&mood=wx&newsid=6713416&typeid=99&uid=0
+    metrics: {attendance: '总观演人次为(?P<amount>1281\.96)(?P<unit>万)人次', revenue: '沉浸式演艺市场总票房达(?P<amount>18\.21)(?P<unit>亿)元'}
+
+  - key: kkomic-world-2024
+    name: KKWORLD 2024 快看动漫漫展
+    category: 漫展（公告下限）
+    city: 广州
+    start: 2024-07-19
+    end: 2024-07-22
+    url: https://finance.sina.com.cn/tech/shenji/2024-07-25/doc-incfikph3115696.shtml
+    metrics: {attendance: '漫展入场人次超(?P<amount>[\d.]+)(?P<unit>万)'}
+  - key: shenzhen-game-expo-2025
+    name: 第十二届深圳国际电玩节
+    category: 漫展（报道下限）
+    city: 深圳
+    start: 2025-07-18
+    end: 2025-07-20
+    url: https://www.sznews.com/news/content/mb/2025-07/28/content_31643591.htm
+    metrics: {attendance: '第十二届深圳国际电玩节为期3天，吸引进场观众超(?P<amount>[\d.]+)(?P<unit>万)人次'}
+  - key: six-shanghai-2025
+    name: 原版音乐剧《SIX》上海驻演
+    category: 音乐剧（报道观众数下限）
+    city: 上海
+    start: 2025-05-21
+    end: 2025-07-13
+    url: https://whlyj.sh.gov.cn/yshd/20250915/ab425b981d004a378d726ff3f5347975.html
+    metrics: {attendance: '64场驻演吸引超(?P<amount>[\d.]+)(?P<unit>万)人次观演', revenue: '票房达(?P<amount>[\d.]+)(?P<unit>万)元'}
+  - key: les-miserables-shanghai-2025
+    name: 《悲惨世界》40周年纪念版音乐会上海站
+    category: 音乐剧（报道下限）
+    city: 上海
+    start: 2025-11-04
+    end: 2025-12-28
+    url: https://whlyj.sh.gov.cn/cysc/20260213/0590286c68fa4d51a01ce35bb4d8f6f8.html
+    metrics: {revenue: '连演65场，总票房超(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-dance-performances-cn
+    name: 全国舞蹈演出
+    category: 全国舞蹈演出
+    start: 2021-01-01
+    end: 2021-12-31
+    frequency: yearly
+    url: https://news.cnr.cn/kuaixun/20220427/t20220427_525808776.shtml
+    encoding: gb18030
+    metrics: {revenue: '舞蹈演出总场次0\.41万场，票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: commercial-performances-cn-excl-public-welfare
+    name: 全国营业性演出（不含娱乐场所和公益性演出）
+    category: 全国营业性演出（年度报告）
+    <<: *caapa_2022
+    metrics: {revenue: '场次总计17\.33万场，票房收入总计(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: commercial-performances-shanghai-new-spaces
+    name: 上海演艺新空间
+    category: 上海100家演艺新空间
+    city: 上海
+    start: 2025-01-01
+    end: 2025-12-31
+    frequency: yearly
+    url: https://whlyj.sh.gov.cn/cysc/20260213/0590286c68fa4d51a01ce35bb4d8f6f8.html
+    metrics: {attendance: '观众总人数(?P<amount>[\d.]+)(?P<unit>万)人；演出总收入'}
+  - key: caapa-stage-theatre-performances-cn
+    name: 全国话剧演出
+    category: 全国话剧演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年话剧演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-musical-performances-cn
+    name: 全国音乐剧演出
+    category: 全国音乐剧演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年音乐剧演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-childrens-performances-cn
+    name: 全国儿童剧演出
+    category: 全国儿童剧演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年儿童剧演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-opera-performances-cn
+    name: 全国戏曲演出
+    category: 全国戏曲演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年戏曲演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-concert-hall-performances-cn
+    name: 全国音乐会演出
+    category: 全国音乐会演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年音乐会演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-dance-performances-cn
+    name: 全国舞蹈演出
+    category: 全国舞蹈演出
+    <<: *caapa_2022
+    metrics: {revenue: '全国舞蹈演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-concert-music-festival-performances-cn
+    name: 全国演唱会及音乐节（含小型音乐现场）演出
+    category: 全国演唱会及音乐节（含小型音乐现场）演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年演唱会、音乐节演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-acrobatic-performances-cn
+    name: 全国专业杂技演出
+    category: 全国专业杂技演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年专业杂技演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-quyi-performances-cn
+    name: 全国曲艺（含脱口秀）演出
+    category: 全国曲艺（含脱口秀）演出
+    <<: *caapa_2022
+    metrics: {revenue: '全年曲艺类演出票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-professional-theatre-performances-cn
+    name: 全国专业剧场演出
+    category: 全国专业剧场演出
+    <<: *caapa_2022
+    metrics: {revenue: '专业剧场演出2\.56万场，与上年同比降低32\.77%；票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-new-performance-space-performances-cn
+    name: 全国小剧场和新型演出空间演出
+    category: 全国小剧场和新型演出空间演出
+    <<: *caapa_2022
+    metrics: {revenue: '小剧场、新型演出空间演出6\.80万场.{0,34}票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+  - key: caapa-tourism-performance-performances-cn
+    name: 全国旅游演艺演出
+    category: 全国旅游演艺演出
+    <<: *caapa_2022
+    metrics: {revenue: '旅游演艺7\.46万场.{0,34}票房收入(?P<amount>[\d.]+)(?P<unit>亿)元'}
+
+  - {<<: *shaanxi_ipo, key: changhenge-xian, name: 《长恨歌》, city: 西安, start: 2025-01-01, end: 2025-06-30, frequency: irregular, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)](?P<amount>98\.72)249\.35214\.4031\.89上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?长恨歌演艺收入(?P<amount>29,548\.77)[\d.]+%68,081\.19[\d.]+%54,157\.80[\d.]+%7,641\.06[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: changhenge-xian, name: 《长恨歌》, city: 西安, start: 2024-01-01, end: 2024-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]98\.72(?P<amount>249\.35)214\.4031\.89上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?长恨歌演艺收入29,548\.77[\d.]+%(?P<amount>68,081\.19)[\d.]+%54,157\.80[\d.]+%7,641\.06[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: changhenge-xian, name: 《长恨歌》, city: 西安, start: 2023-01-01, end: 2023-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]98\.72249\.35(?P<amount>214\.40)31\.89上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?长恨歌演艺收入29,548\.77[\d.]+%68,081\.19[\d.]+%(?P<amount>54,157\.80)[\d.]+%7,641\.06[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: changhenge-xian, name: 《长恨歌》, city: 西安, start: 2022-01-01, end: 2022-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]98\.72249\.35214\.40(?P<amount>31\.89)上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?长恨歌演艺收入29,548\.77[\d.]+%68,081\.19[\d.]+%54,157\.80[\d.]+%(?P<amount>7,641\.06)[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: xian-1212-play, name: 《12·12西安事变》, city: 西安, start: 2025-01-01, end: 2025-06-30, frequency: irregular, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)](?P<amount>17\.78)72\.0492\.786\.77上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?12·12演艺收入(?P<amount>1,123\.58)[\d.]+%5,370\.42[\d.]+%5,809\.37[\d.]+%442\.62[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: xian-1212-play, name: 《12·12西安事变》, city: 西安, start: 2024-01-01, end: 2024-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]17\.78(?P<amount>72\.04)92\.786\.77上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?12·12演艺收入1,123\.58[\d.]+%(?P<amount>5,370\.42)[\d.]+%5,809\.37[\d.]+%442\.62[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: xian-1212-play, name: 《12·12西安事变》, city: 西安, start: 2023-01-01, end: 2023-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]17\.7872\.04(?P<amount>92\.78)6\.77上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?12·12演艺收入1,123\.58[\d.]+%5,370\.42[\d.]+%(?P<amount>5,809\.37)[\d.]+%442\.62[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: xian-1212-play, name: 《12·12西安事变》, city: 西安, start: 2022-01-01, end: 2022-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]17\.7872\.0492\.78(?P<amount>6\.77)上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?12·12演艺收入1,123\.58[\d.]+%5,370\.42[\d.]+%5,809\.37[\d.]+%(?P<amount>442\.62)[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: datang-empress-xian, name: 《大唐女皇》, city: 西安, start: 2025-01-01, end: 2025-06-30, frequency: irregular, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)](?P<amount>10\.02)17\.4212\.222\.37上座率'}}
+  - {<<: *shaanxi_ipo, key: datang-empress-xian, name: 《大唐女皇》, city: 西安, start: 2024-01-01, end: 2024-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]10\.02(?P<amount>17\.42)12\.222\.37上座率'}}
+  - {<<: *shaanxi_ipo, key: datang-empress-xian, name: 《大唐女皇》, city: 西安, start: 2023-01-01, end: 2023-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]10\.0217\.42(?P<amount>12\.22)2\.37上座率'}}
+  - {<<: *shaanxi_ipo, key: datang-empress-xian, name: 《大唐女皇》, city: 西安, start: 2022-01-01, end: 2022-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]10\.0217\.4212\.22(?P<amount>2\.37)上座率'}}
+  - {<<: *shaanxi_ipo, key: taishan-fenghuo, name: 《泰山烽火》, city: 泰安, start: 2025-01-01, end: 2025-06-30, frequency: irregular, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)](?P<amount>5\.39)10\.758\.533\.40上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?泰山烽火演艺收入(?P<amount>201\.16)[\d.]+%407\.70[\d.]+%261\.10[\d.]+%178\.86[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: taishan-fenghuo, name: 《泰山烽火》, city: 泰安, start: 2024-01-01, end: 2024-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]5\.39(?P<amount>10\.75)8\.533\.40上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?泰山烽火演艺收入201\.16[\d.]+%(?P<amount>407\.70)[\d.]+%261\.10[\d.]+%178\.86[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: taishan-fenghuo, name: 《泰山烽火》, city: 泰安, start: 2023-01-01, end: 2023-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]5\.3910\.75(?P<amount>8\.53)3\.40上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?泰山烽火演艺收入201\.16[\d.]+%407\.70[\d.]+%(?P<amount>261\.10)[\d.]+%178\.86[\d.]+%'}}
+  - {<<: *shaanxi_ipo, key: taishan-fenghuo, name: 《泰山烽火》, city: 泰安, start: 2022-01-01, end: 2022-12-31, frequency: yearly, metrics: {tickets_sold: '实际购票人次[（(](?P<unit>万)人次/期[）)]5\.3910\.758\.53(?P<amount>3\.40)上座率', revenue: '单位[:：](?P<unit>万)元.{0,500}?泰山烽火演艺收入201\.16[\d.]+%407\.70[\d.]+%261\.10[\d.]+%(?P<amount>178\.86)[\d.]+%'}}
+
+performance_market_reports:
+  - provider: 灯塔专业版 App
+    url: https://pdf.dfcfw.com/pdf/H3_AP202401091616867143_1.pdf#page=51
+    note: 艾瑞咨询《2023年中国演出票务行业研究报告》第51页，上报的实际开演项目，使用图中直接标注的数值。
+    months: ['2023-01', '2023-02', '2023-03', '2023-04', '2023-05', '2023-06', '2023-07', '2023-08', '2023-09', '2023-10']
+    series:
+      lighthouse-live-show-cn:
+        name: 全国现场演出上演票房
+        category: 现场演出（灯塔专业版上报样本）
+        revenue_yi: ['0.59', '1.11', '1.85', '8.27', '13.64', '11', '13.44', '13.24', '18.44', '12.23']
+      lighthouse-music-festival-cn:
+        name: 全国音乐节上演票房
+        category: 音乐节（灯塔专业版上报样本）
+        revenue_yi: ['0.19', '0.13', '0.32', '2.49', '3.06', '1.19', '2.08', '1.60', '1.46', '2.66']
+      lighthouse-concert-cn:
+        name: 全国演唱会上演票房
+        category: 演唱会（灯塔专业版上报样本）
+        revenue_yi: ['0.10', '0.30', '0.49', '4.40', '9.32', '8.94', '10.56', '10.55', '15.14', '8.22']
+      lighthouse-theatre-cn:
+        name: 全国话剧上演票房
+        category: 话剧（灯塔专业版上报样本）
+        revenue_yi: ['0.05', '0.14', '0.23', '0.32', '0.21', '0.17', '0.08', '0.10', '0.34', '0.35']
+  - provider: 道略音乐产业研究院
+    url: https://www.bin-live.com/uploads/investors/250520-%20%E5%8F%97%E9%82%80%E5%8F%83%E5%8A%A0%E5%8F%B0%E6%96%B0%E8%AD%89%E5%88%B8%E8%88%89%E8%BE%A6%E4%B9%8B%E6%B3%95%E4%BA%BA%E8%AA%AA%E6%98%8E%E6%9C%83-1143-1.pdf#page=21
+    note: 必应创造法人说明会第21页引用道略对比图，仅为每年一季度5000座及以上演唱会。
+    months: ['2023-01', '2023-02', '2023-03', '2024-01', '2024-02', '2024-03', '2025-01', '2025-02', '2025-03']
+    series:
+      daolue-concert-cn-5000-seats:
+        name: 全国5000座及以上演唱会票房
+        category: 大型演唱会（道略监测）
+        revenue_yi: ['0.02', '0.04', '0.6', '10.8', '2.0', '11.3', '5.4', '3.4', '15.7']

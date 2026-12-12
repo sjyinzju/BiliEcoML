@@ -564,18 +564,23 @@ def hunan_city_tourism(store, client):
 
 def collect(store, sources):
     from scripts.economic_tourism_cn import (
-        baidu_yangtze, baidu_zenodo, beijing_tourism, hainan_monthly, hunan_baseline,
-        mct_bulletins, regional_bulletins, scenic_operator_counts,
+        baidu_yangtze, baidu_zenodo, beijing_tourism, hainan_city_overnight, hainan_monthly, hunan_baseline,
+        mct_bulletins, regional_bulletins, scenic_operator_counts, pudong_scenic_yearbook,
+        suzhou_tourism_yearbook, baidu_smoothed_archive,
     )
 
     tasks = {
+        "pudong_scenic_yearbook": lambda store, client: pudong_scenic_yearbook(store),
+        "baiduqianxi_research_smoothed_in": baidu_smoothed_archive,
         "baiduqianxi_zenodo_in": baidu_zenodo,
         "baiduqianxi_mendeley_yangtze": baidu_yangtze,
         "beijing_tourism_districts": lambda store, client: beijing_tourism(store, client, districts=True),
         "beijing_scenic_activity": lambda store, client: beijing_tourism(store, client, districts=False),
         "mct_a_scenic": lambda store, client: mct_bulletins(store, client, "tourism"),
         "local_tourism_bulletins": regional_bulletins,
+        "suzhou_tourism_yearbook": lambda *_: suzhou_tourism_yearbook(store),
         "hainan_tourism_monthly": hainan_monthly,
+        "hainan_tourism_city_monthly": hainan_city_overnight,
         "scenic_operator_disclosures": scenic_operator_counts,
         "hunan_city_official_2023": hunan_baseline,
         "baiduqianxi": baidu_history,

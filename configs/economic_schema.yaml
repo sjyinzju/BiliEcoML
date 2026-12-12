@@ -111,6 +111,7 @@ tables:
       actual: [sales_volume, revenue, downloads]
       proxy: [active_players, new_reviews]
       control: [price]
+      estimated_sources: [qimai_cn_iphone, diandian_cn_appstore]
     fields:
       entity_id: string
       name: string
@@ -124,6 +125,14 @@ tables:
       downloads: int64
       price: float64
     sources:
+      diandian_cn_appstore:
+        enabled: true
+        url: https://www.diandian.com/zh/news
+        note: 点点中国区 App Store 具名下载及市场消费流水估算。保留原年或月、报告页码和人民币金额。
+      qimai_cn_iphone:
+        enabled: true
+        url: https://github.com/Derkein/gacha-tracker-/tree/main/data/qimai_daily
+        note: 七麦中国区 iPhone 单游戏预估收入和下载。日收入使用当日或最近已发布的美元兑人民币汇率。月榜按券商原表口径，统计期及文献页码见配置。
       open_steamdb_itad_cn_cny:
         enabled: true
         url: https://github.com/LOVAHE/Open-SteamDB
@@ -140,6 +149,10 @@ tables:
         enabled: true
         url: https://static.cninfo.com.cn/finalpage/2026-03-27/1225034641.PDF
         note: 同一游戏大陆版本玩家实际充值流水，独立于发行商确认营业收入。2026 年采用报告列示的 1–6 月，2021 年一念逍遥采用 2–12 月。
+      qingci_cn_game_filings:
+        enabled: true
+        url: https://www1.hkexnews.hk/listedco/listconews/sehk/2021/1206/2021120600014_c.pdf
+        note: 青瓷游戏港交所披露，保留确认的大陆单款游戏营收和报告期平均月活。
       xd_hkex_cn:
         enabled: true
         url: https://www.hkexnews.hk/
@@ -183,7 +196,11 @@ tables:
       film_fund_weekly:
         enabled: true
         url: https://www.zgdypw.cn/sc/sjbg/
-        note: 专资办公开周报全国前15影片。两种图像规格识别一致的数值入库，片名与艺恩目录比对，累计票房列排除。
+        note: 专资办周报全国前15影片，片名与艺恩目录匹配。采用原图核验表或两种图像规格识别一致的周票房和观影人次，早期图表另有放映场次。
+      china_film_news_history:
+        enabled: true
+        url: https://www.chinafilmnews.cn/Html/2021-01-06/Qpaper.html
+        note: 中国电影报历史票房版及少量公开日票房原报，保留公布精度、出处和实际频率。单片周数据与专资办周报交集去重。
       maoyan_day_rank:
         enabled: true
         url: https://piaofang.maoyan.com/rankings/day
@@ -191,7 +208,7 @@ tables:
       film_fund_daily_archive:
         enabled: true
         url: https://www.aixbbs.com/boxoffice/daily/
-        note: 国家电影专资办公开数据的历史转录，保留日大盘和存档内的单片榜。排除标记为未完成的日期。
+        note: 国家电影专资办公开数据的历史转录。完整日保留日大盘、日冠和可取得的单片榜，不计未完时段。
       cnopendata:
         enabled: false
         url: https://www.cnopendata.com/data/m/recent/movie-box-office.html
@@ -213,6 +230,18 @@ tables:
       travel_activity: float64
       revenue: float64
     sources:
+      suzhou_tourism_yearbook:
+        enabled: true
+        url: https://tjj.suzhou.gov.cn/sztjj/tjnj/2025/2025/zk/html/16-19.jpg
+        note: 苏州统计年鉴表16-19、16-20及2025统计公报。采用当年旅游收支、国内游客、入境过夜及4A级以上景区全市和区县接待。采用年鉴修订口径。
+      pudong_scenic_yearbook:
+        enabled: true
+        url: https://www.pudong.gov.cn/assets/xls/tjj/2024/第十一篇%20服务、旅游和住宿业.pdf#page=7
+        note: 浦东新区年鉴第11-7表具名景点当年营业收入与接待人次，逐行保留年鉴页码。2023列的统一比例数值单列待核。
+      baiduqianxi_research_smoothed_in:
+        enabled: true
+        url: https://www.nature.com/articles/s43856-025-00906-7
+        note: 公开复现表图S1和S2的城市跨城迁入指数，以原标注日期保存七日移动平均。用于平滑代理分析，原始日度覆盖单独计算。
       baiduqianxi_mendeley_yangtze:
         enabled: true
         url: https://doi.org/10.17632/5zp632d7wm.1
@@ -233,6 +262,10 @@ tables:
         enabled: true
         url: https://doi.org/10.5281/zenodo.17852176
         note: 研究者保存的百度历史日度迁入规模指数，独立于官方接口和 Harvard 档案。
+      hainan_tourism_city_monthly:
+        enabled: true
+        url: https://stats.hainan.gov.cn/tjj/tjsu/jdsj/
+        note: 海南统计月报分市县接待过夜人数表按当月万人次换算。保留市县，排除经济圈和跨市县汇总。
       hainan_tourism_monthly:
         enabled: true
         url: https://stats.hainan.gov.cn/tjj/tjsu/jdsj/
@@ -260,6 +293,7 @@ tables:
       actual: [tickets_sold, attendance, revenue]
       proxy: []
       control: [price]
+      estimated_sources: [performance_market_reports]
     fields:
       entity_id: string
       name: string
@@ -297,6 +331,16 @@ tables:
         enabled: true
         url: https://www.damai.cn/
         targets: [演唱会, 音乐节, 展览, 体育及文化活动, 举办日期, 城市, 票价, 可核实售票量]
+      performance_market_reports:
+        enabled: true
+        url: https://www.dengta.taopiaopiao.com/
+        targets: [营业性演出票房, 演唱会票房, 音乐节票房, 话剧票房]
+        note: 灯塔专业版票务监测及道略音乐产业研究院公开报告。按图示月份和样本范围保存，总类及子类各有独立对象。
+      deeptrail_finishers:
+        enabled: true
+        url: https://deeptrail.run/sections/races
+        targets: [大陆实体越野跑组别完赛人数]
+        note: 深野公开档案的历史实体赛组别。采用 ITRA 原组别编号，以已公布完赛人数计量实际参与。
       organizer_official:
         enabled: true
         targets: [实际观众人数, 实际参与人数, 票房, 实际售票量]
@@ -367,10 +411,23 @@ tables:
         enabled: true
         url: https://zwgk.mct.gov.cn/zfxxgkml/tjxx/
         note: 部门统计公报明确披露的人次或场馆观众数。
+      nbs_provincial_services:
+        enabled: true
+        url: https://data.stats.gov.cn/dg/website/page.html#/pc/national/fsYearData
+        note: 分省年度限额以上住宿营业额、客房收入、餐饮餐费收入，以及博物馆和公共图书馆展览参观人次。原统计范围分别保存。
+      camet_holiday_rail:
+        enabled: true
+        url: https://www.camet.org.cn/xytj/xxfb/index_2.shtml
+        note: 中国城市轨道交通协会公布的节假日原区间客流。大、中、低运能按原体系保留，未报告线路不补值。
       metrodb:
         enabled: true
         url: https://metrodb.org/
         targets: [城市历史日度地铁客运量]
+        note: 公开城市图及其网页历史快照显示的城市日客流，日均值按全年另存。
+      beijing_metro_daily:
+        enabled: true
+        url: https://luowenpeng.com/bj-metro-passenger-flow.html
+        note: 北京地铁与京港地铁两家运营主体各自公开的客运量，采用原公告日期。
       metrowatch:
         enabled: true
         url: https://metrowatch.net/

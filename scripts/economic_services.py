@@ -5,11 +5,12 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from itertools import chain
-from urllib.parse import urljoin, urlsplit
+from time import sleep
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 import xlrd
@@ -27,6 +28,8 @@ RAIL_ARCHIVE = (
 MCT_CATALOG = "https://zwgk.mct.gov.cn/zfxxgkml/447/465/index_3081{}.html"
 METRODB = "https://metrodb.org/"
 METROWATCH = "https://metrowatch.net/"
+WAYBACK = "https://web.archive.org/"
+BEIJING_METRO_DATA = "https://luowenpeng.com/bj-metro-passenger-data.js"
 NBS_ARCHIVE = "https://www.stats.gov.cn/sj/zxfb/"
 MOT_ARCHIVE = "https://www.mot.gov.cn/shuju/fenxigongbao/yunlifenxi/"
 SZ_RAIL = "https://www.szmc.net/shentieyunying/yunyingfuwu/meiyuekeliu/"
@@ -104,20 +107,124 @@ def links(response):
             for a in BeautifulSoup(response.text, "html.parser").select("a[href]"))
 
 
+def metrodb_daily_rows(page, city):
+    chart = re.search(r"cityflowChartOpt\s*=\s*\{(.+?)cityflowChart\.setOption", page, re.S)
+    if not chart:
+        return
+    data = re.search(r"dimensions:\s*\[([^\]]+)\]\s*,\s*source:\s*\[(.*?)\]\s*\}", chart[1], re.S)
+    if not data:
+        return
+    columns = re.findall(r"['\"]([^'\"]+)['\"]", data[1])
+    axes = re.findall(r"encode:\s*\{\s*x:\s*['\"]([^'\"]+)['\"]\s*,\s*y:\s*['\"]([^'\"]+)['\"]", chart[1])
+    matching_axes = [(columns.index(x), columns.index(y)) for x, y in axes if x in columns and y in columns]
+    if len(matching_axes) != 1:
+        return
+    day_column, count_column = matching_axes[0]
+    for line in re.findall(r"\[([^\[\]]+)\]", data[2]):
+        values = line.split(",")
+        if len(values) <= max(day_column, count_column):
+            continue
+        day = values[day_column].strip().strip("'\"")
+        count = number(values[count_column])
+        if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", day) and count is not None and count > 0:
+            yield rail_row(city, date.fromisoformat(day), int(count * 10_000))
+
+
+def metrowatch_daily_rows(page, city):
+    match = re.search(r"var figures\s*=\s*(\[)", page)
+    if match is None:
+        return
+    figures, _ = json.JSONDecoder(parse_float=Decimal).raw_decode(page[match.start(1):])
+    for figure in figures:
+        charts = figure["json"]
+        for chart in charts if isinstance(charts, list) else [charts]:
+            for line in chart["data"]:
+                if line.get("name") == "每日数据":
+                    for day, count in zip(line["x"], line["y"]):
+                        if count is not None:
+                            row = rail_row(city, date.fromisoformat(day[:10]), round(count * 10_000))
+                            if city == "北京":
+                                row.update(entity_id="services:metro-110000-bjsubway-mtr",
+                                           name="北京地铁与京港地铁运营线路", category="城市轨道交通运营商")
+                            yield row
+
+
+def collect_rail_snapshots(store, client, source, prefix, cities, reader, existing=()):
+    catalog = urljoin(WAYBACK, "cdx/search/cdx")
+    params = (f"url={quote(prefix, safe='')}&matchType=prefix&from={store.start.year}&to={store.end.year}"
+              "&output=json&filter=statuscode:200&fl=timestamp,original,digest&limit=4000")
+    response = client.get(f"{catalog}?{params}", timeout=45)
+    response.raise_for_status()
+    city_urls = {urlsplit(url).path: city for url, city in cities.items()}
+    snapshots = {}
+    for stamp, url, digest in response.json()[1:]:
+        path = urlsplit(url).path
+        if path in city_urls and stamp[:8] <= (store.end + timedelta(days=30)).strftime("%Y%m%d"):
+            snapshots.setdefault((path, digest), (stamp, url, city_urls[path]))
+    items = []
+    for stamp, url, city in sorted(snapshots.values()):
+        replay = f"{WAYBACK}web/{stamp}id_/{url}"
+        if not store.is_done(CATEGORY, source, replay):
+            items.append((replay, city))
+    print(f"{source} 档案索引 {len(snapshots)} 个快照，待查 {len(items)}", flush=True)
+
+    def read(item):
+        replay, city = item
+        try:
+            reply = client.get(replay, timeout=15)
+            reply.raise_for_status()
+            return replay, list(reader(reply.text, city)), None
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            return replay, [], exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        consecutive_throttled_batches = 0
+        for offset in range(0, len(items), 12):
+            rows, completed, errors = {}, [], []
+            for replay, daily, error in pool.map(read, items[offset:offset + 12]):
+                if error is not None:
+                    errors.append(error)
+                    continue
+                for row in daily:
+                    key = (row["entity_id"], row["date"])
+                    if store.start <= row["date"] <= store.end and key not in existing:
+                        rows[key] = row
+                if daily:
+                    completed.append(replay)
+            count = store.write(CATEGORY, source, "daily", rows.values())
+            store.mark_done(CATEGORY, source, completed)
+            print(f"{source} 档案 {min(offset + 12, len(items))}/{len(items)}，{len(completed)} 个有效快照，"
+                  f"{count} 条日度观测，{len(errors)} 个请求或解析失败", flush=True)
+            throttled = [error.response for error in errors
+                         if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429]
+            if throttled:
+                consecutive_throttled_batches = consecutive_throttled_batches + 1 if not completed else 0
+                if consecutive_throttled_batches >= 3:
+                    print(f"{source} 档案站持续返回 HTTP 429，已保存续采断点", flush=True)
+                    break
+                wait = max((int(reply.headers["Retry-After"]) for reply in throttled
+                            if reply.headers.get("Retry-After", "").isdigit()), default=40)
+                print(f"{source} 档案站返回 HTTP 429，等待 {wait} 秒后读取下一批", flush=True)
+                sleep(wait)
+            else:
+                consecutive_throttled_batches = 0
+
+
 def collect_metrodb(store, client):
     source = "metrodb"
     response = client.get(METRODB)
     response.raise_for_status()
     cities = {url: city for city, url in links(response) if city in CITY_CODES and "/index/" in url}
-    rows, completed = [], []
+    rows, daily, completed = [], [], []
     for url, city in cities.items():
-        if store.is_done(CATEGORY, source, url):
+        if store.is_done(CATEGORY, source, url) and store.end < date.today() - timedelta(days=15):
             continue
         try:
             response = client.get(url)
             response.raise_for_status()
+            daily.extend(metrodb_daily_rows(response.text, city))
             chart = re.search(r"yearflowChartOpt\s*=\s*\{(.+?)yearflowChart\.setOption", response.text, re.S)
-            if chart is None:
+            if chart is None or store.is_done(CATEGORY, source, url):
                 continue
             years = re.search(r"yAxis:.*?data:\s*\[([^\]]+)\]", chart[1], re.S)
             mean = re.search(r"年日均客流量.*?data:\s*\[([^\]]+)\]", chart[1], re.S)
@@ -141,6 +248,12 @@ def collect_metrodb(store, client):
             print(f"{source} {city} {exc}", flush=True)
     print(f"{source} 年日均 {store.write(CATEGORY, source, 'yearly', rows):,} 行", flush=True)
     store.mark_done(CATEGORY, source, completed)
+    store.write(CATEGORY, source, 'daily', daily)
+    with store.connect() as connection:
+        existing = set(connection.sql("""
+            SELECT entity_id, date FROM services WHERE source = 'metrowatch' AND frequency = 'daily'
+        """).fetchall())
+    collect_rail_snapshots(store, client, source, "metrodb.org/index/", cities, metrodb_daily_rows, existing)
 
 
 def collect_metrowatch(store, client):
@@ -150,33 +263,47 @@ def collect_metrowatch(store, client):
     cities = {url: title for title, url in links(response) if title in CITY_CODES and "/city/" in url}
     with store.connect() as connection:
         existing = set(connection.sql("""
-            SELECT entity_id, date FROM services WHERE source = 'metrodb' AND frequency = 'daily'
+            SELECT entity_id, date FROM services WHERE source IN ('metrodb', 'beijing_metro_daily') AND frequency = 'daily'
         """).fetchall())
     rows = []
     for url, city in cities.items():
         try:
             response = client.get(url)
             response.raise_for_status()
-            match = re.search(r"var figures\s*=\s*(\[)", response.text)
-            if match is None:
-                continue
-            figures, _ = json.JSONDecoder().raw_decode(response.text[match.start(1):])
-            for figure in figures:
-                charts = figure["json"]
-                for chart in charts if isinstance(charts, list) else [charts]:
-                    for line in chart["data"]:
-                        if line.get("name") != "每日数据":
-                            continue
-                        for day, count in zip(line["x"], line["y"]):
-                            if count is None:
-                                continue
-                            observed = date.fromisoformat(day[:10])
-                            row = rail_row(city, observed, round(count * 10_000))
-                            if store.start <= observed <= store.end and (row["entity_id"], observed) not in existing:
-                                rows.append(row)
+            rows.extend(row for row in metrowatch_daily_rows(response.text, city)
+                        if (row["entity_id"], row["date"]) not in existing)
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             print(f"{source} {city} {exc}", flush=True)
     print(f"{source} 研究期内 {store.write(CATEGORY, source, 'daily', rows):,} 行，共查阅 {len(cities)} 个城市", flush=True)
+    collect_rail_snapshots(store, client, source, "metrowatch.net/city/", cities, metrowatch_daily_rows, existing)
+
+
+def collect_beijing_metro_daily(store, client):
+    source = "beijing_metro_daily"
+    if store.is_done(CATEGORY, source, BEIJING_METRO_DATA):
+        return
+    response = client.get(BEIJING_METRO_DATA)
+    response.raise_for_status()
+    array = re.search(r"var bjMetroPassengerData\s*=\s*(\[)", response.text)
+    if not array:
+        raise ValueError("北京两家地铁公司日客流数据未载入")
+    records, _ = json.JSONDecoder(parse_float=Decimal).raw_decode(response.text[array.start(1):])
+    operators = {
+        "sub": ("bjsubway", "北京地铁运营公司运营线路"),
+        "mtr": ("mtr", "北京京港地铁运营线路"),
+    }
+    rows = []
+    for record in records:
+        day = date.fromisoformat(record["date"])
+        for field, (slug, name) in operators.items():
+            count = record.get(field)
+            if count is not None:
+                rows.append(dict(entity_id=f"services:metro-110000-{slug}", name=name, city="北京", date=day,
+                                 category="城市轨道交通运营商", visitor_count=int(count * 10_000)))
+    count = store.write(CATEGORY, source, "daily", rows)
+    if count and records[-1]["date"] >= store.end.isoformat():
+        store.mark_done(CATEGORY, source, [BEIJING_METRO_DATA])
+    print(f"{source} 两家运营商日客流 {count:,} 条", flush=True)
 
 
 def sheets(client, url):
@@ -281,11 +408,17 @@ def collect_hotels(store, client):
                         and re.search(r"经营情况统计表|经济指标汇总表", title)
                         and not re.search(r"按星级|各星级|平均指标", title)):
                     attachments["旅游城市" in title] = asset
+                if asset.rsplit("/", 1)[-1] in economic_services_extra.HOTEL_CHARTS:
+                    attachments["旅游城市" in title] = asset
                 if frequency == "yearly" and re.fullmatch(r"附表\.xlsx?", title):
                     attachments = {False: asset, True: asset}
             rows = {}
             for cities, asset in sorted(attachments.items(), reverse=True):
-                for row in hotel_rows(client, asset, observed, cities):
+                if asset.rsplit("/", 1)[-1] in economic_services_extra.HOTEL_CHARTS:
+                    values = economic_services_extra.hotel_chart_rows(store, client, asset, observed, cities)
+                else:
+                    values = hotel_rows(client, asset, observed, cities)
+                for row in values:
                     rows[row["entity_id"]] = row
             if rows:
                 print(f"{source} {frequency} {observed} {store.write(CATEGORY, source, frequency, rows.values())} 行", flush=True)
@@ -477,6 +610,7 @@ def collect(store, sources):
     handlers = {
         "mct_cultural_visits": lambda store, client: mct_bulletins(store, client, "services"),
         "metro_official": collect_transport_archive,
+        "beijing_metro_daily": collect_beijing_metro_daily,
         "metrodb": collect_metrodb,
         "metrowatch": collect_metrowatch,
         "mct_hotels": collect_hotels,

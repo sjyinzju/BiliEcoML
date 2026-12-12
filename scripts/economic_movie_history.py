@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+import csv
 import os
 import re
 from tempfile import TemporaryDirectory
@@ -50,7 +51,10 @@ def resolve_film(index, title, day, last):
         **by_month.get((key, day.replace(day=1)), {}),
         **by_month.get((key, last.replace(day=1)), {}),
     } or by_title.get(key, {})
-    return next(iter(matches.values())) if len(matches) == 1 else None
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    exact = [row for row in matches.values() if normalize("NFKC", row[1]) == normalize("NFKC", title)]
+    return exact[0] if len(exact) == 1 else None
 
 
 def charts(store, client):
@@ -212,11 +216,40 @@ def weekly_rows(index, day, first, second):
     return selected.values()
 
 
+def verified_weekly_rows(store, index):
+    # Original top-15 charts whose tinted layout produces incorrect OCR digits.
+    path = store.data_root.parent / "configs/economic_movie_weekly.csv"
+    weeks = {}
+    with path.open(encoding="utf-8", newline="") as file:
+        for entry in csv.DictReader(file):
+            day = date.fromisoformat(entry["date"])
+            weeks.setdefault(day, []).append(entry)
+    for day, entries in weeks.items():
+        if not store.start <= day <= day + timedelta(days=6) <= store.end:
+            continue
+        if store.is_done(CATEGORY, WEEK_SOURCE, str(day)):
+            continue
+        readings = {
+            rank: (entry["name"], {
+                "box_office": Decimal(entry["box_office_10k_yuan"]),
+                "audience_count": Decimal(entry["audience_count"]),
+            })
+            for rank, entry in enumerate(entries, start=1)
+        }
+        rows = list(weekly_rows(index, day, readings, readings))
+        if len(rows) != len(entries):
+            raise ValueError(f"{day} 专资办人工核验表尚有影片或数值未匹配")
+        written = store.write(CATEGORY, WEEK_SOURCE, "weekly", rows)
+        store.mark_done(CATEGORY, WEEK_SOURCE, [str(day)])
+        print(f"{WEEK_SOURCE} {day} 原图核验：{written} 条", flush=True)
+
+
 def film_weekly(store):
+    index = film_index(store)
+    verified_weekly_rows(store, index)
     if os.name != "nt":
         print(f"{WEEK_SOURCE} 读取图表需要 Windows OCR", flush=True)
         return
-    index = film_index(store)
     with httpx.Client(timeout=18, follow_redirects=True) as client, ThreadPoolExecutor(max_workers=4) as pool:
         reports = charts(store, client)
         print(f"{WEEK_SOURCE} 待解析 {len(reports)} 周", flush=True)
@@ -294,3 +327,56 @@ def maoyan_rank(store):
     if inserted:
         store.mark_done(CATEGORY, RANK_SOURCE, [key])
     print(f"{RANK_SOURCE} 写入 {inserted} 条，排除 {len(ambiguous)} 条同日冲突", flush=True)
+
+def film_news_history(store):
+    source = "china_film_news_history"
+    path = store.data_root.parent / "configs/economic_movie_news.csv"
+    index = film_index(store)
+    with store.connect() as connection:
+        official = set(connection.sql(
+            "SELECT entity_id, date, frequency FROM movies WHERE source = 'film_fund_weekly'"
+        ).fetchall())
+    batches = {}
+    unmatched = set()
+    with path.open(encoding="utf-8", newline="") as file:
+        for entry in csv.DictReader(file):
+            day = date.fromisoformat(entry["date"])
+            frequency = entry["frequency"]
+            last = day + timedelta(days=6) if frequency == "weekly" else day
+            if not store.start <= day <= last <= store.end:
+                continue
+            key = f'{frequency}:{day}:{entry["name"]}:{entry["url"]}'
+            if store.is_done(CATEGORY, source, key):
+                continue
+            name = entry["name"]
+            if name == "大盘":
+                film = ("movies:cn-market", "大陆电影市场", None)
+            else:
+                alias = {
+                    "数码宝贝：最后的进化": "数码宝贝大冒险：最后的进化",
+                }.get(name, name)
+                if name == "花木兰":
+                    # 中国电影报的 2020 年 9 月周报明确指迪士尼真人版。
+                    candidates = index[0][title_key(name)]
+                    matches = [row for row in candidates.values() if row[2] == date(2020, 9, 11)]
+                    film = matches[0] if len(matches) == 1 else None
+                else:
+                    film = resolve_film(index, alias, day, last)
+                if not film:
+                    unmatched.add(name)
+                    continue
+            entity_id, name, release = film
+            if (entity_id, day, frequency) in official:
+                continue
+            batches.setdefault(frequency, []).append((key, {
+                "entity_id": entity_id, "name": name, "release_date": release, "date": day,
+                "category": "全国大陆票房" if entity_id == "movies:cn-market" else "大陆院线报道票房",
+                "box_office": float(Decimal(entry["box_office_10k_yuan"]) * 10000),
+                **{field: int(entry[field]) for field in ("audience_count", "screening_count") if entry[field]},
+            }))
+    for frequency, entries in batches.items():
+        written = store.write(CATEGORY, source, frequency, (row for _, row in entries))
+        store.mark_done(CATEGORY, source, {url for url, _ in entries})
+        print(f"{source} {frequency} 写入 {written} 条", flush=True)
+    if unmatched:
+        print(f"{source} 未匹配片名 {sorted(unmatched)}", flush=True)

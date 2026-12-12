@@ -97,17 +97,26 @@ def run_audit(store):
             fields = table["fields"]
             roles = table["audit"]
             actual, proxy, controls = map(any_value, (roles["actual"], roles["proxy"], roles["control"]))
-            if estimated := roles.get("estimated_sources"):
-                estimated_source = f"source IN ({as_sql_strings(estimated)})"
-                raw_actual = actual
-                actual = f"({raw_actual} AND NOT {estimated_source})"
-                proxy = f"({proxy} OR ({raw_actual} AND {estimated_source}))"
+            estimated_sources = roles.get("estimated_sources", ())
+            estimated = "FALSE"
+            proxy_only = proxy
+            if estimated_sources:
+                estimated_source = f"source IN ({as_sql_strings(estimated_sources)})"
+                estimated = f"({actual} AND {estimated_source})"
+                actual = f"({actual} AND NOT {estimated_source})"
+                proxy = f"({proxy} OR {estimated})"
+                proxy_only = f"({proxy_only} AND NOT {estimated})"
             auxiliary = f"source IN ({as_sql_strings(store.auxiliary.get(category, ()))})"
             auxiliary = f"coalesce({auxiliary}, false)"
             indicators = f"({actual} OR {proxy})"
-            group_fields = ("actual", "proxy", "demand", "auxiliary", "control_only", "metadata_only")
+            group_fields = (
+                "actual", "estimated", "proxy_only", "proxy", "demand",
+                "auxiliary", "control_only", "metadata_only",
+            )
             flags = {
                 "actual": f"NOT {auxiliary} AND {actual}",
+                "estimated": f"NOT {auxiliary} AND {estimated}",
+                "proxy_only": f"NOT {auxiliary} AND {proxy_only}",
                 "proxy": f"NOT {auxiliary} AND {proxy}",
                 "demand": f"NOT {auxiliary} AND {indicators}",
                 "auxiliary": auxiliary,

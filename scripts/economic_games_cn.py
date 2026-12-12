@@ -13,6 +13,10 @@ import httpx
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from scripts.economic_games_market import (
+    DIANDIAN_SOURCE, QIMAI_SOURCE, QINGCI_SOURCE, collect_diandian, collect_qimai, collect_qingci,
+)
+
 
 CGIGC = "https://manage.cgigc.com.cn/api/"
 TENCENT_RESULTS = "https://www.tencent.net.cn/investors/results/"
@@ -217,7 +221,8 @@ def xd_reports(store, client):
 def collect(store, client, sources):
     handlers = {"cgigc_cn_sales": industry_reports, "cgigc_cn_monthly": cgigc_monthly,
                 "tencent_cn_game_revenue": tencent_reports, "xd_hkex_cn": xd_reports,
-                "gbit_cn_game_filings": gbit_product_reports}
+                "gbit_cn_game_filings": gbit_product_reports, QIMAI_SOURCE: collect_qimai,
+                DIANDIAN_SOURCE: collect_diandian, QINGCI_SOURCE: collect_qingci}
     for source, handler in handlers.items():
         if not sources or source in sources:
             try:

@@ -254,6 +254,8 @@ def collect_centers(store, client, reports):
 
 def collect(store, client, sources):
     additions = {
+        "camet_holiday_rail": collect_holiday_rail,
+        "nbs_provincial_services": collect_nbs_provincial_services,
         "metro_mot_city_monthly": collect_mot_city_charts,
         "shanghai_catering_monthly": shanghai_catering,
         "beijing_key_hotels": beijing_hotels,
@@ -338,6 +340,172 @@ def collect_camet(store, client):
             print(f"{source} {year} 写入 {count} 条", flush=True)
         except (httpx.HTTPError, ValueError) as exc:
             print(f"{source} {year}：{exc}", flush=True)
+
+NBS_PUBLIC = "https://data.stats.gov.cn/dg/website/publicrelease/web/external/"
+NBS_SERVICE_CATALOGS = {
+    "756ed168467c4dadb78783ad70c16a42": {
+        "ef75b2cc5523499780e6b9aa74bdccf1": ("lodging-limited-turnover", "限额以上住宿业企业营业额", "revenue"),
+        "a7c9a154c09d48fcb4b999fda5995640": ("lodging-limited-room", "限额以上住宿业企业客房收入", "revenue"),
+    },
+    "0193425395624dfebea58ea4eec8530f": {
+        "e7a004757f98490daccaafdb139e183f": ("catering-limited-meals", "限额以上餐饮业企业餐费收入", "revenue"),
+    },
+    "49ac8683b36d4d31b0bbafa6e370da9f": {
+        "f66678428db34adc97920492c667dbe2": ("museum-visitor", "博物馆参观人次", "visitor_count"),
+    },
+    "0b397cc7a52748ffbb30bbf2450a5964": {
+        "b79cc2c7444f424b936693b098522411": ("library-expo-visitor", "公共图书馆展览参观人次", "visitor_count"),
+    },
+}
+
+
+def collect_nbs_provincial_services(store, client):
+    from scripts.economic_services import PROVINCE_CODES, number
+
+    source = "nbs_provincial_services"
+    last_year = store.end.year if store.end.month == 12 and store.end.day == 31 else store.end.year - 1
+    if store.start.year > last_year:
+        return
+    scales = {"人次": 1, "万人次": 10_000, "元": 1, "千元": 1_000,
+              "万元": 10_000, "亿元": 100_000_000}
+    endpoint = urljoin(NBS_PUBLIC, "stream/esData")
+    with store.connect() as connection:
+        published = set(connection.sql("""
+            SELECT entity_id, year(date) FROM services WHERE source = 'nbs_provincial_services'
+        """).fetchall())
+    years = set(range(store.start.year, last_year + 1))
+    if store.years:
+        years &= store.years
+    years = sorted(years)
+    tasks = {}
+    for province, code in PROVINCE_CODES.items():
+        if province == "新疆兵团":
+            continue
+        for catalog, indicators in NBS_SERVICE_CATALOGS.items():
+            missing = [year for year in years
+                       if any((f"services:{metric[0]}-{code}", year) not in published for metric in indicators.values())]
+            if missing:
+                interval = f"{missing[0]}YY-{missing[-1]}YY"
+                key = f"{endpoint}#{catalog}/{code}/{interval}"
+                tasks[key] = province, code, catalog, indicators, interval
+
+    if not tasks:
+        print(f"{source} 请求区间已收录", flush=True)
+        return
+    regions = urljoin(NBS_PUBLIC, "getDasByDaCatalogId")
+    response = client.get(regions, params={"daCid": "a10dceae75d245008bf4b9a0e6fe1d55"})
+    response.raise_for_status()
+    names = {item["name_value"][:6]: item["show_name"] for item in response.json()["data"]}
+
+    def read(item):
+        province, code, catalog, indicators, interval = item
+        frames = client.post(endpoint, json={
+            "cid": catalog, "indicatorIds": list(indicators), "daCatalogId": "",
+            "das": [{"text": names[code], "value": f"{code}000000"}], "showType": "1", "dts": [interval],
+            "rootId": "c4d82af16c3d4f0cb4f09d4af7d5888e",
+        })
+        frames.raise_for_status()
+        rows = []
+        for period in frames.json()["data"]:
+            observed = date(int(period["code"][:4]), 1, 1)
+            for value in period["values"]:
+                if value.get("da") != f"{code}000000" or value.get("_id") not in indicators:
+                    continue
+                slug, label, field = indicators[value["_id"]]
+                entity = f"services:{slug}-{code}"
+                if (entity, observed.year) in published:
+                    continue
+                amount = number(value.get("value"))
+                if amount is None or amount < 0 or (scale := scales.get(value.get("du_name"))) is None:
+                    continue
+                rows.append({"entity_id": entity, "name": f"{province}{label}",
+                             "category": f"省级{label}", "city": province if province in MUNICIPALITIES else None,
+                             "date": observed, field: int(amount * scale) if field == "visitor_count" else float(amount * scale)})
+        return rows
+
+    rows, completed = [], []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {key: pool.submit(read, values) for key, values in tasks.items()}
+        for key, future in futures.items():
+            try:
+                batch = future.result()
+            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+                print(f"{source} {key}：{exc}", flush=True)
+                continue
+            rows.extend(batch)
+            if batch:
+                completed.append(key)
+    written = store.write(CATEGORY, source, "yearly", rows)
+    store.mark_done(CATEGORY, source, completed)
+    print(f"{source} 分省年度住宿、餐饮和文化客流写入 {written:,} 条", flush=True)
+
+
+CAMET_HOLIDAYS = (
+    "https://infosharingp2-oss.camet.org.cn/u/cms/www/202307/05160238hqwh.pdf",
+    "https://infosharingp2-oss.camet.org.cn/u/cms/www/202403/04143025b8gd.pdf",
+    "https://infosharingp2-oss.camet.org.cn/resources/manual/2025/05/15/676423013933125.pdf",
+    "https://infosharingp2-oss.camet.org.cn/resources/manual/2025/10/16/731002083254341.pdf",
+    "https://infosharingp2-oss.camet.org.cn/resources/manual/2026/03/06/780900648554565.pdf",
+)
+
+
+def holiday_rail_rows(content, start, end):
+    from scripts.economic_services import CITY_CODES, number, rail_row
+
+    systems = {"大": "high-capacity", "中": "medium-capacity", "低": "low-capacity"}
+    system = None
+    for page in PdfReader(BytesIO(content)).pages:
+        raw = page.extract_text(extraction_mode="layout")
+        compact = re.sub(r"\s+", "", raw)
+        heading = re.search(r"表[123][^。；]{0,55}?([大中低])运能系统客运量完成情况", compact)
+        if heading:
+            system = heading[1]
+        header = re.split(r"(?m)^\s*\d{1,2}\s+[\u4e00-\u9fff]{2,8}\s+", raw, maxsplit=1)[0]
+        header = re.sub(r"\s+", "", header)
+        windows = re.findall(r"[（(](\d{1,2})月(\d{1,2})日[-—－至](\d{1,2})月(\d{1,2})日[）)]", header)
+        listed_years = re.search(r"(?:20\d{2}年){2,}", header)
+        if system is None or not windows or not listed_years or "客运总量" not in header:
+            continue
+        years = re.findall(r"20\d{2}", listed_years[0])
+        if len(years) != len(windows):
+            continue
+        for line in raw.splitlines():
+            match = re.match(r"\s*\d{1,2}\s+([\u4e00-\u9fff]{2,8})\s+(.*)", line)
+            if not match or (city := match[1]) not in CITY_CODES:
+                continue
+            values = re.findall(r"(?<![\d.])[\d,]+\.\d+(?![\d.%])|/", match[2])
+            if len(values) < len(windows) * 2:
+                continue
+            for i, (year, (month, day, last_month, last_day)) in enumerate(zip(years, windows)):
+                first = date(int(year), int(month), int(day))
+                last = date(int(year) + (int(last_month) < int(month)), int(last_month), int(last_day))
+                count, mean = map(number, values[2 * i:2 * i + 2])
+                if not start <= first <= last <= end or count is None or mean is None:
+                    continue
+                if abs(count / ((last - first).days + 1) - mean) > Decimal("0.015"):
+                    continue
+                row = rail_row(city, first, int(count * 10_000))
+                row["entity_id"] += f"-{systems[system]}"
+                row["name"] = f"{city}城市轨道交通{system}运能系统"
+                row["category"] = f"城市轨道交通{system}运能客运（止于{last}）"
+                yield row
+
+
+def collect_holiday_rail(store, client):
+    source = "camet_holiday_rail"
+    for url in CAMET_HOLIDAYS:
+        if store.is_done(CATEGORY, source, url):
+            continue
+        try:
+            rows = list(holiday_rail_rows(public_bytes(client, url), store.start, store.end))
+        except (httpx.HTTPError, ValueError) as exc:
+            print(f"{source} {url}：{exc}", flush=True)
+            continue
+        count = store.write(CATEGORY, source, "irregular", rows)
+        if count:
+            store.mark_done(CATEGORY, source, [url])
+        print(f"{source} {url} 写入 {count} 条", flush=True)
+
 
 def province_pdf(content):
     from scripts.economic_services import PROVINCE_CODES, number
@@ -549,15 +717,17 @@ def beijing_hotels(store, client):
         except (httpx.HTTPError, ValueError) as exc:
             print(f"{source} {url}：{exc}", flush=True)
 
-def metro_grid_cells(image):
+def chart_grid(image):
     from itertools import groupby
-    from PIL import Image
+    from PIL import Image, ImageChops
 
     rgba = image.convert("RGBA")
     background = Image.new("RGBA", rgba.size, "white")
     background.alpha_composite(rgba)
-    gray = background.getchannel("R")
-    width, height = gray.size
+    red, green, blue = background.convert("RGB").split()
+    color = ImageChops.lighter(ImageChops.difference(red, green), ImageChops.difference(red, blue))
+    grid = ImageChops.lighter(red, color.point(lambda value: 255 if value > 18 else 0))
+    width, height = grid.size
 
     def line_centres(points):
         for _, group in groupby(enumerate(points), lambda item: item[1] - item[0]):
@@ -565,20 +735,87 @@ def metro_grid_cells(image):
             yield positions[len(positions) // 2]
 
     cities_y = list(line_centres([
-        y for y in range(height) if sum(gray.crop((0, y, width, y + 1)).histogram()[:22]) > width * 0.72
+        y for y in range(height) if sum(grid.crop((0, y, width, y + 1)).histogram()[:170]) > width * 0.72
     ]))
     grid_x = list(line_centres([
-        x for x in range(width) if sum(gray.crop((x, 0, x + 1, height)).histogram()[:22]) > height * 0.58
+        x for x in range(width) if sum(grid.crop((x, 0, x + 1, height)).histogram()[:170]) > height * 0.58
     ]))
+    return red, grid_x, cities_y
+
+
+def metro_grid_cells(image):
+    red, grid_x, cities_y = chart_grid(image)
+    width = red.width
     # Published sequence is rank, city, lines, track length, passenger trips, entries, intensity.
     if len(grid_x) != 8:
         return []
     return [
-        (gray.crop((grid_x[1] + 3, top + 2, grid_x[2] - 4, bottom - 2)),
-         gray.crop((grid_x[4] + 3, top + 2, grid_x[5] - 4, bottom - 2)))
+        (red.crop((grid_x[1] + 2, top + 1, grid_x[2] - 1, bottom - 1)),
+         red.crop((grid_x[4] + 2, top + 1, grid_x[5] - 1, bottom - 1)))
         for top, bottom in zip(cities_y, cities_y[1:])
         if width * 0.015 < bottom - top < width * 0.05
     ]
+
+
+HOTEL_CHARTS = {"P020240430652579581911.png", "P020240430652579983787.png"}
+
+
+def hotel_chart_rows(store, client, asset, observed, cities):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from PIL import Image
+    from scripts.economic_ocr import read_ocr
+    from scripts.economic_services import CITY_CODES, PROVINCE_CODES, hotel_sheet, normalize_region, number
+
+    if os.name != "nt" or asset.rsplit("/", 1)[-1] not in HOTEL_CHARTS:
+        return []
+    with Image.open(BytesIO(public_bytes(client, asset))) as image:
+        gray, xs, ys = chart_grid(image)
+    if len(xs) != 14:
+        raise ValueError("饭店原表列数与已发布表头不一致")
+    cells = []
+    for y1, y2 in zip(ys, ys[1:]):
+        if not 11 <= y2 - y1 <= 30:
+            continue
+        cells.append([gray.crop((xs[i] + 2, y1 + 1, xs[i + 1] - 1, y2 - 1)) for i in (0, 2, 5, 6)])
+    if not cells:
+        return []
+    store.state_dir.mkdir(parents=True, exist_ok=True)
+    positions = (15, 240, 420, 600)
+    heights = (39, 46)
+    with TemporaryDirectory(prefix="hotel-ocr-", dir=store.state_dir) as folder:
+        directory = Path(folder)
+        paths = []
+        for height in heights:
+            canvas = Image.new("L", (800, height * len(cells)), "white")
+            for i, row in enumerate(cells):
+                for left, cell in zip(positions, row):
+                    width = round(cell.width * height * 0.68 / cell.height)
+                    canvas.paste(cell.resize((width, round(height * 0.68)), Image.Resampling.LANCZOS),
+                                 (left, i * height + 4))
+            path = directory / f"hotel-{height}.png"
+            canvas.save(path)
+            paths.append(path)
+        raw = read_ocr(paths, directory)
+    votes = []
+    for height, words in zip(heights, raw):
+        slots = [[[] for _ in positions] for _ in cells]
+        for line in words:
+            for token, x, y, width, word_height in line:
+                i = int((y + word_height / 2) // height)
+                j = max(j for j, boundary in enumerate((0, 231, 411, 591)) if x >= boundary)
+                if i < len(cells):
+                    slots[i][j].append((x, token))
+        votes.append([["".join(word for _, word in sorted(col)).replace("．", ".").replace("，", ".")
+                       for col in row] for row in slots])
+    records = [["地区", "营业收入（亿元）", "平均房价（元/间夜）", "平均出租率（%）"]]
+    regions = set(CITY_CODES if cities else PROVINCE_CODES) | {"全国"}
+    for a, b in zip(*votes):
+        names = {normalize_region(value) for value in (a[0], b[0])} & regions
+        if len(names) == 1:
+            name, = names
+            records.append([name] + [x if x == y and number(x) is not None else None for x, y in zip(a[1:], b[1:])])
+    return list(hotel_sheet(records, observed, cities))
 
 
 def metro_chart_values(lines, row_size):
@@ -635,7 +872,7 @@ def collect_mot_city_charts(store, client):
                 if match := re.fullmatch(r"(20\d{2})年(\d{1,2})月(?:份)?城市轨道交通运营数据速报", title):
                     observed = date(int(match[1]), int(match[2]), 1)
                     if (store.start <= observed <= store.end and observed not in existing
-                            and not store.is_done(CATEGORY, source, str(observed))):
+                            and not store.is_done(CATEGORY, source, f"{observed}#grid")):
                         reports[observed] = url
 
     def prepare(item, directory):
@@ -702,7 +939,8 @@ def collect_mot_city_charts(store, client):
                         agreed[city] = value_a
                 if len(agreed) >= 8 and sum(agreed.values()) <= total * Decimal("1.015"):
                     rows.extend(rail_row(city, day, int(value * 10000)) for city, value in agreed.items())
-                    done.append(str(day))
+                    if len(agreed) >= 30:
+                        done.append(f"{day}#grid")
                 if day not in national:
                     totals.append({"entity_id": "services:metro-china", "name": "全国城市轨道交通",
                                    "category": "城市轨道交通", "date": day, "visitor_count": int(total * 10000)})
