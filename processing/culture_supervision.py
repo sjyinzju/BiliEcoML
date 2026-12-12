@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from itertools import combinations
 import json
 import re
+from pathlib import Path
 
 import numpy as np
 from openpyxl import load_workbook
@@ -48,12 +49,18 @@ def workbook_rows(path):
     return records
 
 
+def field_cases():
+    """Cases reference observed uses, never vocabulary or proposal inputs."""
+    path = Path(__file__).resolve().parents[1] / "analysis" / "culture_cases.jsonl"
+    cases = []
+    for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 10000):
+        row = json.loads(line)
+        cases.append(dict(row, id=i, family=i, period=str(row["year"]), witnesses=[]))
+    return cases
+
+
 def grams(value, size):
     return {value[i:i + size] for i in range(len(value) - size + 1)}
-
-
-def surrounding_grams(text, phrase):
-    return set().union(*(grams(part, 4) for part in text.split(phrase)))
 
 
 def seal_split(path, directory):
@@ -149,7 +156,7 @@ def lexical_matches(nodes, annotations):
                     candidates[node] = 0.83 + min(0.18, len(expression) * 0.017) + 0.035 * (repeated - 2)
         for term in row["aliases"]:
             exact = phrases.get((year, term), ())
-            if exact and (len(term) >= 3 or (len(term) == 2 and sum(term in s for s in witness) >= 2)):
+            if exact and (len(term) >= 3 or (len(term) == 2 and (row.get("source") or sum(term in s for s in witness) >= 2))):
                 for node in exact:
                     candidates[node] = 1.0 + min(0.14, len(term) * 0.012)
             elif len(term) >= 4 and any(term in text for text in witness):
@@ -172,100 +179,96 @@ def lexical_matches(nodes, annotations):
     return results
 
 
-def align(annotations, lexical, membership, examples, node_words, node_volume, *, training=False, eligible=None):
-    # Only inspect raw representatives of already proposed communities.
-    interesting = {int(membership[i]) for aliases in lexical.values() for i in aliases}
-    relevant = {bvid for record in annotations for bvid in record["bvids"]}
-    evidence = (examples.filter(pl.col("cluster").is_in(sorted(interesting)) | pl.col("bvid").is_in(sorted(relevant)))
-                .select("cluster", "bvid", "text", "term", "literal").collect(engine="streaming"))
+def align(annotations, mapping, examples):
+    """Choose one observed group per annotation, independently of model scores."""
+    lexical = lexical_matches(mapping, annotations)
+    membership = mapping["cluster"].to_numpy()
+    node_words = mapping["term"]
+    interesting = sorted({int(membership[i]) for aliases in lexical.values() for i in aliases})
+    subset = mapping.filter(pl.col("cluster").is_in(interesting))
+    volume = defaultdict(dict)
+    for cluster, term, n in subset.group_by("cluster", "term").agg(pl.col("n").sum()).sort("term").iter_rows():
+        volume[cluster][term] = n
+    evidence = (examples.filter(pl.col("cluster").is_in(interesting) & pl.col("literal"))
+                .select("cluster", "bvid", "text", "term").collect(engine="streaming"))
     quotes = defaultdict(list)
-    by_source = defaultdict(set)
-    for cluster, bvid, text, term, literal in evidence.iter_rows():
-        quotes[cluster].append((bvid, compact(text), term, literal))
-        if bvid in relevant:
-            by_source[bvid].add(cluster)
-    mass = np.bincount(membership, weights=node_volume)
+    for cluster, bvid, text, term in evidence.iter_rows():
+        quotes[cluster].append((bvid, compact(text), term))
     matches = []
     for row in annotations:
         references = set(row["bvids"])
-        explicit_aliases = set(row["aliases"])
-        original = row["witnesses"]
+        aliases = set(row["aliases"])
+        originals = row["witnesses"]
+        witnessed = {a for a in aliases if any(a in text for text in originals)}
+        # Independent parts on either side of a variable slot can corroborate
+        # a phrase. Overlapping substrings of the anchor are not corroboration.
+        title = compact(row["name"])
+        context = {}
         by_cluster = defaultdict(dict)
-        supported = Counter()
         for node, score in lexical[row["id"]].items():
-            cluster = int(membership[node])
-            if eligible is not None and cluster not in eligible:
+            term = node_words[node]
+            if term not in aliases and score < 0.92 and sum(term in text for text in originals) < 2:
                 continue
-            phrase = node_words[node]
-            by_cluster[cluster][phrase] = max(score, by_cluster[cluster].get(phrase, 0))
-            if score >= 0.9:
-                supported[cluster] += node_volume[node]
-        repeated_source = Counter(cluster for bvid in references for cluster in by_source[bvid])
-        for cluster, count in repeated_source.items():
-            if count >= 2 and cluster not in by_cluster and (eligible is None or cluster in eligible):
-                by_cluster[cluster] = {"": 0.77}
+            if term not in context and any(term in a for a in aliases):
+                recurring = Counter(g for t in originals if term in t for g in grams(t.replace(term, " "), 3))
+                context[term] = {g for g, n in recurring.items() if n >= 2 and " " not in g}
+            by_cluster[int(membership[node])][term] = score
         ranking = []
-        witness_context = {}
-        for cluster, phrase_scores in by_cluster.items():
-            exact = explicit_aliases.intersection(phrase_scores)
-            preferred = {a for a, weight in phrase_scores.items() if weight >= 0.92 and a}
-            anchored, characteristic, instances = set(), set(), set()
-            for bvid, text, term, literal in quotes[cluster]:
-                if bvid in references and (term in phrase_scores or not preferred):
-                    anchored.add(bvid)
-                if not literal or term not in phrase_scores:
+        for cluster, phrases in by_cluster.items():
+            anchors, uses, related = set(), set(), set()
+            seen, grounded = Counter(), Counter()
+            exact = aliases.intersection(phrases)
+            for bv, text, term in quotes[cluster]:
+                if term not in text:
                     continue
-                if term in preferred:
-                    instances.add(bvid)
-                if any(a in text for a in explicit_aliases):
-                    characteristic.add(bvid)
-                elif term in text:
-                    if term not in witness_context:
-                        witness_context[term] = [surrounding_grams(witness, term) for witness in original]
-                    surrounding = surrounding_grams(text, term)
-                    if any(len(surrounding & reference) >= 3 for reference in witness_context[term]):
-                        characteristic.add(bvid)
-            witnesses = sum(any(a in text for a in preferred) for text in original)
-            separate = {a for a in exact if not any(a != b and a in b for b in exact)}
-            purity = min(1, supported[cluster] / max(1, mass[cluster]))
-            confirmed = (len(anchored) >= 2 or (anchored and (exact or characteristic))
-                         or (exact and (len(characteristic) >= 2 or (len(instances) >= 2 and witnesses >= 2)))
-                         or (len(separate) >= 2 and witnesses >= 2 and purity >= 0.25)
-                         or (len(characteristic) >= 2 and witnesses >= 2 and preferred))
-            if not confirmed and (training or eligible is not None or not (exact and instances)):
+                seen[term] += 1
+                direct = any(a in text for a in aliases)
+                if not direct and term in phrases and context.get(term):
+                    direct = any(g in text.replace(term, " ") for g in context[term])
+                if direct:
+                    grounded[term] += 1
+                    related.add(bv)
+                if term in phrases and (direct or bv in references):
+                    uses.add(bv)
+                    if bv in references:
+                        anchors.add(bv)
+            if row.get("source"):
+                confirmed = row["name"] in exact and anchors
+            else:
+                confirmed = anchors or (len(related) >= 2 and (
+                    title in exact or (exact & witnessed) or len(exact) >= 2 or any(
+                        sum(t in text for text in originals) >= 2 for t in phrases)))
+            if not confirmed:
                 continue
-            strength = (max(phrase_scores.values()) + 0.28 * bool(exact) + 0.23 * len(anchored)
-                        + 0.12 * min(3, len(characteristic)) + 0.05 * min(3, witnesses) + 0.27 * purity)
-            ranking.append((strength, cluster, sorted(preferred or set(phrase_scores))))
-        if not ranking:
-            matches.append(dict(row, cluster=None, terms=[], aligned_score=None))
-            continue
-        ranking.sort(reverse=True)
-        top = ranking[0][0]
-        primary = ranking[:1]
-        if training:
-            primary.extend((score, cluster, terms) for score, cluster, terms in ranking[1:]
-                           if score >= top - 0.19
-                           and (set(terms).intersection(row["aliases"]) or repeated_source[cluster] >= 2))
-        for score, cluster, references in primary:
-            matches.append(dict(row, cluster=cluster, terms=references, aligned_score=score,
-                                fit_weight=1 / len(primary)))
+            # Partially matching forms count only to the extent that their literal
+            # uses actually contain the labelled expression. Pool recurring periods.
+            mass = volume[cluster]
+            support = sum(n * grounded[t] / max(1, seen[t]) for t, n in mass.items())
+            purity = support / max(1, sum(mass.values()))
+            dominant = max(mass, key=mass.get)
+            if row["label"] in POSITIVE and (len(uses) < 2 or (
+                    purity < 0.5 and not (dominant in exact and seen[dominant] >= 2))):
+                continue
+            specificity = max((len(t) for t in exact & witnessed), default=0)
+            strength = (max(phrases.values()) + 0.3 * len(anchors) + 0.35 * np.log1p(specificity)
+                        + 0.3 * (dominant in exact) + 0.35 * (title in exact) + 0.35 * purity
+                        + 0.1 * np.log1p(len(related)))
+            ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t])))
+        score, cluster, terms = max(ranking, default=(None, None, []))
+        matches.append(dict(row, cluster=cluster, terms=terms, aligned_score=score))
     return matches
 
 
-def metrics(matched, scores, cutoff, *, accepted=None):
+def metrics(matched, scores, cutoff):
     positives = [r for r in matched if r["label"] in POSITIVE]
     negatives = [r for r in matched if r["label"] not in POSITIVE]
     hits = lambda rows: sum(bool(r["cluster"] is not None and scores[r["cluster"]] >= cutoff) for r in rows)
-    scored = matched if accepted is None else accepted
-    called_positive = [r for r in scored if r["label"] in POSITIVE]
-    called_negative = [r for r in scored if r["label"] not in POSITIVE]
-    tp, fp = hits(called_positive), hits(called_negative)
+    tp, fp = hits(positives), hits(negatives)
     matching = defaultdict(set)
-    for row in scored:
+    for row in matched:
         if row["cluster"] is not None:
             matching[row["cluster"]].add(row["family"])
-    mixed = [r for r in called_positive if r["cluster"] is not None and len(matching[r["cluster"]]) > 1]
+    mixed = [r for r in positives if r["cluster"] is not None and len(matching[r["cluster"]]) > 1]
     tp -= hits(mixed)
     found = sum(r["cluster"] is not None for r in positives)
     return {

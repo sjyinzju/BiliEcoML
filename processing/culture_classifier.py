@@ -11,7 +11,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
-from processing.culture_corpus import match_utf8_documents
+from processing.culture_corpus import match_utf8_documents, reply_body, text_expr
 from processing.culture_graph import STATS
 from processing.culture_observations import USE_CUES, archive_counts
 from processing.culture_supervision import LABELS, POSITIVE, metrics
@@ -108,6 +108,55 @@ def engagement_features(store, months, examples, membership, size):
     ))
     return (pl.LazyFrame({"cluster": np.arange(size, dtype=np.int32)}).join(results, on="cluster", how="left")
             .sort("cluster").drop("cluster").fill_null(0.0).collect(engine="streaming").to_numpy().astype(np.float32))
+
+
+# Use the context outside the expression. A title explaining or imitating a
+# named phrase is more informative than an occurrence of the cue inside it.
+EXPLANATION = ("是什么梗", "什么梗", "是啥梗", "这个梗", "原梗", "梗百科", "梗指南", "梗科普", "梗的由来",
+               "玩梗", "热梗", "名梗", "空耳", "全网都在", "火遍全网", "爆火", "为什么火", "火出圈")
+IMITATION = ("跟风", "跟个风", "我也来", "复刻", "翻跳", "模仿", "仿拍", "描改")
+
+
+def adoption_examples(store):
+    cues = EXPLANATION + IMITATION
+    for table, field in (("videos", "title"), ("interactions", "text")):
+        for path in sorted(store._partition_paths(table)):
+            content = pl.col(field)
+            if table == "interactions":
+                content = reply_body(content, pl.col("content_type"))
+            frame = (pl.scan_parquet(path).filter(pl.col(field).str.contains_any(cues))
+                     .select("bvid", content.alias("text"), pl.lit(path.stem).alias("month"))
+                     .filter(pl.col("text").str.contains_any(cues))
+                     .with_columns(pl.col("text").str.contains_any(EXPLANATION).alias("explains"),
+                                   text_expr(pl.col("text"), separated=True).str.replace_all(
+                                       "|".join(cues), " \x01 ").alias("surround"))
+                     .drop("text").collect(engine="streaming"))
+            yield frame
+
+
+def citation_uses(documents):
+    # Split around the explicit cue and retain complete, adjacent forms.
+    cue = pl.col("surround")
+    groups = documents.with_columns(cue.str.replace_all(r" *\x01 *", "\x01"))
+    uses = []
+    for pattern in (r"(?:^| )([^ \x01]+)\x01", r"\x01([^ \x01]+)(?: |$)"):
+        uses.append(groups.select("month", "bvid", "explains", "surround", cue.str.extract(pattern, 1).alias("term")))
+    return (pl.concat(uses).filter(pl.col("term").str.len_chars() >= 2)
+            .unique(["term", "surround"], keep="first").with_columns(pl.col("month").str.head(4).cast(pl.Int32).alias("year"))
+            .select("term", "year", "month", "bvid", "explains"))
+
+
+def adoption_features(mapping, size, documents):
+    periods = mapping.lazy().select("cluster", "term", "year", "start", "end")
+    cited = (citation_uses(documents).lazy().join(periods, on=["term", "year"])
+             .with_columns(pl.col("month").is_between("start", "end").alias("during"))
+             .group_by("cluster", "bvid").agg(pl.col("explains", "during").any())
+             .group_by("cluster").agg(pl.col("explains").sum(), (~pl.col("explains")).sum().alias("imitates"),
+                                      pl.col("during").sum()).collect(engine="streaming"))
+    measures = np.zeros((size, 3), dtype=np.float32)
+    measures[cited["cluster"].to_numpy()] = cited.drop("cluster").to_numpy()
+    scale = np.bincount(mapping["cluster"].to_numpy(), weights=mapping["n"].to_numpy(), minlength=size)
+    return np.c_[np.log1p(measures), np.log1p(measures / np.sqrt(1 + scale[:, None]))].astype(np.float32)
 
 
 def training_instances(matches):
@@ -349,47 +398,66 @@ def archive_temporal_features(store, inventory, mapping, size, *, background):
 
 def classify(structured, contextual, matches):
     cases = training_instances(matches)
-    ids = np.asarray([row["cluster"] for row in cases], dtype=np.int32)
+    ids = np.array([row["cluster"] for row in cases], dtype=np.int32)
     labels = [row["label"] for row in cases]
-    y = np.asarray([kind in POSITIVE for kind in labels])
-    weights = np.asarray([row.get("fit_weight", 1.0) for row in cases])
-    weights = weights / np.where(y, weights[y].sum(), weights[~y].sum()) * len(y) / 2
+    counts = Counter(labels)
+    y = np.array([kind in POSITIVE for kind in labels])
+    # Give rarer kinds (notably participatory trends) more influence within
+    # their class while retaining the weight of the sampled open negatives.
+    weights = np.asarray([counts[kind] ** -0.5 for kind in labels])
+    for group in (y, ~y):
+        weights[group] /= weights[group].mean()
     data = np.c_[structured[ids], contextual[ids]]
-    forest = RandomForestClassifier(n_estimators=320, n_jobs=5, min_samples_leaf=2,
-                                    max_features=0.65, random_state=3111)
+    forest = RandomForestClassifier(n_estimators=320, n_jobs=5, max_features=0.33,
+                                    random_state=3111, oob_score=True)
     forest.fit(data, y, sample_weight=weights)
+    # Store the positive vote and its trend component together. Each observation
+    # traverses each tree once, including the subtype calculation.
+    is_trend = np.array([kind == "潮流" for kind in labels])
+    votes = []
+    for tree, drawn in zip(forest.estimators_, forest.estimators_samples_):
+        positive = drawn[y[drawn]]
+        ids_in_tree = tree.apply(data[positive])
+        count = np.bincount(ids_in_tree, minlength=tree.tree_.node_count)
+        trends = np.bincount(ids_in_tree, weights=is_trend[positive], minlength=len(count))
+        values = tree.tree_.value[:, 0, :]
+        probability = values[:, 1] / values.sum(axis=1)
+        votes.append(np.c_[probability, probability * trends / np.maximum(1, count)].astype(np.float32))
     scores = np.empty(len(structured), dtype=np.float32)
     classes = np.empty(len(structured), dtype=bool)
-    # The subtype distribution uses the same forest's positive leaves.
-    is_trend = np.asarray([label == "潮流" for label, active in zip(labels, y) if active], dtype=np.float32)
-    leaf_subtypes = []
-    for tree in forest.estimators_:
-        got = tree.apply(data[y])
-        count = np.bincount(got, minlength=tree.tree_.node_count)
-        yes = np.bincount(got, weights=is_trend, minlength=tree.tree_.node_count)
-        leaf_subtypes.append((yes + is_trend.mean()) / (count + 1))
     for offset in range(0, len(structured), 48_000):
         stop = min(len(structured), offset + 48_000)
-        projected = np.c_[structured[offset:stop], contextual[offset:stop]]
-        scores[offset:stop] = forest.predict_proba(projected)[:, 1]
-        trend = np.zeros(stop - offset, dtype=np.float32)
-        for tree, subtypes in zip(forest.estimators_, leaf_subtypes):
-            trend += subtypes[tree.apply(projected)]
-        classes[offset:stop] = trend / len(forest.estimators_) >= 0.5
-    typ = np.where(classes, "潮流", "热梗")
-    return scores, typ, (forest, leaf_subtypes), dict(Counter(labels))
+        projected = np.ascontiguousarray(np.c_[structured[offset:stop], contextual[offset:stop]], dtype=np.float32)
+        sums = np.zeros((len(projected), 2), dtype=np.float32)
+        for tree, table in zip(forest.estimators_, votes):
+            sums += table[tree.apply(projected, check_input=False)]
+        scores[offset:stop] = sums[:, 0] / len(votes)
+        classes[offset:stop] = 2 * sums[:, 1] > sums[:, 0]
+    return scores, np.where(classes, "潮流", "热梗"), (forest, votes), dict(counts)
 
 
-def choose_cutoff(validation, scores):
-    observed = sorted({float(scores[r["cluster"]]) for r in validation if r["cluster"] is not None})
+def choose_cutoff(validation, scores, training, forest):
+    # Use held-out trees for actual open candidates, including formerly high-scoring errors.
+    cases = training_instances(training)
+    out_of_bag = {row["cluster"]: float(p) for row, p in zip(cases, forest.oob_decision_function_[:, 1])}
+    points = [(out_of_bag[row["cluster"]], row["label"] in POSITIVE) for row in cases if row.get("source")]
+    judged = {r["cluster"]: out_of_bag.get(r["cluster"], float(scores[r["cluster"]]))
+              for r in validation if r["cluster"] is not None}
+    observed = set(judged.values())
+    observed.update(p for p, _ in points)
     trials = []
     for boundary in observed:
-        result = metrics(validation, scores, boundary)
+        result = metrics(validation, judged, boundary)
         precision, recall = result["precision"] or 0.0, result["recall"] or 0.0
+        if points:
+            proposed = [y for p, y in points if p >= boundary]
+            precision = min(precision, sum(proposed) / max(1, len(proposed)))
+            result["case_oob_precision"] = sum(proposed) / max(1, len(proposed))
+            result["case_oob_selected"] = len(proposed)
         balance = 1.49 * precision * recall / max(1e-12, 0.49 * precision + recall)
-        trials.append(((precision >= 0.90 and recall >= 0.80, balance, recall, precision), boundary, result))
+        trials.append(((precision >= 0.90, balance, recall, precision), boundary, result))
     _, boundary, result = max(trials)
-    return boundary, result
+    return boundary, result, judged
 
 
 def candidates_table(mapping, scores, kind, cutoff):
