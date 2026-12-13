@@ -370,6 +370,9 @@ def replay_partitions(store, months, work, selected, samples):
 
 def observed_coverage(known, selected, samples, observations, rejected):
     """Report correspondence after scoring. Only returned clusters can count."""
+    # An unrelated homonym can otherwise win the label match and hide a
+    # genuinely distinct group already selected by the same frozen model.
+    selected = selected.filter(~pl.col("cluster").is_in(sorted(rejected)))
     members = selected.drop("node").with_row_index("node")
     aligned = align(known, members, samples.lazy())
     missed = [r for r in aligned if r["label"] in POSITIVE and r["cluster"] is None]
@@ -391,7 +394,7 @@ def observed_coverage(known, selected, samples, observations, rejected):
                    and sum(term in text for text in row["witnesses"]) >= 2}
         if len(matches) == 1:
             row["cluster"] = matches.pop()
-    excluded = rejected | mixed_clusters(aligned)
+    excluded = mixed_clusters(aligned)
     return {row["cluster"]: row["year"] for row in aligned
             if row["label"] in POSITIVE and row["cluster"] is not None
             and row["cluster"] not in excluded}
