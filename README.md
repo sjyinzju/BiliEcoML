@@ -65,7 +65,7 @@ $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流�
 
 命令中的补充文件含前期复核的 97 组候选。程序自动读取 [实际候选标注](analysis/culture_cases.jsonl) 和 [关联样本](analysis/culture_relations.jsonl)。监督样本仅用于学习和评价。
 
-全期运行在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。按各分数段的实际群数加权，用 [440 个分层随机样本](analysis/culture_calibration.json) 校准，选定 0.75 分界。[冻结抽查](analysis/culture_audit.json)中的 `sample` 对应全部入选群的随机样本，`unseen_sample` 对应排除训练对应群、标注别名、代表视频、上版结果和既往评估用语、本次校准和首轮抽查后的补充样本，`mismatches` 记录与原表的错误对应。样本与当次冻结的群编号绑定，重新归并后应重抽并核对原文。
+全期运行在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。按各分数段的实际群数加权，用 [440 个分层随机样本](analysis/culture_calibration.json) 校准，本次冻结结果选定 0.70 分界。[冻结抽查](analysis/culture_audit.json)中的 `sample` 对应全部入选群的随机样本，`unseen_sample` 对应排除训练对应群、标注别名、代表视频、上版结果中的完整表达、本次校准和首轮抽查后的补充样本，`mismatches` 记录与原表的错误对应。样本与当次冻结的群编号和分数绑定。本表冻结时使用的候选标注为 1,228 条，精确复算请使用提交 `4a1be17`。补标、重训或重新归并后应重新抽样、校准和核对原文。
 
 在全期预测完成后，用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 复算冻结评价。加上 `--experiment BilibiliData/outputs/<结果目录>` 可在该目录的 `传播数据` 下复算三张表，并核对两组正例的传播记录。完整表达可以跨视频标题、评论和弹幕核对，同一原正例至多记一次。工作簿中的名称、共同用法和主要表达经评分后整理。三个发布指标达到要求后，改用 `--publish` 计算并更新正式传播库。
 
