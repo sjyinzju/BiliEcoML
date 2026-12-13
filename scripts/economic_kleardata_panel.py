@@ -20,7 +20,7 @@ FLAGS = ("is_live", "has_bybt", "bc_type")
 ATTRS = ("title", "brand", "shop", "product_url", "shop_id", *FLAGS)
 DIRECT = {"direct", "derivative", "collaboration"}
 PRIORITY = ("jd", "tmall", "douyin")
-UNCLASSIFIED_BRANDS = {None, "", "其他", "其它", "无品牌", "其他/OTHER", "其他品牌"}
+UNCLASSIFIED_BRANDS = {None, "", "其他", "其它", "无品牌", "其他/OTHER", "其他品牌", "未知"}
 
 
 def unique_amount(units, asp):
@@ -352,7 +352,8 @@ def search(panel, events, matches):
             aliases = event["aliases"]
             if event["kind"] == "collaboration":
                 aliases = [f"{aliases[-1]}联名", f"{aliases[0]}{aliases[-1]}"]
-            eligible = [alias for alias in aliases if len(alias) >= 3 and not any(
+            minimum_length = 3 if event["open_candidate"] else 2
+            eligible = [alias for alias in aliases if len(alias) >= minimum_length and not any(
                 start and end and start <= month <= end for start, end in panel.searched[dataset, alias])]
             if not eligible:
                 continue
@@ -428,10 +429,10 @@ def choose_cohorts(panel, events, matches):
     return cohorts, getattr(semantic, "semantic_source", "")
 
 
-def missing_targets(panel, cohorts):
+def missing_targets(panel, cohorts, *, include_controls=False):
     result = {}
     for event, (dataset, pid), role, item, expression, months, span in cohorts:
-        if role == "control":
+        if role == "control" and not include_controls:
             continue
         known = panel.known[dataset, pid]
         covered = len(known.intersection(months))
@@ -480,6 +481,7 @@ def batches(panel, targets, amount):
 
 
 def buy(panel, targets, amount=False):
+    quoted = set()
     for (dataset, path, flags, stable, block), ids in batches(panel, targets, amount):
         dims = BASE_DIMS + ([f for f in FLAGS if f not in dict(flags)] if dataset == "tmall" else [])
         cap = panel.settings[dataset]["facts_max_credits"]
@@ -504,8 +506,10 @@ def buy(panel, targets, amount=False):
             filters = scope(path, flags) + [{"field": "product_id", "op": "in", "values": sorted(selected)}]
             args = args_for(dataset, months, **columns, filters=filters, limit=len(selected) * len(months))
             attrs = {pid: {m: choices[dataset, pid, m]["attrs"] for m in months} for pid in selected} if stable else {}
-            info = panel.fetch(operation, args, stage, cap, preview=len(months) > 1,
+            preview = len(months) > 1 or dataset not in quoted
+            info = panel.fetch(operation, args, stage, cap, preview=preview,
                                categories=path, attrs=attrs, fixed_flags=flags)
+            quoted.add(dataset)
             panel.restore(choices)
             reason = (info.get("error") or {}).get("code")
             if len(months) > 1 and (reason in {"cap_exceeded", "quote_above_cap", "approval_stale",
@@ -558,32 +562,49 @@ def publish_cohorts(panel, events, cohorts, semantic, targets):
         scratch = path.with_suffix(".tmp")
         pl.from_dicts(records, infer_schema_length=None).write_parquet(scratch, compression="zstd")
         scratch.replace(path)
-    complete, bounded = [], []
+    complete, bounded, balanced_windows = [], [], []
     for key, rows in groups.items():
-        balanced = [r for r in rows if r["complete"] and r["window"] in {"±6", "±3"}]
-        treated = sum(r["role"] in DIRECT for r in balanced)
-        if treated >= 5 and len(balanced) - treated >= 5:
-            complete.append(key)
+        pivot = panel.calendar.index(rows[0]["event_month"])
+        for radius in (6, 3):
+            if pivot < radius or pivot + radius >= len(panel.calendar):
+                continue
+            period = panel.calendar[pivot - radius:pivot + radius + 1]
+            expected = set(period)
+            balanced = [r for r in rows if expected.issubset(r["observed_months"])]
+            treated = sum(r["role"] in DIRECT for r in balanced)
+            comparisons = len(balanced) - treated
+            if treated >= 5 and comparisons >= 5:
+                complete.append(key)
+                balanced_windows.append({
+                    "event": key[0], "dataset": key[1], "radius": radius, "start": period[0], "end": period[-1],
+                    "direct": treated, "comparisons": comparisons,
+                })
+                break
         available = [r for r in rows if r["complete"] and r["window"] == "可用区间"
                      and r["months_before"] and r["months_after"]]
         treated = sum(r["role"] in DIRECT for r in available)
         if treated >= 5 and len(available) - treated >= 5:
             bounded.append(key)
     new_keys = {k[:2] for k in panel.new} - {k[:2] for k in panel.baseline}
+    direct_months = {(r["dataset"], r["product_id"], m) for r in records if r["role"] in DIRECT
+                     for m in r["observed_months"]}
     fees = panel.fees()
     exposure = [r for r in records if r["role"] in DIRECT and r["observed_months"]]
     missing = sum(month not in panel.known[dataset, pid] for dataset, pid, month in targets)
     stats = {
         "candidates": len(events), "cohort_portfolios": len(groups), "events_with_data": sorted(covered),
-        "complete_panels": sorted(complete), "bounded_panels": sorted(bounded), "direct_products": len(direct),
+        "complete_panels": sorted(complete), "bounded_panels": sorted(bounded),
+        "complete_panel_windows": sorted(balanced_windows, key=lambda row: (row["event"], row["dataset"])),
+        "direct_products": len(direct),
         "potential_products": len(potential - direct), "products_by_role": {r: len(p) for r, p in role_products.items()},
         "observed_ip_events": sorted({r["event"] for r in exposure if r["kind"] == "ip"}),
         "observed_brands": sorted({r["brand"] for r in exposure} - UNCLASSIFIED_BRANDS),
         "observed_root_categories": sorted({r["category"][0] for r in exposure if r["category"][0]}),
         "linked_product_months": len(unique_months), "reused_product_months": len(unique_months & panel.baseline),
         "new_product_months": len(panel.new), "new_products": len(new_keys),
-        "new_direct_products": len({k[:2] for k in panel.new} & direct),
-        "new_potential_products": len({k[:2] for k in panel.new} & (potential - direct)),
+        "new_direct_products": len(new_keys & direct), "new_potential_products": len(new_keys & (potential - direct)),
+        "filled_direct_products": len({k[:2] for k in panel.new & direct_months}),
+        "new_direct_product_months": len(panel.new & direct_months),
         "new_linked_product_months": len(unique_months & panel.new), "unobserved_priority_product_months": missing,
         "fees_by_stage": fees, "spent_credits": sum(fees.values()),
         "semantic_source": semantic, "available_months": {k: sorted(v) for k, v in panel.available.items()},

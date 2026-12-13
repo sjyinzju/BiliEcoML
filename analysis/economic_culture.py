@@ -28,8 +28,11 @@ AD = (
     r"旗舰店正品|官方自营旗舰|马上抢购|点击下方|拍一发一|无脑冲|链接在评论区|全网最低|"
     r"哪个值得买|哪款值得买|产品选购指南|【.{0,12}推荐】|[Vv]\d+_[Ee]\d+_"
 )
-NOT_PRODUCT = r"账号代练|初始号|游戏代充|网盘资源|教程资料|电子版|代肝|游戏账号|激活码|租号"
-MERCH = r"周边|手办|模型|模玩|徽章|立牌|吧唧|卡牌|盲盒|毛绒|挂件|摆件|玩偶|公仔|礼盒|专辑|贴纸|谷子|痛包|COS服|纪念|同款|联名|联动款|官方商品"
+NOT_PRODUCT = r"代练|代肝|代打|代充|租号|初始号|游戏账号|游戏点卡|会员充值|外服充值|网盘资源|教程资料|电子版|激活码"
+MERCH = (
+    r"周边|手办|模型|模玩|徽章|立牌|吧唧|卡牌|盲盒|毛绒|挂件|摆件|玩偶|公仔|礼盒|贴纸|谷子|痛包|"
+    r"COS服|纪念|同款|联名|联动款|官方商品|漫画|画册|插画集|设定集|图书|书籍|专辑|唱片|黑胶"
+)
 SUFFIX = r"联名|手办|周边|盲盒|吧唧|立牌|痛包|同款"
 GENERIC = re.compile(
     r"^(?:[a-z0-9]+|[0-9一二三四五六七八九十]+月|其他|亲子|明星|男女|冠军|官方|商场|店铺|门店|定制|"
@@ -221,10 +224,13 @@ def title_matches(events, catalogue):
         key, row = rows[index]
         title = row["title"]
         path = " ".join(row["path"])
-        if EXCLUDE_PRODUCT.search(title):
+        if EXCLUDE_PRODUCT.search(title) or EXCLUDE_PRODUCT.search(path):
             continue
         for name, expressions in items.items():
             spec = specs[name]
+            if name == "世界杯" and (edition := re.search(r"(20\d{2})年?(?:卡塔尔|俄罗斯|巴西|美加墨)?世界杯", title)):
+                if edition[1] != spec["event_month"][:4]:
+                    continue
             label = max(expressions.values(), key=len)
             role = "direct"
             if spec["kind"] == "ip":
@@ -240,7 +246,10 @@ def title_matches(events, catalogue):
                 MERCH_RE.search(title) or any(p["term"] in compact(title) for p in spec["inventory_terms"])
             ):
                 continue
-            if spec["kind"] != "collaboration" and ACCESSORY.search(title):
+            if spec["kind"] != "collaboration" and (
+                ACCESSORY.search(title) or "京东卡" in path
+                or (name == "Switch 2" and re.search(r"加速盒|加速棒|加速器", title))
+            ):
                 role = "complement"
             current = results[name].get(key)
             quality = (len(compact(label)), bool(row.get("published")), row.get("month", ""))
