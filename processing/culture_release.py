@@ -389,15 +389,23 @@ def observed_coverage(known, selected, samples, observations, rejected):
             .join(forms.lazy(), on=["cluster", "variants"]).collect(engine="streaming"))
     for row in missed:
         name = compact(row["name"])
-        hits = uses.filter(pl.col("bvid").is_in(row["bvids"]), pl.lit(name).str.contains(pl.col("main"), literal=True))
-        full = hits.filter(pl.col("variants") == name)
-        if (full["bvid"].n_unique() >= 2 and full["origin"].n_unique() >= 2
-                and sum(name in text for text in row["witnesses"]) >= 2):
-            # When the same complete phrase is split across groups, credit it
-            # once to the group with the most observed uses of that phrase.
-            matches = set(full.filter(pl.col("n") == pl.col("n").max())["cluster"])
+        hits = uses.filter(pl.col("bvid").is_in(row["bvids"]))
+        # Workbook names can describe a phenomenon instead of quoting it.
+        # Require the same complete, independently witnessed phrase on two
+        # original works, and a leading form that belongs to that phrase.
+        witnessed = sorted(a for a in {name, *row["aliases"]} if sum(a in t for t in row["witnesses"]) >= 2)
+        full = (hits.filter(pl.col("variants").is_in(witnessed),
+                            pl.col("variants").str.contains(pl.col("main"), literal=True))
+                .filter(pl.col("bvid").n_unique().over("variants") >= 2,
+                        pl.col("origin").n_unique().over("variants") >= 2))
+        if not full.is_empty():
+            matches = set(full.filter(pl.col("n") == pl.col("n").max().over("variants"))["cluster"])
         else:
-            pairs = (hits.filter(pl.col("channel") == "video", pl.col("variants") == pl.col("main"))
+            # In the same group one work may use the complete title and
+            # another the independently recurring short form.
+            pairs = (hits.filter(pl.col("channel") == "video",
+                                 pl.lit(name).str.contains(pl.col("main"), literal=True),
+                                 (pl.col("variants") == pl.col("main")) | (pl.col("variants") == name))
                      .group_by("cluster", "main").agg(pl.col("bvid").n_unique(), pl.col("origin").n_unique()))
             matches = {cluster for cluster, term, hosts, sources in pairs.iter_rows()
                        if min(hosts, sources) >= 2 and sum(term in text for text in row["witnesses"]) >= 2}
