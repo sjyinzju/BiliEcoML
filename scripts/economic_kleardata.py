@@ -19,7 +19,6 @@ API_ORIGIN = "https://api.kleardata.ai"
 LEVELS = ("category_l1", "category_l2", "category_l3")
 PLATFORM_LABELS = {"jd": "京东", "tmall": "天猫", "douyin": "抖音", "pdd": "拼多多"}
 PLATFORMS = tuple(PLATFORM_LABELS)
-TASK_QUERY = "BiliEcoML 网络文化潮流与电商需求研究的历史商品定向补采"
 DETAILS = {
     "jd": {
         "metrics": ("units", "gmv"),
@@ -300,7 +299,13 @@ class KlearCollector:
         if wait > 0:
             time.sleep(wait)
         self.last_request = time.monotonic()
-        reply = self.client.request(method, path, **kwargs)
+        try:
+            reply = self.client.request(method, path, **kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # TCP/TLS setup failed before the request body was sent.
+            time.sleep(6.2)
+            self.last_request = time.monotonic()
+            reply = self.client.request(method, path, **kwargs)
         retry_after = reply.headers.get("retry-after", "")
         if reply.status_code == 429:
             error = (reply.json().get("error") or {})
@@ -456,12 +461,25 @@ class KlearCollector:
             if not evidence["task_ref"] or evidence.get("settled"):
                 path.unlink()
 
-    def fetch(self, operation, inputs, selection, cap, preview=False):
-        item = request_key(operation, inputs)
+    def prior_receipt(self, item, retry_status):
         prior = self.state.execute("SELECT http, evidence FROM kleardata_receipts WHERE item=?", (item,)).fetchone()
-        if prior and prior[0] not in {0, 402, 429, 502, 503, 504}:
-            status, stored = prior
-            return json.loads(stored)
+        if not prior or prior[0] in retry_status:
+            return None
+        status, stored = prior
+        info = json.loads(stored)
+        error = info.get("error") or {}
+        if status == 400 and error.get("code") == "invalid_query" and any(
+            issue.get("type") == "extra_forbidden"
+            and issue.get("loc", [])[-1:] == ["task_query"]
+            for issue in error.get("issues", ())
+        ):
+            return None
+        return status, info
+
+    def fetch(self, operation, inputs, selection, cap, preview=False):
+        prior = self.prior_receipt(request_key(operation, inputs), {0, 402, 429, 502, 503, 504})
+        if prior:
+            return prior[1]
         if self.requests_left == 0:
             raise RequestsReserved(f"KlearData 日请求已用完，重置时间 {self.reset_at}")
         if self.balance is not None:
@@ -474,7 +492,7 @@ class KlearCollector:
             quote = self.request("POST", "/v1/agent/run", json={
                 "operation": operation, "input": quoted_input,
                 "idempotency_key": request_key(operation, quoted_input),
-                "wait_seconds": 0, "max_credits": cap, "task_query": TASK_QUERY,
+                "wait_seconds": 0, "max_credits": cap,
             })
             if quote.status_code == 429:
                 raise RequestsReserved(f"KlearData 暂停请求，重置时间 {self.reset_at}")
@@ -487,8 +505,9 @@ class KlearCollector:
             meta = report.get("meta") or {}
             estimate = report.get("estimate") or meta.get("estimate") or {}
             plan = report.get("plan") or meta.get("plan") or {}
-            price = next((value for value in (quote_error.get("upper_bound_credits"), estimate.get("upper_bound_credits"),
-                         plan.get("upper_bound_credits"), estimate.get("credits"), plan.get("estimated_credits"))
+            price = next((value for value in (quote_error.get("upper_bound_credits"), meta.get("upper_bound_credits"),
+                         estimate.get("upper_bound_credits"), plan.get("upper_bound_credits"),
+                         estimate.get("credits"), plan.get("estimated_credits"))
                          if isinstance(value, (int, float))), None)
             if price is None or price > cap:
                 print(encode({"dataset": inputs["dataset"], "stage": selection["stage"],
@@ -504,14 +523,11 @@ class KlearCollector:
 
     def submit(self, operation, inputs, selection=None, *, cap=None):
         item = request_key(operation, inputs)
-        previous = self.state.execute(
-            "SELECT http, evidence FROM kleardata_receipts WHERE item=?", (item,),
-        ).fetchone()
-        if previous and previous[0] not in ({0, 402, 429, 502, 503, 504} if cap is not None else {402, 429}):
-            return previous[0], json.loads(previous[1])
+        previous = self.prior_receipt(item, {0, 402, 429, 502, 503, 504} if cap is not None else {402, 429})
+        if previous:
+            return previous
 
-        body = {"operation": operation, "input": inputs, "idempotency_key": item, "wait_seconds": 25,
-                "task_query": TASK_QUERY}
+        body = {"operation": operation, "input": inputs, "idempotency_key": item, "wait_seconds": 25}
         if cap is not None:
             body["max_credits"] = cap
         receipt = {
