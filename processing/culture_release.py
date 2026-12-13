@@ -376,22 +376,31 @@ def observed_coverage(known, selected, samples, observations, rejected):
     members = selected.drop("node").with_row_index("node")
     aligned = align(known, members, samples.lazy())
     missed = [r for r in aligned if r["label"] in POSITIVE and r["cluster"] is None]
-    # The representative sample can omit all examples of a specific use.
-    # Require the same form in independent reference videos and in their quotes.
+    # A complete quotation can travel from a title to a comment on another
+    # video. Require independent hosts and sources. A fragment alone still
+    # needs two direct title uses in one group where it leads.
     references = {bv for row in missed for bv in row["bvids"]}
-    main = (selected.group_by("cluster", "term").agg(pl.col("n").sum())
-            .filter(pl.col("n") == pl.col("n").max().over("cluster"))
-            .select("cluster", pl.col("term").alias("variants")))
-    uses = (observations.filter(pl.col("channel") == "video", pl.col("bvid").is_in(sorted(references)))
-            .select("cluster", "bvid", "variants").explode("variants").unique()
-            .join(main.lazy(), on=["cluster", "variants"], how="semi")
-            .collect(engine="streaming"))
+    forms = (selected.group_by("cluster", "term").agg(pl.sum("n"))
+             .with_columns(pl.col("term").sort_by(["n", "term"], descending=[True, False])
+                           .first().over("cluster").alias("main"))
+             .rename({"term": "variants"}))
+    uses = (observations.filter(pl.col("bvid").is_in(sorted(references)))
+            .select("cluster", "bvid", "origin", "channel", "variants").explode("variants")
+            .join(forms.lazy(), on=["cluster", "variants"]).collect(engine="streaming"))
     for row in missed:
-        pairs = (uses.filter(pl.col("bvid").is_in(row["bvids"]))
-                 .group_by("cluster", "variants").agg(pl.col("bvid").n_unique().alias("works")))
-        matches = {cluster for cluster, term, count in pairs.iter_rows()
-                   if count >= 2 and term in compact(row["name"])
-                   and sum(term in text for text in row["witnesses"]) >= 2}
+        name = compact(row["name"])
+        hits = uses.filter(pl.col("bvid").is_in(row["bvids"]), pl.lit(name).str.contains(pl.col("main"), literal=True))
+        full = hits.filter(pl.col("variants") == name)
+        if (full["bvid"].n_unique() >= 2 and full["origin"].n_unique() >= 2
+                and sum(name in text for text in row["witnesses"]) >= 2):
+            # When the same complete phrase is split across groups, credit it
+            # once to the group with the most observed uses of that phrase.
+            matches = set(full.filter(pl.col("n") == pl.col("n").max())["cluster"])
+        else:
+            pairs = (hits.filter(pl.col("channel") == "video", pl.col("variants") == pl.col("main"))
+                     .group_by("cluster", "main").agg(pl.col("bvid").n_unique(), pl.col("origin").n_unique()))
+            matches = {cluster for cluster, term, hosts, sources in pairs.iter_rows()
+                       if min(hosts, sources) >= 2 and sum(term in text for text in row["witnesses"]) >= 2}
         if len(matches) == 1:
             row["cluster"] = matches.pop()
     excluded = mixed_clusters(aligned)
@@ -460,8 +469,8 @@ def publish(store, months, work, metrics, known, independent, rejected, experime
         pl.col("comment_exposure").fill_null(0) + pl.col("danmaku_exposure").fill_null(0)).replace(0, None)
     day = day.with_columns(video_rate.alias("video_ppm"), interaction_rate.alias("interaction_ppm")).with_columns(
         (pl.col("video_ppm").log1p().fill_null(0) + 0.6 * pl.col("interaction_ppm").log1p().fill_null(0)).alias("intensity"))
-    rediscovered = observed_coverage(known, selected, samples, observed, rejected)
-    metrics["observed_independent"] = len(observed_coverage(independent, selected, samples, observed, rejected))
+    rediscovered = observed_coverage(known, selected, samples, occurrences, rejected)
+    metrics["observed_independent"] = len(observed_coverage(independent, selected, samples, occurrences, rejected))
     metrics["observed_by_label_year"] = dict(sorted(Counter(rediscovered.values()).items()))
     quote_group = observed_examples(store, samples, observed)
     catalog = summaries(occurrences, day, selected, quote_group, names, store.end, rediscovered, categories)
