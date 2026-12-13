@@ -34,7 +34,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "pooled-usage-profiles"
+RELATION_FORMAT = "reviewed-shared-usages"
 
 
 def archive_months(store):
@@ -402,14 +402,11 @@ def pool_anchors(work):
     principal = pl.col("term") == pl.col("head")
     leads = forms.filter(principal).drop("head").sort("cluster")
     levels = adoption_signal(leads)
-    # Connect competing principal forms via the same local co-assignment.
-    # An identical spelling alone supplies no cross-sense evidence.
-    variants = forms.lazy().filter(~principal).select("cluster", "term", "head")
-    pairs = pl.concat([
-        variants.join(leads.lazy().select("cluster", "term"), on="term").select("cluster", "cluster_right"),
-        variants.join(variants, on=["term", "head"]).filter(pl.col("cluster") < pl.col("cluster_right"))
-                .select("cluster", "cluster_right"),
-    ])
+    # Compare heads when a local variant also occurred under another
+    # head. A common surface proposes a comparison, never a merge.
+    variants = forms.lazy().filter(~principal).select("cluster", "term")
+    pairs = (variants.join(forms.lazy().select("cluster", "term"), on="term")
+             .filter(pl.col("cluster") != pl.col("cluster_right")))
     links = (pairs.select(pl.min_horizontal("cluster", "cluster_right").alias("i"),
                           pl.max_horizontal("cluster", "cluster_right").alias("j"))
              .unique().sort("i", "j").collect(engine="streaming"))
@@ -437,7 +434,6 @@ def pool_anchors(work):
     _, reps = np.unique(group, return_index=True)
     ids[involved] = involved[reps[group]]
     return np.unique(ids, return_inverse=True)[1].astype(np.int32)
-
 
 
 def pool_blocks(features, family):

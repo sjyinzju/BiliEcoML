@@ -21,7 +21,7 @@ from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfTransformer, TfidfVectorizer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import StratifiedGroupKFold
-from sklearn.metrics import precision_recall_curve
+from sklearn.metrics import precision_recall_curve, roc_curve
 from sklearn.preprocessing import normalize
 
 from processing.culture_corpus import reply_body, text_expr, words
@@ -569,14 +569,17 @@ def train_links(x, y, checked, edges):
         model.fit(x[train], y[train], sample_weight=weights[train])
         probability[test] = model.predict_proba(x[test])[:, 1]
     model.fit(x, y, sample_weight=weights)
-    precision, recall, threshold = precision_recall_curve(y[checked], probability[checked], sample_weight=mass[checked])
-    value = precision[:-1] * recall[:-1] / np.maximum(1e-8, precision[:-1] + recall[:-1])
-    best = np.argmax(value)
+    # A mistaken bridge can absorb a whole background topic. Fit the
+    # separation on held-out families, with equal cost per class.
+    false_positive, hit, threshold = roc_curve(y[checked], probability[checked], sample_weight=mass[checked])
+    best = np.argmax(hit - false_positive)
     reference = float(threshold[best])
+    accepted = checked & (probability >= reference)
+    accuracy = np.average(y[accepted], weights=mass[accepted])
     unique = y[list(first.values())]
     counts = dict(same_pairs=int(unique.sum()), different_pairs=int((~unique).sum()),
                   reviewed_same=int(y[ids].sum()), reviewed_different=int((~y[ids]).sum()),
-                  held_out_recall=float(recall[best]), held_out_precision=float(precision[best]))
+                  held_out_recall=float(hit[best]), held_out_precision=float(accuracy))
     print("Relation training", counts, "density", reference, flush=True)
     return model, reference, counts
 
@@ -750,6 +753,26 @@ def bridge_cutoff(nodes, a, b, weights, minimum, reviewed):
     return float(points[point])
 
 
+def shared_readings(nodes, examples, left, right):
+    """Fraction of distinct uses on each side that quote the other whole expression."""
+    # A shared complete form may have supplied the original edge. Exclude
+    # one such observation from each side when estimating repetition.
+    texts = (examples.select("node", pl.col("norm").str.replace_all(" ", ""))
+             .unique().group_by("node").agg("norm").sort("node"))
+    lookup = nodes.select("node", "term").join(texts, on="node", how="left").sort("node")
+    words, rows = lookup["term"].to_list(), lookup["norm"].to_list()
+
+    def support(i, j):
+        uses = rows[i]
+        if not uses or len(uses) < 2 or words[i] == words[j]:
+            return 0
+        hits = sum(words[j] in text for text in uses)
+        return max(0, hits - 1) / len(uses)
+
+    return np.fromiter((np.sqrt(support(i, j) * support(j, i)) for i, j in zip(left, right)),
+                       dtype=np.float32, count=len(left))
+
+
 def pooled_communities(nodes, observations, frequency, left, right, vectors_model, learned, adoption, reviewed):
     """Finish Leiden coarsening with the same predictor on full-period use profiles."""
     predictor, reference, _ = learned
@@ -761,6 +784,9 @@ def pooled_communities(nodes, observations, frequency, left, right, vectors_mode
     phones = list(map(pronunciation, nodes["term"]))
     weights = score_links(nodes, left, right, predictor, text, vectors, profiles,
                           shared, adoption, phones, boundaries)
+    del text, vectors, shared, rates, profiles, phones, boundaries
+    quoted = shared_readings(nodes, observations, left, right)
+    weights += (1 - weights) * quoted
     reference = bridge_cutoff(nodes, left, right, weights, reference, reviewed)
     if reference is None:
         return np.arange(len(nodes), dtype=np.int32)
