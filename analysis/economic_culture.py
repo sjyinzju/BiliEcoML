@@ -45,7 +45,7 @@ PROVEN_USE = re.compile(PARTICIPATION)
 MERCH_RE = re.compile(MERCH, re.I)
 EXCLUDE_PRODUCT = re.compile(NOT_PRODUCT, re.I)
 COLLAB = re.compile(r"(?<!非)(?<!无)(?:联名|联动款|联动限定)")
-ACCESSORY = re.compile(r"娃衣|谷子收纳|徽章收纳|吧唧收纳|卡册内页|卡砖|防尘展示盒|手办展示盒|公仔保护套")
+ACCESSORY = re.compile(r"娃衣|谷子收纳|徽章收纳|吧唧收纳|吧唧自封袋|卡膜保护套|卡册内页|卡砖|防尘展示盒|手办展示盒|公仔保护套")
 VIRTUAL = re.compile(r"皮肤|抽卡|实机|养成攻略|角色测评|强度测评|配队|无伤通关|官服")
 GENERIC_OPEN = re.compile(
     r"机器人|行李箱|人民医院|岁生日|鞋男女|衣男女|羽绒服男女|挂件|新赛季|道联动|手办ai|"
@@ -242,7 +242,7 @@ def title_matches(events, catalogue):
             if spec["kind"] == "ip":
                 if not (MERCH_RE.search(title) or MERCH_RE.search(path)):
                     continue
-                role = "collaboration" if COLLAB.search(title) else "derivative"
+                role = "derivative"
             if spec["kind"] == "collaboration":
                 if len(expressions) != len(spec["aliases"]) or not COLLAB.search(title):
                     continue
