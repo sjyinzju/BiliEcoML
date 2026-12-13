@@ -33,7 +33,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "learned-window-margins"
+RELATION_FORMAT = "dated-use-reversals"
 
 
 def archive_months(store):
@@ -319,10 +319,10 @@ def cross_window_families(mapping, vectors, offset, comparisons_by_window):
     median, background = np.quantile(null_affinity, [0.5, 0.95])
     context_scale = background - median
     noise = null_affinity[null_affinity > background] - background
-    forms = (mapping.group_by("cluster", "term", "window").agg(pl.sum("n", "title_sum", "title_square"))
+    forms = (mapping.group_by("cluster", "term", "window").agg(pl.sum("n", "title_sum", "title_square", "titles"))
              .with_columns((pl.col("n") / pl.col("n").sum().over("cluster")).cast(pl.Float32).alias("share")))
     bridges = (forms.with_columns(pl.col("term").hash(seed=4217).alias("expression"))
-               .select("expression", "cluster", "window", "share", "title_sum", "title_square",
+               .select("expression", "cluster", "window", "share", "title_sum", "title_square", "titles",
                        pl.col("term").str.len_chars().cast(pl.Float32).log(2).alias("specificity"))
                .with_columns(pl.len().over("expression").alias("documents"))
                .filter(pl.col("documents") > 1)

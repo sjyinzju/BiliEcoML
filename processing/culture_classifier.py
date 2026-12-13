@@ -334,7 +334,7 @@ def adoption_signal(moments):
 
 
 def usage_senses(forms):
-    """Separate sustained changes of use at the strongest observed reversal."""
+    """Split an expression only where a change in the direction of adoption is sustained."""
     ordered = forms.sort("expression", "window")
     terms = ordered["expression"].to_numpy()
     windows = ordered["window"].to_numpy()
@@ -348,13 +348,20 @@ def usage_senses(forms):
         return cumulative - np.repeat(prior, counts), np.repeat(total, counts) - cumulative
 
     before, after = sides("title_sum")
-    left, right = sides("title_square")
-    before /= np.sqrt(np.maximum(left, 1e-12))
-    after /= np.sqrt(np.maximum(right, 1e-12))
-    boundary = np.r_[windows[:-1] != windows[1:], False]
-    strength = np.where(boundary & (before * after < 0), np.minimum(abs(before), abs(after)), 0)
+    left, right = sides("titles")
+    left_square, right_square = sides("title_square")
+    # Opposing usage on both sides establishes a change. Locate it where
+    # the difference in mean usage explains the most variation.
+    boundary = np.r_[(terms[:-1] == terms[1:]) & (windows[:-1] != windows[1:]), False]
+    valid = boundary & (left > 0) & (right > 0)
+    magnitude = abs(before * right - after * left) / np.sqrt(np.maximum(left * right, 1))
+    reversal = valid & (before * after < 0)
+    evidence = np.minimum(abs(before) / np.sqrt(np.maximum(left_square, 1e-12)),
+                          abs(after) / np.sqrt(np.maximum(right_square, 1e-12)))
+    changed = np.maximum.reduceat(np.where(reversal, evidence, 0), starts) > norm.ppf(0.95)
+    strength = np.where(reversal, magnitude, 0)
     strongest = np.repeat(np.maximum.reduceat(strength, starts), counts)
-    cut = (strongest > norm.ppf(0.95)) & (strength == strongest)
+    cut = np.repeat(changed, counts) & (strength == strongest)
     first = np.minimum.reduceat(np.where(cut, windows, windows.max()), starts)
     return ordered.select("expression", "cluster", "share", "window", "specificity").with_columns(
         pl.Series("sense", windows > np.repeat(first, counts)))
