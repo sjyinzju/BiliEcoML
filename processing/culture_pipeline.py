@@ -266,6 +266,7 @@ def variant_links(uses, comparisons):
              .filter(pl.col("cluster") != pl.col("cluster_right")))
     mass = pl.col("share") * pl.col("share_right")
     return pairs.select(pl.col("cluster").alias("left"), pl.col("cluster_right").alias("right"),
+                        (1 - pl.col("support")).alias("uncertainty"),
                         (mass * pl.col("support") * pl.min_horizontal("specificity", "specificity_right")).alias("anchor"),
                         (mass * pl.col("support")).sqrt().alias("importance"))
 
@@ -331,7 +332,7 @@ def cross_window_families(mapping, vectors, offset, comparisons_by_window):
     edges, weights = [], []
     total_importance, comparisons = 0.0, 0
 
-    def bridge(batch, left, right, bonus):
+    def bridge(batch, left, right, bonus, uncertainty=1.0):
         nonlocal total_importance, comparisons
         importance = batch["importance"].to_numpy()
         total_importance += importance.sum(dtype=np.float64)
@@ -340,7 +341,9 @@ def cross_window_families(mapping, vectors, offset, comparisons_by_window):
         # A quote consisting only of the phrase has an empty masked context.
         # Its context is neutral, so only a distinctive intact match can carry it.
         affinity[~(available[left] & available[right])] = median
-        affinity += context_scale * bonus - background
+        # The edge model already used context. Strong agreement across its
+        # observed comparisons reduces reliance on any one pair of windows.
+        affinity = (affinity - background) * uncertainty + context_scale * bonus
         kept = affinity > 0
         if kept.any():
             edges.append(np.column_stack([left[kept], right[kept]]))
@@ -372,7 +375,7 @@ def cross_window_families(mapping, vectors, offset, comparisons_by_window):
     variants = variant_links(pl.concat(senses).lazy(), comparisons_by_window)
     for batch in variants.collect_batches(chunk_size=140_000, engine="streaming"):
         left, right = batch["left"].to_numpy(), batch["right"].to_numpy()
-        bridge(batch, left, right, batch["anchor"].to_numpy())
+        bridge(batch, left, right, batch["anchor"].to_numpy(), batch["uncertainty"].to_numpy())
     del centres, senses
     if edges:
         left, right = np.concatenate(edges).T
