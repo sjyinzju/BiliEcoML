@@ -303,17 +303,27 @@ def align(annotations, mapping, examples):
                 # The intact phrase and its component nodes can share one work.
                 # Use the fraction of distinct works that contain the whole phrase.
                 purity = max(purity, len(complete) / max(1, len({bv for bv, _, _ in quotes[cluster]})))
+            # A review of a former group may now describe just one minor
+            # neighbour. Such a review cannot label the whole merged group.
+            if row.get("source") and primary not in exact and purity < 0.5:
+                continue
+            # A shared core can lead its full wording after merging. Compare
+            # their volumes and require the full reading on distinct works.
+            coupled = (not row.get("source") and primary not in exact and
+                       sum(primary in t for t in originals) >= 2 and
+                       any(primary in t and t in witnessed and 2 * mass[t] >= mass[primary]
+                           and grounded[t] >= 2 for t in exact) and len(complete) >= 2)
             if row["label"] in POSITIVE:
                 if len(uses) < 2:
                     continue
                 if purity < 0.5:
-                    intact = primary in exact or (primary in phrases and primary in title and
+                    intact = coupled or primary in exact or (primary in phrases and primary in title and
                                                   shared_frame(primary, witnessed, originals, quotes[cluster]))
                     if not intact or seen[primary] < 2:
                         continue
             specificity = max((len(t) for t in exact & (named | witnessed)), default=0)
             strength = (max(phrases.values()) + 0.3 * bool(anchors) + 0.3 * np.log1p(specificity)
-                        + 0.3 * (primary in exact) + 0.6 * (primary in named) + 0.6 * (title in exact)
+                        + 0.3 * (primary in exact or coupled) + 0.6 * (primary in named) + 0.6 * (title in exact)
                         + 0.4 * purity + 0.08 * np.log1p(len(related)))
             # A second choice needs its own repeated use of the full form or
             # of the frame shared by multiple documented completions.
