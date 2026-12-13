@@ -135,15 +135,43 @@ def repeated_cores(row):
     return {p for p in common if not any(p != other and p in other for other in common)}
 
 
-def lexical_matches(nodes, annotations, *, full_period=False):
+def quoted_patterns(row):
+    """Retain a quoted name or both ends of a repeatedly witnessed expression."""
+    if row.get("source") or len(row["bvids"]) < 2:
+        return None
+    forms = set()
+    for term in row["aliases"]:
+        hits = sum(term in s for s in row["witnesses"])
+        if not hits:
+            continue
+        if hits >= 2 and term == compact(row["name"]) and len(term) >= 3:
+            forms.add(term)
+        # Repeating the same quotation changes its duration, not its subject.
+        cycle = (term + term).find(term, 1)
+        if len(term) >= 4 and cycle < len(term):
+            forms.add(term + "(?:" + term[:cycle] + ")*")
+        # Leave at least three characters on one side and an indexed
+        # four-character span on the other. Permit one variable slot.
+        for i in range(3, len(term) - 2):
+            for end in (i, i + 1):
+                if len(term) - end >= 3 and i + len(term) - end >= 7:
+                    frame = term[:i] + ".{0,4}" + term[end:]
+                    if hits >= 2 or sum(bool(re.search(frame, s)) for s in row["witnesses"]) >= 2:
+                        forms.add(frame)
+    return re.compile("|".join(sorted(forms))) if forms else None
+
+
+def lexical_matches(nodes, annotations, *, patterns=None):
     phrases = defaultdict(list)
     index = defaultdict(list)
     aliases = {term for row in annotations for term in row["aliases"]}
     short = {term for alias in aliases if len(alias) >= 4 for k in (2, 3)
              for term in grams(alias, k) if len(term) >= len(alias) / 2}
-    cores = {row["id"]: repeated_cores(row) for row in annotations} if full_period else {}
+    cores = {row["id"]: repeated_cores(row) for row in annotations} if patterns else {}
     short.update(part for parts in cores.values() for part in parts)
     targets = {part for term in aliases for part in grams(term, 4)}
+    names = {compact(row["name"]) for row in annotations if patterns and patterns[row["id"]]}
+    targets.update(t for t in names if len(t) == 3)
     for row in annotations:
         counted = Counter(part for original in row["witnesses"] for part in grams(original, 4))
         targets.update(part for part, count in counted.items() if count >= 2)
@@ -160,6 +188,7 @@ def lexical_matches(nodes, annotations, *, full_period=False):
         year = row["year"]
         candidates = {node: 0.8 for part in cores.get(row["id"], ()) for node in phrases.get((year, part), ())}
         witness = row["witnesses"]
+        matcher = patterns and patterns[row["id"]]
         if len(witness) >= 2:
             common_parts = Counter(part for text in witness for part in grams(text, 4))
             terms = {entry for part, n in common_parts.items() if n >= 2 for entry in index[(year, part)]}
@@ -172,12 +201,15 @@ def lexical_matches(nodes, annotations, *, full_period=False):
             if exact and (len(term) >= 3 or (len(term) == 2 and (row.get("source") or sum(term in s for s in witness) >= 2))):
                 for node in exact:
                     candidates[node] = 1.0 + min(0.14, len(term) * 0.012)
-            if (full_period or not exact) and len(term) >= 4 and sum(term in text for text in witness) >= (2 if exact else 1):
+            if (patterns or not exact) and len(term) >= 4 and sum(term in text for text in witness) >= (2 if exact else 1):
                 for nearby in (year - 1, year + 1):
                     for previous in phrases.get((nearby, term), ()):
                         candidates[previous] = 0.94 + min(0.10, len(term) * 0.01)
-            local = {entry for part in grams(term, 4) for entry in index[(year, part)]}
+            parts = {term} if len(term) == 3 and term in names else grams(term, 4)
+            local = {entry for part in parts for entry in index[(year, part)]}
             for node, expression in local:
+                if matcher and (span := matcher.search(expression)) and 2 * len(span.group()) >= len(expression):
+                    candidates[node] = max(candidates.get(node, 0), 0.92)
                 shorter, longer = sorted((term, expression), key=len)
                 if len(shorter) >= 4 and len(shorter) / len(longer) >= 0.64 and shorter in longer:
                     value = 0.64 + 0.34 * len(shorter) / len(longer)
@@ -207,7 +239,8 @@ def shared_frame(stem, witnessed, originals, quotes):
 
 def align(annotations, mapping, examples):
     """Choose one observed group per annotation, independently of model scores."""
-    lexical = lexical_matches(mapping, annotations, full_period=True)
+    patterns = {r["id"]: quoted_patterns(r) for r in annotations}
+    lexical = lexical_matches(mapping, annotations, patterns=patterns)
     membership = mapping["cluster"].to_numpy()
     node_words = mapping["term"]
     interesting = sorted({int(membership[i]) for aliases in lexical.values() for i in aliases})
@@ -229,6 +262,7 @@ def align(annotations, mapping, examples):
         return row.get("source") in ("feedback", "cluster") and row["label"] not in POSITIVE
 
     for row in sorted(annotations, key=negative_review, reverse=True):
+        pattern = patterns[row["id"]]
         references = set(row["bvids"])
         aliases = set(row["aliases"])
         originals = row["witnesses"]
@@ -259,11 +293,17 @@ def align(annotations, mapping, examples):
             exact = aliases.intersection(phrases)
             # A full alternative wording can recur alongside a distinct, witnessed name.
             jointly_used = set()
+            recurring = set()
             for bv, text, term in quotes[cluster]:
                 if term not in text:
                     continue
                 seen[term] += 1
                 direct = any(a in text for a in aliases)
+                match = pattern and pattern.search(text)
+                if match and 2 * len(match.group()) >= len(term) and (
+                        match.group() in term or any(g in match.group() for g in grams(term, 4))):
+                    direct = True
+                    recurring.add(bv)
                 if direct:
                     complete.add(bv)
                     if term in exact and any(a not in term and term not in a and a in text
@@ -285,7 +325,9 @@ def align(annotations, mapping, examples):
             if row.get("source"):
                 confirmed = row["name"] in exact and anchors
             else:
-                confirmed = anchors or (len(related) >= 2 and (
+                if len(recurring) >= 2:
+                    uses.update(recurring)
+                confirmed = anchors or len(recurring) >= 2 or (len(related) >= 2 and (
                     (exact & (named | witnessed)) or len(exact) >= 2 or len(jointly_used) >= 2 or any(
                         sum(t in text for text in originals) >= 2 for t in phrases)))
             # A short form can inherit the label only if independent uses
@@ -331,7 +373,11 @@ def align(annotations, mapping, examples):
                 primary != a and primary in a and a in text for a in aliases) for text in originals)
             complete_anchor = (primary in exact and standalone and seen[primary] >= 2 and len(complete) >= 2
                                and (len(exact) >= 2 or len(anchors) >= 2 or any(g in primary for g in frames)))
-            ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t]), complete_anchor))
+            # Only a cluster with predominantly complete uses can compete
+            # with a separately reviewed, ordinary reading of the name.
+            variant = (len(recurring) >= 2 and purity >= 0.5 and grounded[primary] >= 2
+                       and pattern.fullmatch(primary) is not None)
+            ranking.append((float(strength), cluster, sorted(t for t in phrases if grounded[t]), complete_anchor or variant))
         chosen = max(ranking, default=(None, None, [], False))
         if not row.get("source") and row["label"] in POSITIVE and chosen[1] in reviewed_negative:
             # Never transfer the positive label to a secondary fragment.
