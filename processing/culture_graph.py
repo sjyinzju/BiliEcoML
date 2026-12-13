@@ -700,6 +700,73 @@ def completed_forms(nodes, examples):
     return pl.Series("term", completed)
 
 
+def score_links(nodes, left, right, predictor, text, vectors, profiles, shared, adoption, phones, boundaries):
+    terms = nodes["term"].to_list()
+    volumes = nodes["n"].to_numpy()
+    weights = np.empty(len(left), dtype=np.float32)
+    for start in range(0, len(left), 48_000):
+        part = slice(start, start + 48_000)
+        pairs = link_features(left[part], right[part], terms, volumes, text, vectors, profiles,
+                              shared, adoption, phones, boundaries)
+        weights[part] = predictor.predict_proba(pairs)[:, 1]
+    return weights
+
+
+def linked_communities(size, left, right, weights, predictor, reference):
+    # Count competing plausible meanings, not rejected background neighbours.
+    strong = weights >= reference
+    pressure = relative_degree(left[strong], right[strong], size) ** 0.25
+
+    def evidence(probability):
+        return -np.log1p(-np.minimum(probability, 1 - 0.5 / len(predictor.estimators_)))
+
+    return density_partition(size, left, right, evidence(weights), evidence(reference),
+                             pressure, discount_unobserved=True)
+
+
+def bridge_cutoff(nodes, a, b, weights, minimum, reviewed):
+    # Anchor reviews must describe both leading forms. Give each pair at most
+    # one vote, on its most frequent reading over the whole period.
+    terms = {row[k] for row in reviewed for k in ("left", "right")}
+    active = (nodes.filter(pl.col("term").is_in(sorted(terms)))
+              .sort(["n", "node"], descending=[True, False]).unique("term", keep="first", maintain_order=True))
+    lookup = dict(active.select("term", "node").iter_rows())
+    pairs = [(lookup[r["left"]], lookup[r["right"]], r["same"]) for r in reviewed
+             if r["left"] in lookup and r["right"] in lookup]
+    if not pairs:
+        return None
+    first, second, labels = map(np.asarray, zip(*pairs))
+    _, edges, sample = np.intersect1d(edge_keys(a, b), edge_keys(first, second), return_indices=True)
+    targets, probabilities = labels[sample], weights[edges]
+    if not targets.any() or targets.all():
+        return None
+    precision, recall, points = precision_recall_curve(targets, probabilities)
+    valid = (points >= minimum) & (precision[:-1] >= 0.90)
+    if not valid.any():
+        return None
+    point = np.flatnonzero(valid)[0]
+    print(f"{len(targets)} pooled pairs, density {points[point]:.4f}, precision {precision[point]:.3f}, "
+          f"recall {recall[point]:.3f}", flush=True)
+    return float(points[point])
+
+
+def pooled_communities(nodes, observations, frequency, left, right, vectors_model, learned, adoption, reviewed):
+    """Finish Leiden coarsening with the same predictor on full-period use profiles."""
+    predictor, reference, _ = learned
+    text, vectors, boundaries = representations(nodes, observations, vectors_model)
+    shared = common_uses(observations.select("node", "use").unique(), len(nodes))
+    rates = np.zeros((len(nodes), frequency["window"].max() + 1), dtype=np.float32)
+    rates[frequency["node"].to_numpy(), frequency["window"].to_numpy()] = np.log1p(frequency["n"].to_numpy())
+    profiles = normalize(rates, copy=False)
+    phones = list(map(pronunciation, nodes["term"]))
+    weights = score_links(nodes, left, right, predictor, text, vectors, profiles,
+                          shared, adoption, phones, boundaries)
+    reference = bridge_cutoff(nodes, left, right, weights, reference, reviewed)
+    if reference is None:
+        return np.arange(len(nodes), dtype=np.int32)
+    return linked_communities(len(nodes), left, right, weights, predictor, reference)
+
+
 def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
     tfidf, vectors, boundaries = representations(nodes, examples, vectors_model)
     print(f"{tfidf[0].nnz:,} sparse text features", flush=True)
@@ -712,30 +779,13 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
     print(f"{nodes.height:,} expression uses, {len(possible):,} candidate relationships"
           f" ({added_edges:,} inferred from context and timing)", flush=True)
 
-    def features(left, right):
-        return link_features(left, right, terms, nodes["n"].to_numpy(), tfidf, vectors, profiles,
-                             shared, adoption, phones, boundaries)
     left, right = unpack_edges(possible)
     predictor, reference, counts = learned
     if not len(possible):
         return (np.arange(nodes.height, dtype=np.int32), vectors, boundaries,
                 np.zeros((nodes.height, 3), dtype=np.float32), (left, right, np.empty(0, np.float32)), {"links": 0})
-    weights = np.empty(len(possible), dtype=np.float32)
-    for base in range(0, len(possible), 48_000):
-        stop = min(len(possible), base + 48_000)
-        a, b = left[base:stop], right[base:stop]
-        weights[base:stop] = predictor.predict_proba(features(a, b))[:, 1]
-    # Competing plausible meanings create ambiguity. Rejected background neighbours do not.
-    strong = weights >= reference
-    pressure = relative_degree(left[strong], right[strong], nodes.height) ** 0.25
-    # In a sparse graph two variants can both share a strong link with
-    # the core without being direct neighbours. Give confident links the
-    # information content of rejecting them, preserving the single-edge cutoff.
-    def evidence(probability):
-        return -np.log1p(-np.minimum(probability, 1 - 0.5 / len(predictor.estimators_)))
-
-    membership = density_partition(nodes.height, left, right, evidence(weights), evidence(reference),
-                                   pressure, discount_unobserved=True)
+    weights = score_links(nodes, left, right, predictor, tfidf, vectors, profiles, shared, adoption, phones, boundaries)
+    membership = linked_communities(nodes.height, left, right, weights, predictor, reference)
     cohesion = community_features(membership, left, right, weights, same_utterance)
     print(f"{membership.max() + 1:,} communities, {counts['same_pairs']:,} learned same-phenomenon pairs; density {reference:.4f}", flush=True)
     margin = (weights - reference) / max(1 - reference, np.finfo(np.float32).eps)

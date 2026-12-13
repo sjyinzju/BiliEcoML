@@ -333,6 +333,10 @@ def adoption_signal(moments):
     return moments["sum_context"].to_numpy() / np.sqrt(np.maximum(moments["square_context"].to_numpy(), 1e-12))
 
 
+def opposing_uses(left, right):
+    return (left * right < 0) & (np.minimum(np.abs(left), np.abs(right)) > norm.ppf(0.95))
+
+
 def usage_senses(forms):
     """Split an expression only where a change in the direction of adoption is sustained."""
     ordered = forms.sort("expression", "window")
@@ -386,7 +390,7 @@ def usage_context_features(work, groups):
     leading = np.flatnonzero(np.r_[True, np.diff(cluster) != 0])
     signal = adoption_signal(moments)
     anchor = signal[leading][cluster]
-    opposing = (anchor * signal < 0) & (np.minimum(np.abs(anchor), np.abs(signal)) > norm.ppf(0.95))
+    opposing = opposing_uses(anchor, signal)
     different = forms.filter(opposing).with_columns(
         forms["term"].gather(leading[cluster[opposing]]).alias("primary"))
     embedded = pl.col("term").str.contains(pl.col("primary"), literal=True)

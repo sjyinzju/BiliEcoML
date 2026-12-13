@@ -7,6 +7,7 @@ from os import environ
 from pathlib import Path
 from shutil import rmtree
 
+from gensim.models import KeyedVectors
 from joblib import dump, load
 import numpy as np
 import polars as pl
@@ -16,12 +17,12 @@ from scipy.sparse.csgraph import connected_components
 from processing.culture_classifier import (
     RELATIVE_ACTIVITY, candidates_table, choose_cutoff, classify, contextual_features, engagement_features,
     adoption_signal, feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features,
-    usage_senses,
+    opposing_uses, usage_senses,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
-    cluster_uses, collect_uses, completed_forms, density_partition, learn_embeddings, relation_observations,
-    relation_samples, relative_degree, train_links, usage_rates,
+    cluster_uses, collect_uses, completed_forms, density_partition, learn_embeddings,
+    pooled_communities, relation_observations, relation_samples, relative_degree, train_links, usage_rates,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -33,7 +34,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "dated-use-reversals"
+RELATION_FORMAT = "pooled-usage-profiles"
 
 
 def archive_months(store):
@@ -124,10 +125,14 @@ def refresh_study(work):
     return True
 
 
+def relation_labels():
+    file = Path(__file__).resolve().parents[1] / "analysis" / "culture_relations.jsonl"
+    return [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+
+
 def relation_training(work, windows, inventory, exposures, training, w2v):
     """Learn links on actual window candidates, after recovering complete spans."""
-    file = Path(__file__).resolve().parents[1] / "analysis" / "culture_relations.jsonl"
-    reviewed = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+    reviewed = relation_labels()
     terms = {t for row in training for t in row["aliases"]}
     terms.update(row[k] for row in reviewed for k in ("left", "right"))
     observations = relation_observations(work, windows, inventory, sorted(terms))
@@ -385,6 +390,93 @@ def cross_window_families(mapping, vectors, offset, comparisons_by_window):
     return family
 
 
+def pool_anchors(work):
+    # Complete the coarsening on the same weighted graph. The local split
+    # may have left a leading form under a different core in other windows.
+    mapping = pl.scan_parquet(work / "membership.parquet")
+    forms = (mapping.group_by("cluster", "term")
+             .agg(pl.sum("n", "sum_context", "square_context"))
+             .with_columns(pl.col("term").sort_by(["n", "term"], descending=[True, False])
+                           .first().over("cluster").alias("head"))
+             .collect(engine="streaming"))
+    principal = pl.col("term") == pl.col("head")
+    leads = forms.filter(principal).drop("head").sort("cluster")
+    levels = adoption_signal(leads)
+    # Connect competing principal forms via the same local co-assignment.
+    # An identical spelling alone supplies no cross-sense evidence.
+    variants = forms.lazy().filter(~principal).select("cluster", "term", "head")
+    pairs = pl.concat([
+        variants.join(leads.lazy().select("cluster", "term"), on="term").select("cluster", "cluster_right"),
+        variants.join(variants, on=["term", "head"]).filter(pl.col("cluster") < pl.col("cluster_right"))
+                .select("cluster", "cluster_right"),
+    ])
+    links = (pairs.select(pl.min_horizontal("cluster", "cluster_right").alias("i"),
+                          pl.max_horizontal("cluster", "cluster_right").alias("j"))
+             .unique().sort("i", "j").collect(engine="streaming"))
+    a, b = (links[k].to_numpy() for k in ("i", "j"))
+    apart = opposing_uses(levels[a], levels[b])
+    del forms, links, variants, pairs
+    left, right = a[~apart], b[~apart]
+    if not len(left):
+        return np.arange(len(leads), dtype=np.int32)
+    involved, packed = np.unique(np.r_[left, right], return_inverse=True)
+    a, b = np.split(packed.astype(np.int32), 2)
+    nodes = leads[involved].with_row_index("node")
+    lookup = nodes.lazy().select("node", "cluster", "term")
+    observations = (scan_cluster_examples(work, clusters=nodes["cluster"]).filter("literal")
+                    .join(lookup, on=["cluster", "term"])
+                    .select("node", "norm", pl.col("bvid").hash().alias("use"))
+                    .unique().collect(engine="streaming"))
+    frequency = (mapping.select("cluster", "term", "window", "n").join(lookup, on=["cluster", "term"])
+                 .group_by("node", "window").agg(pl.sum("n")).collect(engine="streaming"))
+    learned = load(work / "association.joblib")[0]
+    vectors = KeyedVectors.load(str(work / "word2vec.kv"), mmap="r")
+    group = pooled_communities(nodes, observations, frequency, a, b, vectors, learned,
+                               adoption_signal(nodes), relation_labels())
+    ids = np.arange(len(leads), dtype=np.int32)
+    _, reps = np.unique(group, return_index=True)
+    ids[involved] = involved[reps[group]]
+    return np.unique(ids, return_inverse=True)[1].astype(np.int32)
+
+
+
+def pool_blocks(features, family):
+    size = int(family.max()) + 1
+    # Accumulate random group updates in RAM and write the shared filesystem once.
+    output = np.zeros((size, features[0].shape[1]), dtype=np.float32)
+    weight = np.zeros(size, dtype=np.float32)
+    peak_activity = np.zeros((size, output[:, RELATIVE_ACTIVITY].shape[1]), dtype=np.float32)
+    begin = 0
+    for block in features:
+        stop = begin + len(block)
+        ids = family[begin:stop]
+        strength = np.maximum(1, block[:, 0] + block[:, 1])
+        np.add.at(output, ids, block * strength[:, None])
+        np.add.at(weight, ids, strength)
+        np.maximum.at(peak_activity, ids, block[:, RELATIVE_ACTIVITY])
+        begin = stop
+    output /= weight[:, None]
+    output[:, RELATIVE_ACTIVITY] = peak_activity
+    return output
+
+
+def remap_families(work, blocks, family):
+    # Update the quotation lookup and the expression map with the same cluster IDs.
+    # Both files are streamed, preserving the original observation order.
+    if family.max() + 1 == len(family):
+        return blocks
+    for name in ("community_map", "membership"):
+        path = work / f"{name}.parquet"
+        temporary = path.with_suffix(".tmp")
+        remapped = pl.scan_parquet(path).with_columns(
+            pl.col("cluster").map_batches(lambda ids: pl.Series(family[ids.to_numpy()]),
+                                          return_dtype=pl.Int32, is_elementwise=True))
+        remapped.sink_parquet(temporary, compression="zstd")
+        temporary.replace(path)
+    print(f"Pooled {len(family):,} groups into {family.max() + 1:,} phenomena", flush=True)
+    return pool_blocks([blocks], family)
+
+
 def combine_windows(windows, work):
     members, features, vectors = [], [], []
     membership_path = work / "membership.parquet"
@@ -419,24 +511,11 @@ def combine_windows(windows, work):
         mapping.sink_parquet(temporary, compression="zstd")
         temporary.replace(membership_path)
     print(f"Aggregating feature blocks for {int(family.max()) + 1:,} phenomena", flush=True)
-    size = int(family.max()) + 1
+    output = pool_blocks(features, family)
+    if len(windows) > 1 and not reuse_membership:
+        output = remap_families(work, output, pool_anchors(work))
     target = feature_path(work)
     buffer = target.with_suffix(".tmp.npy")
-    # Accumulate random group updates in RAM and write the shared filesystem once.
-    output = np.zeros((size, features[0].shape[1]), dtype=np.float32)
-    weight = np.zeros(size, dtype=np.float32)
-    peak_activity = np.zeros((size, output[:, RELATIVE_ACTIVITY].shape[1]), dtype=np.float32)
-    begin = 0
-    for block in features:
-        stop = begin + len(block)
-        ids = family[begin:stop]
-        strength = np.maximum(1, block[:, 0] + block[:, 1])
-        np.add.at(output, ids, block * strength[:, None])
-        np.add.at(weight, ids, strength)
-        np.maximum.at(peak_activity, ids, block[:, RELATIVE_ACTIVITY])
-        begin = stop
-    output /= weight[:, None]
-    output[:, RELATIVE_ACTIVITY] = peak_activity
     np.save(buffer, output)
     buffer.replace(target)
 
