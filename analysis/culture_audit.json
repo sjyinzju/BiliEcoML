@@ -1,727 +1,738 @@
 {
   "sample": [
     {
-      "cluster": 187285,
-      "term": "一滴一滴刺痛我的心",
+      "cluster": 197018,
+      "term": "人间真实",
       "positive": true,
-      "reason": "歌句改为朗诵和翻唱"
+      "reason": "用人间真实指认角色和生活里引发共鸣的反应"
     },
     {
-      "cluster": 240973,
-      "term": "有那味了",
-      "positive": true,
-      "reason": "用味道比喻模仿到位及谐音"
+      "cluster": 217772,
+      "term": "该来的总会来",
+      "positive": false,
+      "reason": "普通感慨混入配对剪辑"
     },
     {
-      "cluster": 246514,
-      "term": "全是名场面",
+      "cluster": 222068,
+      "term": "怎么说我不爱你",
       "positive": true,
-      "reason": "套名场面句式复刻盘点和反讽"
+      "reason": "翻唱和乐器改编同一情歌"
     },
     {
-      "cluster": 249658,
+      "cluster": 222681,
       "term": "练习时长两年半",
       "positive": true,
-      "reason": "以两年半跨场景戏仿练习时长"
+      "reason": "将练习生自述套入不同游戏"
     },
     {
-      "cluster": 307817,
-      "term": "是我的福气",
-      "positive": false,
-      "reason": "普通致谢和广告与反话混杂"
-    },
-    {
-      "cluster": 308483,
-      "term": "油饼食不食",
+      "cluster": 268289,
+      "term": "ヒアソビ",
       "positive": true,
-      "reason": "把质问改成食物谐音"
+      "reason": "多角色仿跳玩火舞段"
     },
     {
-      "cluster": 335425,
-      "term": "你的crush降临了吗",
+      "cluster": 269107,
+      "term": "不是吧这都拿不下你",
       "positive": true,
-      "reason": "冬季提问句展示心动对象"
+      "reason": "展示魅力后故作惊讶地反问"
     },
     {
-      "cluster": 353524,
-      "term": "原神启动",
+      "cluster": 285648,
+      "term": "这都拿不下你",
       "positive": true,
-      "reason": "游戏启动喊话及换字改编"
+      "reason": "以拿不下你反问配合魅力展示"
     },
     {
-      "cluster": 367314,
-      "term": "提拉米苏cake",
+      "cluster": 298922,
+      "term": "小别扇",
       "positive": true,
-      "reason": "同歌翻跳挑战和换声"
+      "reason": "跨游戏复现电影里小瘪三的谐写"
     },
     {
-      "cluster": 384839,
-      "term": "不中了",
+      "cluster": 325975,
+      "term": "sadcat",
       "positive": true,
-      "reason": "借方言不中了表达招架不住"
+      "reason": "多角色复刻悲伤猫舞"
     },
     {
-      "cluster": 406066,
-      "term": "更喜欢你",
-      "positive": false,
-      "reason": "营销编号批量文案混入歌曲"
-    },
-    {
-      "cluster": 505615,
-      "term": "我是最棒的",
+      "cluster": 339468,
+      "term": "再多看一眼就会爆炸",
       "positive": true,
-      "reason": "自夸模板替换角色并配反差情节"
+      "reason": "借歌词形容不同场景的强烈冲击"
     },
     {
-      "cluster": 585549,
-      "term": "亲爱的别生气了",
+      "cluster": 350827,
+      "term": "笑不活",
       "positive": true,
-      "reason": "同一句哄人台词换角色变装"
+      "reason": "借笑不活描述不同场合的笑点"
     },
     {
-      "cluster": 606525,
-      "term": "珠满摇",
+      "cluster": 369646,
+      "term": "太有实力了",
       "positive": true,
-      "reason": "复刻珠满摇编舞"
+      "reason": "用实力夸张感叹消费和游戏表现"
     },
     {
-      "cluster": 629233,
-      "term": "追上我命都给你哦",
+      "cluster": 375148,
+      "term": "王小桃",
       "positive": true,
-      "reason": "追逐台词套不同角色"
+      "reason": "角色戏称衍生换声和跨作改编"
     },
     {
-      "cluster": 700305,
-      "term": "浅浅的微笑",
+      "cluster": 376704,
+      "term": "我再也不玩抽象了",
       "positive": true,
-      "reason": "乌梅子酱歌词换词改唱"
+      "reason": "复用被骂后宣布戒掉抽象的反应句"
     },
     {
-      "cluster": 883763,
-      "term": "弱虫だって",
+      "cluster": 377127,
+      "term": "你是真饿了",
       "positive": true,
-      "reason": "同歌填词翻唱和自制影像"
+      "reason": "借饥饿类比调侃不挑对象"
     },
     {
-      "cluster": 1022626,
-      "term": "张函瑞进行曲",
+      "cluster": 382372,
+      "term": "dudududu",
       "positive": true,
-      "reason": "同款舞蹈挑战"
+      "reason": "仿车手应援曲写出音调并跨作品配音"
     },
     {
-      "cluster": 1115444,
-      "term": "电子榨菜",
-      "positive": true,
-      "reason": "把下饭内容称作电子榨菜"
-    },
-    {
-      "cluster": 1132295,
-      "term": "と僕らと",
-      "positive": true,
-      "reason": "替换日文歌名首词配剪"
-    },
-    {
-      "cluster": 1443129,
-      "term": "辛巴巴巴鲁比拉",
-      "positive": true,
-      "reason": "外语空耳和中文续句"
-    },
-    {
-      "cluster": 1798153,
-      "term": "选择金钱还是面子",
-      "positive": true,
-      "reason": "二选一台词配不同人物"
-    },
-    {
-      "cluster": 1939762,
-      "term": "奇怪的知识增加了",
-      "positive": true,
-      "reason": "把意外见闻说成奇怪知识增长"
-    },
-    {
-      "cluster": 2080712,
-      "term": "是表哥吗",
-      "positive": true,
-      "reason": "表哥问答跨游戏套用"
-    },
-    {
-      "cluster": 2160719,
-      "term": "好凉凉",
-      "positive": true,
-      "reason": "吃桃台词改食物和动作"
-    },
-    {
-      "cluster": 2194900,
-      "term": "孤高之人",
-      "positive": false,
-      "reason": "原作解说和购书混合其他山景文字"
-    },
-    {
-      "cluster": 2212426,
-      "term": "来玩二字接龙吧",
-      "positive": true,
-      "reason": "角色轮流二字接龙"
-    },
-    {
-      "cluster": 2287591,
-      "term": "直接电",
-      "positive": true,
-      "reason": "直接电与走流程构成接话"
-    },
-    {
-      "cluster": 2406166,
-      "term": "无牙仔跳舞",
-      "positive": true,
-      "reason": "复刻无牙仔舞蹈和配乐"
-    },
-    {
-      "cluster": 2576430,
-      "term": "チカっとチカ千花っ",
-      "positive": true,
-      "reason": "跨角色复刻书记舞"
-    },
-    {
-      "cluster": 2590053,
-      "term": "含妈量极高",
-      "positive": true,
-      "reason": "用含量戏称台词密度"
-    },
-    {
-      "cluster": 2612131,
-      "term": "光开朗大男孩",
-      "positive": true,
-      "reason": "阳光开朗大男孩跨作品手书"
-    },
-    {
-      "cluster": 3444467,
-      "term": "铁窗泪",
-      "positive": false,
-      "reason": "短剧营销和入狱新闻混合歌曲"
-    },
-    {
-      "cluster": 3562033,
-      "term": "别辜负眼前季节",
-      "positive": true,
-      "reason": "同句歌配季节剪辑"
-    },
-    {
-      "cluster": 3616317,
-      "term": "怪会不会太少了",
-      "positive": true,
-      "reason": "反问怪少调侃关卡"
-    },
-    {
-      "cluster": 3683094,
-      "term": "我有勇气我都不怕",
-      "positive": true,
-      "reason": "动画歌曲跨场景引用"
-    },
-    {
-      "cluster": 3778462,
-      "term": "忘情牛肉面",
-      "positive": true,
-      "reason": "借空耳配合剪辑和音游"
-    },
-    {
-      "cluster": 3953073,
-      "term": "テト31世",
-      "positive": true,
-      "reason": "同曲编舞和翻唱"
-    },
-    {
-      "cluster": 4287811,
-      "term": "风yyds",
-      "positive": true,
-      "reason": "把缩写赞语接在风格之后"
-    },
-    {
-      "cluster": 4491905,
-      "term": "馋她身子",
-      "positive": true,
-      "reason": "借台词调侃迷恋外表"
-    },
-    {
-      "cluster": 4528162,
-      "term": "豪大大鸡排",
-      "positive": true,
-      "reason": "叫卖声鬼畜混搭"
-    },
-    {
-      "cluster": 4545926,
-      "term": "请选择你的天气男友",
-      "positive": true,
-      "reason": "天气分型替换心动人物"
-    },
-    {
-      "cluster": 4551111,
-      "term": "乐正绫十周年生日快乐",
-      "positive": true,
-      "reason": "十周年点歌翻调与应援舞"
-    },
-    {
-      "cluster": 4719512,
-      "term": "班门弄斧",
-      "positive": false,
-      "reason": "法海台词与成语本义及歌曲混杂"
-    },
-    {
-      "cluster": 4739167,
-      "term": "这场战斗并非清汤寡水",
-      "positive": true,
-      "reason": "用烹饪台词调侃游戏对战"
-    },
-    {
-      "cluster": 5212732,
-      "term": "给老婆的保证书",
-      "positive": true,
-      "reason": "保证书换角色仿写"
-    },
-    {
-      "cluster": 5561344,
-      "term": "大意失仙人",
-      "positive": true,
-      "reason": "替换失仙人主角"
-    },
-    {
-      "cluster": 5563259,
-      "term": "edg夺冠flag",
-      "positive": true,
-      "reason": "夺冠后兑现不同承诺"
-    },
-    {
-      "cluster": 5596606,
+      "cluster": 404862,
       "term": "海的那边是什么",
       "positive": true,
-      "reason": "海的那边问句跨角色引用"
+      "reason": "移用动漫自由之问并替换景物"
     },
     {
-      "cluster": 6035082,
-      "term": "把我当日本人整",
-      "positive": true,
-      "reason": "借被整台词自嘲遭遇"
-    },
-    {
-      "cluster": 6196431,
-      "term": "苏卡不列",
-      "positive": true,
-      "reason": "俄语空耳配歌改编"
-    },
-    {
-      "cluster": 6199277,
-      "term": "勇敢牛牛",
-      "positive": true,
-      "reason": "勇敢牛牛口号改写后半句"
-    },
-    {
-      "cluster": 6235795,
-      "term": "洛天依cos",
-      "positive": true,
-      "reason": "多人扮演同一虚拟形象实景创作"
-    },
-    {
-      "cluster": 6706127,
-      "term": "风扇坏了",
-      "positive": true,
-      "reason": "风扇坏了口播引出只转没风的反差"
-    },
-    {
-      "cluster": 7049987,
-      "term": "以雷霆击碎黑暗",
-      "positive": true,
-      "reason": "借游戏台词配不同雷电场面"
-    },
-    {
-      "cluster": 7089459,
-      "term": "春知晓梦不觉恰似你我那年",
-      "positive": true,
-      "reason": "同句歌词跨作品配剪"
-    },
-    {
-      "cluster": 7266592,
-      "term": "招生减章",
-      "positive": true,
-      "reason": "各校仿招生宣传反向劝退"
-    },
-    {
-      "cluster": 7472088,
-      "term": "雷霆嘎巴",
-      "positive": true,
-      "reason": "俄语空耳喊话跨角色套用"
-    },
-    {
-      "cluster": 7497931,
-      "term": "水晶吊坠",
+      "cluster": 432180,
+      "term": "更喜欢你",
       "positive": false,
-      "reason": "商品售卖与直播鬼畜混群"
+      "reason": "批量素材编号与多种比较句混合"
     },
     {
-      "cluster": 7513062,
-      "term": "冲我来的",
+      "cluster": 465831,
+      "term": "那一天的忧郁忧郁起来",
       "positive": true,
-      "reason": "以坏了冲我来的调侃被针对"
+      "reason": "谐改副歌为鱿鱼并配游戏画面"
+    },
+    {
+      "cluster": 473331,
+      "term": "关注塔菲喵",
+      "positive": true,
+      "reason": "复现猫叫求关注口号并改电音"
+    },
+    {
+      "cluster": 657430,
+      "term": "老贝榨",
+      "positive": true,
+      "reason": "把老被炸谐写为角色名跨游戏复用"
+    },
+    {
+      "cluster": 782069,
+      "term": "verity同人",
+      "positive": true,
+      "reason": "多个作者围绕同一对象拟人和手书"
+    },
+    {
+      "cluster": 810210,
+      "term": "太草了",
+      "positive": true,
+      "reason": "借草及谐写表达荒诞好笑"
+    },
+    {
+      "cluster": 931410,
+      "term": "哦齁齁齁齁齁",
+      "positive": true,
+      "reason": "重复拟声加音调模仿角色声音"
+    },
+    {
+      "cluster": 932028,
+      "term": "酱味大鸡",
+      "positive": true,
+      "reason": "借酱味大鸡谐音调侃降维打击"
+    },
+    {
+      "cluster": 1001638,
+      "term": "我是云南的",
+      "positive": true,
+      "reason": "多语翻译和游戏版地域自我介绍"
+    },
+    {
+      "cluster": 1147716,
+      "term": "如果我变成石头你还会爱我吗",
+      "positive": true,
+      "reason": "用不同角色试探变石头后是否还爱"
+    },
+    {
+      "cluster": 1161657,
+      "term": "秘制小汉堡",
+      "positive": true,
+      "reason": "跨作品复刻和戏仿老八汉堡"
+    },
+    {
+      "cluster": 1162257,
+      "term": "奥利给",
+      "positive": true,
+      "reason": "倒读加油口号衍生成食物玩笑"
+    },
+    {
+      "cluster": 1311119,
+      "term": "看我超级大陆",
+      "positive": true,
+      "reason": "以多种谐音仿唱游戏片段"
+    },
+    {
+      "cluster": 1367084,
+      "term": "男人就要穿衣服",
+      "positive": true,
+      "reason": "按不同角色重演穿衣废话"
+    },
+    {
+      "cluster": 1379293,
+      "term": "米糕摇",
+      "positive": true,
+      "reason": "不同作者仿跳米糕摇"
+    },
+    {
+      "cluster": 1485543,
+      "term": "拿东西给我拿好了呀",
+      "positive": true,
+      "reason": "把方言叮嘱配给队友和宠物"
+    },
+    {
+      "cluster": 2253860,
+      "term": "不儿",
+      "positive": true,
+      "reason": "将口语不是缩写为儿化质疑开头"
+    },
+    {
+      "cluster": 2346341,
+      "term": "穷玩车富玩表顶富就玩熊大快跑",
+      "positive": true,
+      "reason": "借车表顺口溜调侃游戏投入"
+    },
+    {
+      "cluster": 2533866,
+      "term": "追上的话命都给你哦",
+      "positive": true,
+      "reason": "追逐台词移用到考试和人物互动"
+    },
+    {
+      "cluster": 2608413,
+      "term": "传奇耐活王",
+      "positive": true,
+      "reason": "替换耐受对象夸张称王"
+    },
+    {
+      "cluster": 2818218,
+      "term": "我总是一个人从午夜到清晨",
+      "positive": true,
+      "reason": "用同句歌词剪辑和扮演不同人物"
+    },
+    {
+      "cluster": 3148346,
+      "term": "这扯不扯",
+      "positive": true,
+      "reason": "跨圈套用质问口头禅"
+    },
+    {
+      "cluster": 3306858,
+      "term": "治好了也流口水",
+      "positive": true,
+      "reason": "跨游戏借治后仍流口水调侃失误"
+    },
+    {
+      "cluster": 3450649,
+      "term": "俺の愛馬が",
+      "positive": true,
+      "reason": "把马娘喊声移植到其他游戏"
+    },
+    {
+      "cluster": 3467678,
+      "term": "梦泪猎手",
+      "positive": true,
+      "reason": "以电竞解说做音游和跨游戏改编"
+    },
+    {
+      "cluster": 3469540,
+      "term": "空手变卡",
+      "positive": true,
+      "reason": "替换卡片复拍空手变卡"
+    },
+    {
+      "cluster": 3649750,
+      "term": "饿啊",
+      "positive": false,
+      "reason": "饥饿描述与多种拟声混杂"
+    },
+    {
+      "cluster": 3672685,
+      "term": "神秘出餐口",
+      "positive": true,
+      "reason": "玩家把不同地图的击杀位置叫出餐口"
+    },
+    {
+      "cluster": 4202367,
+      "term": "动了资本的蛋糕",
+      "positive": true,
+      "reason": "套用资本阴谋解释游戏倒霉"
+    },
+    {
+      "cluster": 4518751,
+      "term": "篮球和鸡",
+      "positive": true,
+      "reason": "用篮球和鸡的组合问答暗示偶像名场面"
+    },
+    {
+      "cluster": 4520625,
+      "term": "蛋糕吃不完我打包带走",
+      "positive": true,
+      "reason": "说唱句换宾语续写打包"
+    },
+    {
+      "cluster": 4648756,
+      "term": "展示韧性",
+      "positive": true,
+      "reason": "把韧性说法移给人物并绘制同人"
+    },
+    {
+      "cluster": 5203841,
+      "term": "很有精神",
+      "positive": true,
+      "reason": "复述音量口令并移植到游戏"
+    },
+    {
+      "cluster": 5285506,
+      "term": "グリズリーに襲われたら",
+      "positive": true,
+      "reason": "改换袭击者制作多角色手书"
+    },
+    {
+      "cluster": 5320635,
+      "term": "这是啥子干员",
+      "positive": true,
+      "reason": "仿方言发问调侃干员表现"
+    },
+    {
+      "cluster": 5398939,
+      "term": "没有妈妈好寂寞",
+      "positive": true,
+      "reason": "替换人物复现阿尼亚撒娇"
+    },
+    {
+      "cluster": 5806159,
+      "term": "最后攻势",
+      "positive": true,
+      "reason": "把同一攻势旁白移植到不同世界观"
+    },
+    {
+      "cluster": 6102931,
+      "term": "食油饼",
+      "positive": true,
+      "reason": "用食物谐音改写质问和接话"
+    },
+    {
+      "cluster": 6235779,
+      "term": "假如这一切都没有发生",
+      "positive": true,
+      "reason": "为不同游戏改写未曾发生的剧情"
+    },
+    {
+      "cluster": 6418505,
+      "term": "遗憾奖",
+      "positive": true,
+      "reason": "不同角色同曲重绘手书"
+    },
+    {
+      "cluster": 6582528,
+      "term": "这得花不少",
+      "positive": true,
+      "reason": "换成本单位重演报价台词"
+    },
+    {
+      "cluster": 6627883,
+      "term": "是坤坤",
+      "positive": true,
+      "reason": "把坤坤替换到游戏道具和电子木鱼"
+    },
+    {
+      "cluster": 6764727,
+      "term": "我的世界皓宸",
+      "positive": false,
+      "reason": "游戏账号引流文案与昵称重复"
     }
   ],
   "unseen_sample": [
     {
-      "cluster": 1149,
-      "term": "任务罢了",
+      "cluster": 43769,
+      "term": "逗逗你的呀",
       "positive": true,
-      "reason": "套任务借口掩饰主动行为"
+      "reason": "跨赛事和游戏复用戏耍后揭底的语气"
     },
     {
-      "cluster": 6896,
-      "term": "我不是小朋友",
+      "cluster": 54932,
+      "term": "原来你拼命的把我往外推",
+      "positive": true,
+      "reason": "移用被往外推的误会对白"
+    },
+    {
+      "cluster": 195110,
+      "term": "不残血不会玩",
+      "positive": true,
+      "reason": "多游戏以残血才会玩自嘲反杀"
+    },
+    {
+      "cluster": 216344,
+      "term": "老公你说句话呀",
+      "positive": true,
+      "reason": "复述催促台词并作鬼畜及写歌"
+    },
+    {
+      "cluster": 221874,
+      "term": "太生草了",
+      "positive": true,
+      "reason": "把生草借作离谱好笑的感叹"
+    },
+    {
+      "cluster": 242127,
+      "term": "这是一个悲伤的故事",
+      "positive": true,
+      "reason": "以悲伤故事反讽倒霉翻车"
+    },
+    {
+      "cluster": 259092,
+      "term": "一方水土养一方熊猫",
       "positive": false,
-      "reason": "泛指年龄和成长，未见特定仿写"
+      "reason": "熊猫日常切片和活动标签为主"
     },
     {
-      "cluster": 150244,
-      "term": "比比拉布",
+      "cluster": 308968,
+      "term": "cialloω",
       "positive": true,
-      "reason": "拟声配乐衍生角色和跟跳"
+      "reason": "跨作品仿用问候语和颜文字"
     },
     {
-      "cluster": 181389,
-      "term": "天还是黑了",
-      "positive": true,
-      "reason": "替换游戏和平台感叹天黑"
-    },
-    {
-      "cluster": 297527,
-      "term": "人类群星闪耀时",
+      "cluster": 314602,
+      "term": "嗷呜嗷呜",
       "positive": false,
-      "reason": "书名和读书讨论与反讽集锦混杂"
+      "reason": "宠物拟声和角色叫声混杂"
     },
     {
-      "cluster": 357155,
-      "term": "年轻就是好",
+      "cluster": 327826,
+      "term": "实在是太美",
       "positive": true,
-      "reason": "倒头就睡反讽突然倒下"
+      "reason": "换字套唱只因你太美"
     },
     {
-      "cluster": 362310,
-      "term": "嘟嘟哒嘟嘟哒",
+      "cluster": 331691,
+      "term": "朕宰了你",
       "positive": true,
-      "reason": "拟声旋律模仿和跨场景改写"
+      "reason": "皇帝呵斥台词跨剧重剪"
     },
     {
-      "cluster": 369813,
-      "term": "社交的手腕",
-      "positive": true,
-      "reason": "社交手段配音改编成段子"
-    },
-    {
-      "cluster": 418483,
-      "term": "原地猫步",
-      "positive": true,
-      "reason": "多场景仿走原地猫步"
-    },
-    {
-      "cluster": 429876,
-      "term": "你们男生什么时候最紧张",
-      "positive": true,
-      "reason": "用提问引出不同游戏紧张时刻"
-    },
-    {
-      "cluster": 562903,
-      "term": "al生成",
+      "cluster": 337181,
+      "term": "金生日快乐",
       "positive": false,
-      "reason": "泛指生成方式和作品声明"
+      "reason": "不同人物的普通生日祝词"
     },
     {
-      "cluster": 608000,
-      "term": "能绷住的也是神人了",
-      "positive": true,
-      "reason": "固定笑点挑战句"
-    },
-    {
-      "cluster": 618498,
-      "term": "我绷住了",
-      "positive": true,
-      "reason": "以绷住和反问接续忍笑挑战"
-    },
-    {
-      "cluster": 633165,
-      "term": "虽然是个无所谓的夜晚",
-      "positive": true,
-      "reason": "同一夜晚歌词用于情感剪辑"
-    },
-    {
-      "cluster": 675501,
-      "term": "开摆就完了",
-      "positive": true,
-      "reason": "台词配音跨角色模仿"
-    },
-    {
-      "cluster": 699675,
-      "term": "完整的一生",
-      "positive": true,
-      "reason": "借完整人生句式改写角色命运"
-    },
-    {
-      "cluster": 928952,
-      "term": "拥抱新生吧",
-      "positive": true,
-      "reason": "替换召唤对象演绎台词"
-    },
-    {
-      "cluster": 1303449,
-      "term": "阿伟死了",
-      "positive": true,
-      "reason": "用人名谐音表达被萌到"
-    },
-    {
-      "cluster": 1340797,
-      "term": "哦哈哟学妹",
-      "positive": true,
-      "reason": "跨角色仿念日语招呼"
-    },
-    {
-      "cluster": 1867191,
-      "term": "张艺兴大花轿舞蹈",
-      "positive": true,
-      "reason": "复刻大花轿舞蹈"
-    },
-    {
-      "cluster": 1952530,
-      "term": "那就开摆",
-      "positive": true,
-      "reason": "用寄了接开摆调侃赛果"
-    },
-    {
-      "cluster": 2005470,
-      "term": "虚無さん",
-      "positive": true,
-      "reason": "歌曲跨角色翻唱和翻跳"
-    },
-    {
-      "cluster": 2192515,
-      "term": "坐杀博徒",
-      "positive": true,
-      "reason": "领域招式换角色跨游戏复现"
-    },
-    {
-      "cluster": 2411977,
-      "term": "该怎么做怎么做灵魂才不会破",
-      "positive": true,
-      "reason": "嗵嗵歌句配不同作品"
-    },
-    {
-      "cluster": 2544458,
-      "term": "的实力并不强",
-      "positive": true,
-      "reason": "替换主角反说实力弱"
-    },
-    {
-      "cluster": 2550666,
-      "term": "低山臭水遇雷霆",
-      "positive": true,
-      "reason": "用反转山水句调侃配对"
-    },
-    {
-      "cluster": 2577400,
-      "term": "吾辈楷模",
-      "positive": true,
-      "reason": "以楷模反讽出格举动"
-    },
-    {
-      "cluster": 2972061,
-      "term": "赛博坦怪兽",
-      "positive": true,
-      "reason": "把改装车拟作赛博坦怪兽"
-    },
-    {
-      "cluster": 3045486,
-      "term": "六星街里还传来",
-      "positive": true,
-      "reason": "苹果香歌词续接改编"
-    },
-    {
-      "cluster": 3348838,
-      "term": "不敢带你回",
-      "positive": true,
-      "reason": "换地名方言仿唱"
-    },
-    {
-      "cluster": 3474985,
-      "term": "世人说什么正邪两派",
-      "positive": true,
-      "reason": "正邪歌词借指角色关系"
-    },
-    {
-      "cluster": 3705740,
-      "term": "天另一侧",
-      "positive": true,
-      "reason": "同曲翻唱与手书"
-    },
-    {
-      "cluster": 3789087,
-      "term": "我欲成冰再也无退路",
-      "positive": true,
-      "reason": "励志歌词配角色剪辑"
-    },
-    {
-      "cluster": 3836970,
-      "term": "梦限大ed",
-      "positive": true,
-      "reason": "片尾曲改编混音和自制谱面"
-    },
-    {
-      "cluster": 4207568,
-      "term": "手搓颜料转场",
-      "positive": true,
-      "reason": "借手搓颜料实现变装转场"
-    },
-    {
-      "cluster": 4466305,
-      "term": "吃播第一期",
-      "positive": true,
-      "reason": "不同虚拟角色仿吃播征集食物"
-    },
-    {
-      "cluster": 4494120,
-      "term": "版黑人抬棺",
-      "positive": true,
-      "reason": "跨地区换角色复刻抬棺"
-    },
-    {
-      "cluster": 4503042,
-      "term": "温蒂公主的侍卫",
-      "positive": true,
-      "reason": "同歌多组翻唱与人物配剪"
-    },
-    {
-      "cluster": 4535922,
-      "term": "略有失重感",
-      "positive": true,
-      "reason": "用失重感调侃游戏起飞"
-    },
-    {
-      "cluster": 4551262,
-      "term": "保险说去吧",
-      "positive": true,
-      "reason": "把事故推给保险的台词挪到游戏"
-    },
-    {
-      "cluster": 4728904,
-      "term": "绿尸寒",
-      "positive": true,
-      "reason": "律师函谐音多场景戏仿"
-    },
-    {
-      "cluster": 4794579,
-      "term": "爱一人怎惧雨打风吹",
-      "positive": true,
-      "reason": "借歌词剪辑不同角色关系"
-    },
-    {
-      "cluster": 5129549,
-      "term": "メランコリック",
+      "cluster": 341483,
+      "term": "很高兴遇见你",
       "positive": false,
-      "reason": "两首不同日文歌合并在一起"
+      "reason": "晚会片段与日常寒暄混群"
     },
     {
-      "cluster": 5171895,
-      "term": "紫色心情",
+      "cluster": 346518,
+      "term": "这就是我们热血沸腾的组合技",
+      "positive": true,
+      "reason": "玩家合击套用同一热血台词"
+    },
+    {
+      "cluster": 366114,
+      "term": "们看什么",
+      "positive": true,
+      "reason": "替换行为反问观众不做就看什么"
+    },
+    {
+      "cluster": 368305,
+      "term": "一玩一个不吱声",
+      "positive": true,
+      "reason": "跨游戏用不吱声调侃挫败"
+    },
+    {
+      "cluster": 382701,
+      "term": "一阵强劲的音乐响起",
+      "positive": true,
+      "reason": "套用强劲音乐旁白引出不同角色"
+    },
+    {
+      "cluster": 384451,
+      "term": "bro有话说",
+      "positive": true,
+      "reason": "用骷髅表情配固定开场暗示发言"
+    },
+    {
+      "cluster": 466617,
+      "term": "余生哥",
+      "positive": true,
+      "reason": "戏仿给主播打赏和求买包的对话"
+    },
+    {
+      "cluster": 556269,
+      "term": "无敌战争",
       "positive": false,
-      "reason": "音游曲目与其他同名用法混杂"
+      "reason": "作品战役与游戏段位混在一起"
     },
     {
-      "cluster": 5254528,
-      "term": "女儿心总如水",
-      "positive": true,
-      "reason": "同句歌词套用角色画面"
-    },
-    {
-      "cluster": 5554187,
-      "term": "coincidance",
-      "positive": true,
-      "reason": "不同人物模仿抖肩舞"
-    },
-    {
-      "cluster": 5580246,
-      "term": "阿瑟请坐",
-      "positive": true,
-      "reason": "家庭对白换词戏仿"
-    },
-    {
-      "cluster": 5692466,
-      "term": "雨是神明的烟花",
-      "positive": true,
-      "reason": "同曲翻唱与哭戏配剪"
-    },
-    {
-      "cluster": 6019261,
-      "term": "清心咒",
-      "positive": true,
-      "reason": "堵车念咒改成不同角色版本"
-    },
-    {
-      "cluster": 6195482,
-      "term": "沙雕手书",
+      "cluster": 660141,
+      "term": "鸡蛋啊",
       "positive": false,
-      "reason": "只共用搞笑手书类型"
+      "reason": "组合技台词和不同空耳歌曲混群"
     },
     {
-      "cluster": 6276790,
-      "term": "请支持泡沫之梦",
+      "cluster": 684406,
+      "term": "是我还不够好",
       "positive": true,
-      "reason": "你是谁式拉票问答配画"
+      "reason": "同段旋律跨圈用于慢摇和角色剪辑"
     },
     {
-      "cluster": 6332925,
-      "term": "cpcb随意",
+      "cluster": 767761,
+      "term": "人生本该如花绚烂",
+      "positive": true,
+      "reason": "替换后半句配合游戏动画混剪"
+    },
+    {
+      "cluster": 773003,
+      "term": "生活仍在继续",
+      "positive": true,
+      "reason": "把生活继续的歌曲配到不同游戏"
+    },
+    {
+      "cluster": 789199,
+      "term": "求求了让我火一次吧",
       "positive": false,
-      "reason": "同人作品常规关系标记"
+      "reason": "通用求流量标签"
     },
     {
-      "cluster": 6562441,
-      "term": "我杀猪养你",
+      "cluster": 1136143,
+      "term": "莫拜观音",
+      "positive": true,
+      "reason": "跨作品配对剪辑并翻奏改唱"
+    },
+    {
+      "cluster": 1162057,
+      "term": "嗨到不行",
+      "positive": true,
+      "reason": "复述高涨台词表现游戏兴奋"
+    },
+    {
+      "cluster": 1171431,
+      "term": "一生要强的",
+      "positive": true,
+      "reason": "替换群体调侃过强的胜负欲"
+    },
+    {
+      "cluster": 1195461,
+      "term": "中国大力王",
+      "positive": true,
+      "reason": "套大力王形象恶搞秀才"
+    },
+    {
+      "cluster": 1198571,
+      "term": "蓝白小呆瓜",
       "positive": false,
-      "reason": "主要是原剧台词及宣传解说"
+      "reason": "同一主播比赛录屏为主"
     },
     {
-      "cluster": 6619898,
-      "term": "当当当",
+      "cluster": 1341085,
+      "term": "单车变摩托",
+      "positive": true,
+      "reason": "借单车变摩托鼓励抽卡和游戏押注"
+    },
+    {
+      "cluster": 1527132,
+      "term": "我坐戏子楼台前",
+      "positive": true,
+      "reason": "同一对句歌词跨游戏配剪"
+    },
+    {
+      "cluster": 1549581,
+      "term": "想起了一位故人",
       "positive": false,
-      "reason": "出场拟声与舞曲和游戏语音混群"
+      "reason": "普通怀旧短句缺少共同指向"
     },
     {
-      "cluster": 6628305,
-      "term": "纯欲天花板",
+      "cluster": 1580435,
+      "term": "自己看看阴不阴",
       "positive": true,
-      "reason": "用天花板比喻纯欲风典型"
+      "reason": "玩家替换游戏对象质问设计阴险"
     },
     {
-      "cluster": 6688367,
-      "term": "的爱情专属权",
+      "cluster": 2587270,
+      "term": "扣1佛祖",
       "positive": true,
-      "reason": "替换角色演绎爱情专属权"
+      "reason": "将扣数字和功德玩笑组合并改写"
     },
     {
-      "cluster": 6756611,
-      "term": "天空你是否知晓一切",
+      "cluster": 2622151,
+      "term": "我是终将升起的烈阳",
       "positive": true,
-      "reason": "同一歌词反复引用配乐"
+      "reason": "把角色宣言用于其他人物和现实仿作"
     },
     {
-      "cluster": 6913314,
-      "term": "开学我就这样",
+      "cluster": 3425514,
+      "term": "你说的一点都对",
       "positive": true,
-      "reason": "开学情境模仿和续句"
+      "reason": "仿语病句戏谑回复"
     },
     {
-      "cluster": 7089510,
-      "term": "请苍天",
-      "positive": true,
-      "reason": "用古装喊冤句为日常辩解"
-    },
-    {
-      "cluster": 7243574,
-      "term": "第五人格官方",
+      "cluster": 3515327,
+      "term": "踩着自己",
       "positive": false,
-      "reason": "普通官方动态及投诉夹杂尖叫模仿"
+      "reason": "同款游戏地图的过关实况"
+    },
+    {
+      "cluster": 3611640,
+      "term": "鼻屎弄的奶奶笑",
+      "positive": true,
+      "reason": "用鼻屎和奶奶等谐音复述长串空耳"
+    },
+    {
+      "cluster": 3899845,
+      "term": "当你学会走路用腰发力",
+      "positive": true,
+      "reason": "模仿腰发力走路并套给游戏角色"
+    },
+    {
+      "cluster": 4013252,
+      "term": "迎接我的狮子之牙吧",
+      "positive": true,
+      "reason": "将狮子之牙台词移给其他游戏角色"
+    },
+    {
+      "cluster": 4133861,
+      "term": "不啥",
+      "positive": true,
+      "reason": "替换人名反复仿写省略号停顿"
+    },
+    {
+      "cluster": 4166592,
+      "term": "1a秒了",
+      "positive": true,
+      "reason": "复述连招解说并故意展示反例"
+    },
+    {
+      "cluster": 4284753,
+      "term": "你卖吗",
+      "positive": true,
+      "reason": "复演连问卖不卖的宠物误会"
+    },
+    {
+      "cluster": 4563399,
+      "term": "我的长枪被大雨磨钝了",
+      "positive": true,
+      "reason": "长枪战马独白改写后半句"
+    },
+    {
+      "cluster": 4661254,
+      "term": "师姐说剑修第一课就是扎高马尾",
+      "positive": true,
+      "reason": "多人按剑修台词扎马尾并改成双马尾"
+    },
+    {
+      "cluster": 4865397,
+      "term": "众神归位",
+      "positive": true,
+      "reason": "借神话比喻车队和艺人聚齐"
+    },
+    {
+      "cluster": 4886092,
+      "term": "水龙水龙别哭啦",
+      "positive": true,
+      "reason": "角色安慰语衍生黏土与乐器演奏"
+    },
+    {
+      "cluster": 5166514,
+      "term": "术力口抢麦",
+      "positive": true,
+      "reason": "多人拼接歌声模拟抢麦比赛"
+    },
+    {
+      "cluster": 5207170,
+      "term": "来偷袭",
+      "positive": true,
+      "reason": "借偷袭台词调侃游戏遭遇"
+    },
+    {
+      "cluster": 5517768,
+      "term": "我爱的很透明像是玻璃",
+      "positive": true,
+      "reason": "将玻璃比喻配合不同配对剪辑"
+    },
+    {
+      "cluster": 5584719,
+      "term": "心脏撒撒给哟",
+      "positive": true,
+      "reason": "动漫口号空耳跨游戏喊话"
+    },
+    {
+      "cluster": 5609019,
+      "term": "史诗级抗抑郁",
+      "positive": true,
+      "reason": "把搞笑场面戏称为抗抑郁大片"
+    },
+    {
+      "cluster": 6238975,
+      "term": "结尾爆杀",
+      "positive": true,
+      "reason": "将爆杀移用为结尾反转的预告"
+    },
+    {
+      "cluster": 6295028,
+      "term": "大荒囚天指",
+      "positive": true,
+      "reason": "借招式名调侃竞技操作和现实场面"
+    },
+    {
+      "cluster": 6465195,
+      "term": "强者从不抱怨环境",
+      "positive": true,
+      "reason": "改写后半句反转励志格言"
+    },
+    {
+      "cluster": 6470393,
+      "term": "青梅精",
+      "positive": true,
+      "reason": "多人尝试食物挑战并衍生变装和同人"
+    },
+    {
+      "cluster": 6498267,
+      "term": "钱是英雄胆",
+      "positive": true,
+      "reason": "借同段配乐改写老师和社会教了什么"
+    },
+    {
+      "cluster": 6584083,
+      "term": "这得挨不少电",
+      "positive": true,
+      "reason": "跨游戏以挨电改写礼貌报价"
+    },
+    {
+      "cluster": 6649559,
+      "term": "的恩情还不完",
+      "positive": true,
+      "reason": "更换恩人调侃所谓恩情"
     }
   ],
-  "mismatches": []
+  "mismatches": [
+    {
+      "cluster": 5565682,
+      "term": "发疯文学",
+      "reason": "林黛玉发疯文学只是少量分支，主群是其他发疯文案和小说。"
+    },
+    {
+      "cluster": 266213,
+      "term": "了家人们",
+      "reason": "主群是对家人们的称呼，破防了家人们只占少数。"
+    }
+  ]
 }
