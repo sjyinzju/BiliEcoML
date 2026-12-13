@@ -656,6 +656,50 @@ def community_features(membership, left, right, weights, uses):
     ]).astype(np.float32)
 
 
+def completed_forms(nodes, examples):
+    """Recover the part clipped by the longest-match scan from repeated literal contexts."""
+    terms = nodes["term"].to_list()
+    available = set(terms)
+    completed = terms.copy()
+    readings = examples.filter("literal").group_by("node").agg(pl.col("norm").unique())
+    for node, values in readings.iter_rows():
+        if len(values) < 3:
+            continue
+        term = terms[node]
+        spans = []
+        for text in values:
+            left, found, right = text.partition(term)
+            if found:
+                spans.append((left.rsplit(" ", 1)[-1], right.split(" ", 1)[0]))
+        # A one-sided 95% lower bound must still favour the completion over the fragment.
+        minimum = (len(values) + 1.645 * math.sqrt(len(values))) / 2
+        if minimum >= len(spans):
+            continue
+        # Only follow a continuation shared by a majority of distinct literal contexts.
+        prefix = suffix = ""
+        while True:
+            sides = Counter()
+            for left, right in spans:
+                if len(left) > len(prefix):
+                    sides[0, left[-len(prefix) - 1]] += 1
+                if len(right) > len(suffix):
+                    sides[1, right[len(suffix)]] += 1
+            if not sides:
+                break
+            (side, char), hits = max(sides.items(), key=lambda item: (item[1], item[0]))
+            if hits <= minimum:
+                break
+            if side:
+                suffix += char
+            else:
+                prefix = char + prefix
+            spans = [(l, r) for l, r in spans if l.endswith(prefix) and r.startswith(suffix)]
+            form = prefix + term + suffix
+            if form in available:
+                completed[node] = form
+    return pl.Series("term", completed)
+
+
 def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
     tfidf, vectors, boundaries = representations(nodes, examples, vectors_model)
     print(f"{tfidf[0].nnz:,} sparse text features", flush=True)
@@ -675,7 +719,7 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
     predictor, reference, counts = learned
     if not len(possible):
         return (np.arange(nodes.height, dtype=np.int32), vectors, boundaries,
-                np.zeros((nodes.height, 3), dtype=np.float32), learned, {"links": 0})
+                np.zeros((nodes.height, 3), dtype=np.float32), (left, right, np.empty(0, np.float32)), {"links": 0})
     weights = np.empty(len(possible), dtype=np.float32)
     for base in range(0, len(possible), 48_000):
         stop = min(len(possible), base + 48_000)
@@ -694,6 +738,7 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
                                    pressure, discount_unobserved=True)
     cohesion = community_features(membership, left, right, weights, same_utterance)
     print(f"{membership.max() + 1:,} communities, {counts['same_pairs']:,} learned same-phenomenon pairs; density {reference:.4f}", flush=True)
-    return membership, vectors, boundaries, cohesion, learned, {
+    margin = (weights - reference) / max(1 - reference, np.finfo(np.float32).eps)
+    return membership, vectors, boundaries, cohesion, (left, right, margin), {
         "links": len(possible), "context_links": added_edges, **counts, "density": reference,
     }

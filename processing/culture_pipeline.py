@@ -20,8 +20,8 @@ from processing.culture_classifier import (
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
-    cluster_uses, collect_uses, density_partition, learn_embeddings, relation_observations, relation_samples,
-    relative_degree, train_links, usage_rates,
+    cluster_uses, collect_uses, completed_forms, density_partition, learn_embeddings, relation_observations,
+    relation_samples, relative_degree, train_links, usage_rates,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -33,7 +33,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "position-aware-adoption"
+RELATION_FORMAT = "learned-window-margins"
 
 
 def archive_months(store):
@@ -150,10 +150,28 @@ def write_window(store, period, observations, phrases, observed_exposures, w2v, 
     nodes, history, examples = collect_uses(period, observations, phrases)
     print(f"{nodes.height:,} contextual expressions and {examples.height:,} representative uses", flush=True)
     rate, total = usage_rates(nodes, history, period, observed_exposures)
-    readings = examples.lazy().join(nodes.select("node", "term").lazy(), on="node")
-    usage = project_uses(readings, nodes["term"], projector)
-    membership, vectors, boundaries, cohesion, association, graph = cluster_uses(
+    # Preserve the actual scanned nodes for local edge scoring. A clipped
+    # reading should not become a separate name, search term or temporal bridge.
+    resolved = completed_forms(nodes, examples)
+    changed = resolved != nodes["term"]
+    forms = nodes.with_columns(resolved)
+    quotes = examples
+    if changed.any():
+        quotes = (examples.join(forms.filter(changed).select("node", "term"), on="node", how="left")
+                  .filter(pl.col("term").is_null()
+                          | pl.col("norm").str.replace_all(" ", "").str.contains(pl.col("term"), literal=True))
+                  .drop("term"))
+    readings = quotes.lazy().join(forms.select("node", "term").lazy(), on="node")
+    usage = project_uses(readings, resolved, projector)
+    membership, vectors, boundaries, cohesion, comparisons, graph = cluster_uses(
         nodes, examples, rate, w2v, association, adoption_signal(usage))
+    nodes, examples = forms, quotes
+    graph["restored"] = int(changed.sum())
+    left, right, margin = comparisons
+    identity = resolved.hash(seed=4217)
+    links = pl.DataFrame({"expression": identity.gather(left), "other": identity.gather(right), "margin": margin})
+    links.write_parquet(name.with_suffix(".links.parquet"), compression="zstd")
+    del comparisons, left, right, margin, links
     matrix = feature_matrix(nodes, history, membership, rate, total, vectors)
     mass = np.log1p(nodes["n"].to_numpy())
     context_boundaries = np.zeros((len(matrix), boundaries.shape[1]), dtype=np.float32)
@@ -177,7 +195,7 @@ def write_window(store, period, observations, phrases, observed_exposures, w2v, 
     np.save(name.with_suffix(".features.npy"), matrix)
     np.save(name.with_suffix(".vectors.npy"), centres)
     graph.update(first_month=period[0], last_month=period[-1], expression_uses=nodes.height, communities=len(matrix))
-    return association, graph
+    return graph
 
 
 def relation_stage(store, months, base, work, training, *, observations=None):
@@ -214,7 +232,7 @@ def relation_stage(store, months, base, work, training, *, observations=None):
         if report.is_file():
             graphs.append(json.loads(report.read_text(encoding="utf-8")))
             continue
-        association, graph = write_window(
+        graph = write_window(
             store, period, observations, phrases, observed_exposures, w2v, association, name, projector)
         report.with_suffix(".tmp").write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
         report.with_suffix(".tmp").replace(report)
@@ -228,27 +246,23 @@ def relation_stage(store, months, base, work, training, *, observations=None):
     combine_windows(results, work)
 
 
-def variant_links(uses):
-    """Carry the association learned in joint windows to other uses of the same senses."""
-    # A dominant form can share a local community with another spelling
-    # that leads elsewhere. Use their observed co-membership, not character overlap.
-    forms = (uses.with_columns(pl.struct("expression", "sense").hash().alias("key"))
-             .select("key", "cluster", "share", "specificity")
-             .with_columns(pl.len().over("key").alias("periods")))
-    leading = forms.filter(pl.col("share") == pl.col("share").max().over("cluster"))
-    # One short episode should not absorb an entire long-running background topic.
-    common = pl.col("cluster").n_unique()
-    union = (pl.col("periods") + pl.col("periods_right")).first() - common
-    together = (leading.select("cluster", "key", "periods")
-                .join(forms.select("cluster", "key", "periods"), on="cluster")
-                .filter(pl.col("key") != pl.col("key_right"))
-                .group_by(pl.min_horizontal("key", "key_right").alias("first"),
-                          pl.max_horizontal("key", "key_right").alias("second"))
-                .agg((common / union).cast(pl.Float32).alias("support")))
-    # Each side must have led an actual community at least once.
-    anchors = leading.drop("periods")
-    pairs = (together.join(anchors, left_on="first", right_on="key")
-             .join(anchors, left_on="second", right_on="key")
+def variant_links(uses, comparisons):
+    """Pool the learned support for two uses over the windows in which they were compared."""
+    forms = uses.with_columns(pl.struct("expression", "sense").hash().alias("key"))
+    leading = (forms.filter(pl.col("share") == pl.col("share").max().over("cluster"))
+               .select("key", "cluster", "share", "specificity"))
+    lookup = (forms.select("window", "expression", "key").unique()
+              .join(leading.select("key"), on="key", how="semi"))
+    # Negative comparisons of the same senses offset isolated positive matches.
+    pairs = (comparisons.join(lookup, on=["window", "expression"])
+             .join(lookup.rename({"expression": "other", "key": "partner"}), on=["window", "other"])
+             .filter(pl.col("key") != pl.col("partner"))
+             .group_by(pl.min_horizontal("key", "partner").alias("first"),
+                       pl.max_horizontal("key", "partner").alias("second"))
+             .agg(pl.col("margin").mean().alias("support"))
+             .filter(pl.col("support") > 0)
+             .join(leading, left_on="first", right_on="key")
+             .join(leading, left_on="second", right_on="key")
              .filter(pl.col("cluster") != pl.col("cluster_right")))
     mass = pl.col("share") * pl.col("share_right")
     return pairs.select(pl.col("cluster").alias("left"), pl.col("cluster_right").alias("right"),
@@ -291,7 +305,7 @@ def group_components(size, left, right, weights, resolution, exact):
     return family
 
 
-def cross_window_families(mapping, vectors, offset):
+def cross_window_families(mapping, vectors, offset, comparisons_by_window):
     family = np.arange(offset, dtype=np.int32)
     centres = np.concatenate(vectors)
     available = np.any(centres != 0, axis=1)
@@ -339,7 +353,7 @@ def cross_window_families(mapping, vectors, offset):
         senses.append(usage_senses(part))
         uses = senses[-1].lazy()
         pairs = (uses.join(uses.drop("specificity"), on=["expression", "sense"])
-                 .filter(pl.col("window") < pl.col("window_right"))
+                 .filter(pl.col("cluster") < pl.col("cluster_right"))
                  .with_columns((pl.col("share") * pl.col("share_right")).alias("anchor"))
                  .select("cluster", "cluster_right",
                          (pl.col("anchor") * pl.col("specificity")).alias("anchor"),
@@ -349,7 +363,14 @@ def cross_window_families(mapping, vectors, offset):
             bridge(batch, left, right, batch["anchor"].to_numpy())
     del bridges
     exact = sum(map(len, weights))
-    for batch in variant_links(pl.concat(senses).lazy()).collect_batches(chunk_size=140_000, engine="streaming"):
+    if not comparisons:
+        return family
+    # Estimate background density on intact repetitions. Scoring more tenuous
+    # neighbours must not lower the cost of merging unrelated communities.
+    resolution = max(np.finfo(np.float32).eps, noise.sum() / max(1, len(noise))
+                     * total_importance / comparisons)
+    variants = variant_links(pl.concat(senses).lazy(), comparisons_by_window)
+    for batch in variants.collect_batches(chunk_size=140_000, engine="streaming"):
         left, right = batch["left"].to_numpy(), batch["right"].to_numpy()
         bridge(batch, left, right, batch["anchor"].to_numpy())
     del centres, senses
@@ -357,8 +378,6 @@ def cross_window_families(mapping, vectors, offset):
         left, right = np.concatenate(edges).T
         weights = np.concatenate(weights)
         del edges
-        resolution = max(np.finfo(np.float32).eps, noise.sum() / max(1, len(noise))
-                         * total_importance / comparisons)
         family = group_components(offset, left, right, weights, resolution, exact)
     return family
 
@@ -386,7 +405,9 @@ def combine_windows(windows, work):
         mapping = pl.concat(members).drop("node").with_row_index("node")
         family = np.arange(offset, dtype=np.int32)
         if len(windows) > 1:
-            family = cross_window_families(mapping, vectors, offset)
+            comparisons = pl.concat([pl.scan_parquet(name.with_suffix(".links.parquet")).with_columns(
+                pl.lit(i).alias("window")) for i, name in enumerate(windows)])
+            family = cross_window_families(mapping, vectors, offset, comparisons)
             vectors.clear()
             remap = pl.DataFrame({"cluster": np.arange(offset, dtype=np.int32), "phenomenon": family}).lazy()
             mapping = mapping.join(remap, on="cluster").drop("cluster").rename({"phenomenon": "cluster"})
