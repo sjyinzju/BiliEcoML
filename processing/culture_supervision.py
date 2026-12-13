@@ -192,6 +192,19 @@ def lexical_matches(nodes, annotations, *, full_period=False):
     return results
 
 
+def shared_frame(stem, witnessed, originals, quotes):
+    """Count one maximal completion per quote, even when several aliases overlap."""
+    forms = sorted((a for a in witnessed if stem in a), key=lambda a: (-len(a), a))
+
+    def completion(text):
+        return next((a for a in forms if a in text), None)
+
+    if len({completion(s) for s in originals} - {None}) < 2:
+        return False
+    used = {(bv, a) for bv, text, _ in quotes if (a := completion(text))}
+    return len({a for _, a in used}) >= 2 and len({bv for bv, _ in used}) >= 2
+
+
 def align(annotations, mapping, examples):
     """Choose one observed group per annotation, independently of model scores."""
     lexical = lexical_matches(mapping, annotations, full_period=True)
@@ -246,16 +259,6 @@ def align(annotations, mapping, examples):
             exact = aliases.intersection(phrases)
             # A full alternative wording can recur alongside a distinct, witnessed name.
             jointly_used = set()
-            # A title stem is productive when distinct completions actually
-            # occur in separate works. Repeating the stem supplies no context.
-            productive = set()
-            for term in phrases.keys() - exact:
-                if term not in title or sum(term in s for s in originals) < 2:
-                    continue
-                forms = [a for a in aliases if term in a and a.replace(term, "")]
-                used = {(a, bv) for bv, text, _ in quotes[cluster] for a in forms if a in text}
-                if len({a for a, _ in used}) >= 2 and len({bv for _, bv in used}) >= 2:
-                    productive.add(term)
             for bv, text, term in quotes[cluster]:
                 if term not in text:
                     continue
@@ -267,7 +270,7 @@ def align(annotations, mapping, examples):
                                              for a in witnessed):
                         jointly_used.add(bv)
                 if not direct and term in phrases:
-                    direct = term in productive or any(term != g and term in g and g in text for g in frames)
+                    direct = any(term != g and term in g and g in text for g in frames)
                 if not direct and term in phrases and context.get(term):
                     direct = any(g in text.replace(term, " ") for g in context[term])
                 if direct:
@@ -300,9 +303,14 @@ def align(annotations, mapping, examples):
                 # The intact phrase and its component nodes can share one work.
                 # Use the fraction of distinct works that contain the whole phrase.
                 purity = max(purity, len(complete) / max(1, len({bv for bv, _, _ in quotes[cluster]})))
-            if row["label"] in POSITIVE and (len(uses) < 2 or (
-                    purity < 0.5 and not (primary in exact and seen[primary] >= 2))):
-                continue
+            if row["label"] in POSITIVE:
+                if len(uses) < 2:
+                    continue
+                if purity < 0.5:
+                    intact = primary in exact or (primary in phrases and primary in title and
+                                                  shared_frame(primary, witnessed, originals, quotes[cluster]))
+                    if not intact or seen[primary] < 2:
+                        continue
             specificity = max((len(t) for t in exact & (named | witnessed)), default=0)
             strength = (max(phrases.values()) + 0.3 * bool(anchors) + 0.3 * np.log1p(specificity)
                         + 0.3 * (primary in exact) + 0.6 * (primary in named) + 0.6 * (title in exact)

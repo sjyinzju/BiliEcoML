@@ -180,9 +180,11 @@ def training_instances(matches):
     for _, group in sorted(by_cluster.items()):
         # A review of this exact cluster, grounded in its BVs, is more
         # specific than a workbook family projected from shared words.
-        reviewed = [row for row in group if row.get("source") == "feedback"]
+        reviewed = [row for row in group if row.get("source") in ("feedback", "cluster")]
         group = reviewed or group
-        if len({r["family"] for r in group}) == 1 and len({r["label"] in POSITIVE for r in group}) == 1:
+        if not reviewed and len({r["family"] for r in group}) != 1:
+            continue
+        if len({r["label"] in POSITIVE for r in group}) == 1:
             cases.append(max(group, key=lambda r: r["aligned_score"]))
     return cases
 
