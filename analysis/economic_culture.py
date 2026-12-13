@@ -110,10 +110,16 @@ class TitleIndex:
             yield int(i), self.aliases[term]
 
 
+def culture_targets(root):
+    path = root / "configs" / "economic_culture_targets.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
 def event_candidates(root, months):
     directory = root / "BilibiliData"
     work = directory / ".state" / "culture-run"
-    config = yaml.safe_load((root / "configs" / "economic_culture_targets.yaml").read_text(encoding="utf-8"))
+    config = culture_targets(root)
+    config.pop("launches", None)
     seeds = {name: (kind, tuple(dict.fromkeys(aliases if kind == "collaboration" else [name, *aliases])))
              for kind, group in config.items() for name, aliases in group.items()}
     model_names = names_from_model(work, months)
@@ -248,7 +254,7 @@ def title_matches(events, catalogue):
                 continue
             if spec["kind"] != "collaboration" and (
                 ACCESSORY.search(title) or "京东卡" in path
-                or (name == "Switch 2" and re.search(r"加速盒|加速棒|加速器", title))
+                or (name == "Switch 2" and "游戏机" not in row["path"])
             ):
                 role = "complement"
             current = results[name].get(key)

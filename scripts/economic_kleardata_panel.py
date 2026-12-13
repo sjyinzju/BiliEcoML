@@ -7,7 +7,7 @@ from itertools import islice
 
 import polars as pl
 
-from analysis.economic_culture import ProductSimilarity, event_candidates, title_matches
+from analysis.economic_culture import ProductSimilarity, culture_targets, event_candidates, title_matches
 from processing.culture_corpus import compact
 from scripts.economic_kleardata import (
     CATEGORY, DETAILS, FREQUENCY, LEVELS, CreditsRequired, RequestsReserved,
@@ -71,7 +71,14 @@ def write_json(path, value):
     staging.replace(path)
 
 
-def window(month, calendar, available):
+def window(month, calendar, available, launch=None):
+    if launch:
+        start = launch["date"][:7]
+        if start not in available:
+            return (), ""
+        pivot = calendar.index(start)
+        months = set(calendar[pivot:pivot + 7]) & available
+        return next(windows(months, 7)), "上市后"
     if month not in available:
         return (), ""
     pivot = calendar.index(month)
@@ -328,7 +335,12 @@ def get_events(panel):
         first = min(setting["start"] for setting in panel.settings.values())
         months = [month for month in panel.calendar if month >= first]
         write_json(path, event_candidates(panel.root, months))
-    return json.loads(path.read_text(encoding="utf-8"))["events"]
+    events = json.loads(path.read_text(encoding="utf-8"))["events"]
+    launches = culture_targets(panel.root).get("launches", {})
+    for event in events:
+        if event["name"] in launches:
+            event["launch"] = launches[event["name"]]
+    return events
 
 
 def search(panel, events, matches):
@@ -391,7 +403,7 @@ def choose_cohorts(panel, events, matches):
     for event in events:
         name, month = event["name"], event["event_month"]
         for dataset in panel.active:
-            months, span = window(month, panel.calendar, panel.available[dataset])
+            months, span = window(month, panel.calendar, panel.available[dataset], event.get("launch"))
             if not months:
                 continue
             linked = [(key, ref) for key, ref in matches.get(name, {}).items()
@@ -482,7 +494,10 @@ def batches(panel, targets, amount):
 
 def buy(panel, targets, amount=False):
     quoted = set()
+    unavailable = Counter()
     for (dataset, path, flags, stable, block), ids in batches(panel, targets, amount):
+        if unavailable[dataset] >= 3:
+            continue
         dims = BASE_DIMS + ([f for f in FLAGS if f not in dict(flags)] if dataset == "tmall" else [])
         cap = panel.settings[dataset]["facts_max_credits"]
         if amount:
@@ -496,6 +511,8 @@ def buy(panel, targets, amount=False):
             stage, operation = "target_facts", "query_metrics"
 
         def purchase(selected, months):
+            if unavailable[dataset] >= 3:
+                return
             if operation == "query_details":
                 columns = {"fields": BASE_DIMS + ["volume", "sales", "seller_id", "category_l1_id",
                                                   "category_l2_id", "category_l3_id", "title", "brand", "shop"]}
@@ -512,6 +529,12 @@ def buy(panel, targets, amount=False):
             quoted.add(dataset)
             panel.restore(choices)
             reason = (info.get("error") or {}).get("code")
+            if info.get("settled"):
+                unavailable[dataset] = 0
+            elif len(months) == 1 and reason == "data_executor_unavailable":
+                unavailable[dataset] += 1
+                if unavailable[dataset] == 3:
+                    print(encode({"dataset": dataset, "stage": stage, "status": "单月执行器连续三批不可用"}), flush=True)
             if len(months) > 1 and (reason in {"cap_exceeded", "quote_above_cap", "approval_stale",
                                                "data_executor_unavailable", "data_executor_execution_failed",
                                                "data_executor_capacity_exceeded"} or info.get("truncated")):
@@ -544,6 +567,8 @@ def publish_cohorts(panel, events, cohorts, semantic, targets):
             "event": event["name"], "event_month": event["event_month"], "kind": event["kind"], "dataset": dataset,
             "product_id": pid, "entity_id": f"products:kleardata-{dataset}-product-{part_key(pid)}",
             "role": role, "name": item["title"], "brand": item.get("brand"),
+            "launch_date": (event.get("launch") or {}).get("date"),
+            "launch_source": (event.get("launch") or {}).get("source"),
             "category": list(item["path"]), "expression": reason, "title_source": item["source"],
             "title_month": item["month"], "attribute_request_id": item["request_id"],
             "window": span, "target_months": months, "observed_months": seen,
