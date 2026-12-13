@@ -326,8 +326,8 @@ def contextual_edges(terms, embeddings, profiles):
     by_component = defaultdict(list)
     for index in usable:
         term = terms[index]
-        if len(term) >= 3:
-            front, back = term[:2], term[-2:]
+        if len(term) >= 4:
+            front, back = term[:3], term[-3:]
             by_component[front].append(index)
             if back != front:
                 by_component[back].append(index)
@@ -353,8 +353,9 @@ def contextual_edges(terms, embeddings, profiles):
     edges = []
     for nodes in groups:
         context, timing = embeddings[nodes], profiles[nodes]
-        # Common components imply more chance pairs and require stronger joint similarity.
-        quantile = max(0.95, 1.0 - 1.0 / (len(nodes) - 1))
+        # Allow one chance neighbour per form under the sampled background.
+        # A rare shared span can connect two uses from very different scenes.
+        quantile = 1.0 - 1.0 / (len(nodes) - 1)
         noise = background[min(len(background) - 1, int(quantile * len(background)))]
         block = max(1, 1_500_000 // len(nodes))
         for start in range(0, len(nodes), block):
@@ -624,9 +625,17 @@ def relative_degree(left, right, size):
     return np.maximum(1, np.log1p(degree) / typical)
 
 
-def density_partition(size, left, right, weights, reference, pressure):
+def density_partition(size, left, right, weights, reference, pressure, *, discount_unobserved=False):
     ig.set_random_number_generator(random.Random(555))
     graph = ig.Graph(n=size, edges=np.column_stack([left, right]))
+    if discount_unobserved:
+        # Charge the full density cost for every pair the edge model assessed.
+        # Two uses of the same expression need not share their own proposal.
+        # Estimate coverage from closed neighbour triples in this window.
+        closure = graph.transitivity_undirected()
+        if 0 < closure < 1:
+            weights = weights - (1 - closure) * reference * pressure[left] * pressure[right]
+            reference *= closure
     communities = graph.community_leiden(objective_function="CPM", weights=weights, node_weights=pressure,
                                          resolution=reference, n_iterations=4)
     return np.asarray(communities.membership, dtype=np.int32)
@@ -681,7 +690,8 @@ def cluster_uses(nodes, examples, rates, vectors_model, learned, adoption):
     def evidence(probability):
         return -np.log1p(-np.minimum(probability, 1 - 0.5 / len(predictor.estimators_)))
 
-    membership = density_partition(nodes.height, left, right, evidence(weights), evidence(reference), pressure)
+    membership = density_partition(nodes.height, left, right, evidence(weights), evidence(reference),
+                                   pressure, discount_unobserved=True)
     cohesion = community_features(membership, left, right, weights, same_utterance)
     print(f"{membership.max() + 1:,} communities, {counts['same_pairs']:,} learned same-phenomenon pairs; density {reference:.4f}", flush=True)
     return membership, vectors, boundaries, cohesion, learned, {

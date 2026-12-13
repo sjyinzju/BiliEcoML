@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from functools import lru_cache
+import re
 
 from ahocorasick_rs import BytesAhoCorasick
 import numpy as np
@@ -200,10 +201,18 @@ def project_contexts(texts, matcher, idf):
 
 
 def masked_text(frame):
+    """Keep the phrase's grammatical position, including clause and title boundaries."""
     contexts = []
     for text, term in frame.select("norm", "term").iter_rows():
-        before, anchor, after = text.replace(" ", "").lower().partition(term)
-        contexts.append(before[-24:] + " " + after[:24] if anchor else before)
+        left, anchor, right = text.partition(term)
+        if not anchor:
+            left, anchor, right = text.replace(" ", "").partition(term)
+        if not anchor:
+            contexts.append("")
+            continue
+        before = left[-8:] if len(left) > 8 else "^" + left
+        after = right[:8] if len(right) > 8 else right + "$"
+        contexts.append(re.sub(r"\d+", "0", before + "§" + after))
     return contexts
 
 
