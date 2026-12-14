@@ -14,7 +14,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
 from processing.culture_corpus import match_utf8_documents, reply_body, text_expr
-from processing.culture_graph import STATS
+from processing.culture_graph import STATS, adoption_signal
 from processing.culture_observations import USE_CUES, archive_counts, scan_cluster_examples
 from processing.culture_supervision import LABELS, POSITIVE, metrics
 
@@ -329,10 +329,6 @@ def project_uses(quotes, terms, learned):
     return pl.DataFrame(totals)
 
 
-def adoption_signal(moments):
-    return moments["sum_context"].to_numpy() / np.sqrt(np.maximum(moments["square_context"].to_numpy(), 1e-12))
-
-
 def opposing_uses(left, right):
     return (left * right < 0) & (np.minimum(np.abs(left), np.abs(right)) > norm.ppf(0.95))
 
@@ -357,15 +353,14 @@ def usage_senses(forms):
     # Opposing usage on both sides establishes a change. Locate it where
     # the difference in mean usage explains the most variation.
     boundary = np.r_[(terms[:-1] == terms[1:]) & (windows[:-1] != windows[1:]), False]
-    valid = boundary & (left > 0) & (right > 0)
-    magnitude = abs(before * right - after * left) / np.sqrt(np.maximum(left * right, 1))
-    reversal = valid & (before * after < 0)
-    evidence = np.minimum(abs(before) / np.sqrt(np.maximum(left_square, 1e-12)),
-                          abs(after) / np.sqrt(np.maximum(right_square, 1e-12)))
-    changed = np.maximum.reduceat(np.where(reversal, evidence, 0), starts) > norm.ppf(0.95)
-    strength = np.where(reversal, magnitude, 0)
+    reversal = boundary & (left >= 2) & (right >= 2) & (before * after < 0)
+    # Compare the means directly. A well-observed change can be lost if
+    # each side must separately differ from zero, especially for short waves.
+    scale = left * right * (left_square + right_square)
+    shift = abs(before * right - after * left) / np.sqrt(np.maximum(scale, 1e-12))
+    strength = np.where(reversal, shift, 0)
     strongest = np.repeat(np.maximum.reduceat(strength, starts), counts)
-    cut = np.repeat(changed, counts) & (strength == strongest)
+    cut = (strength == strongest) & (strength > norm.ppf(0.975))
     first = np.minimum.reduceat(np.where(cut, windows, windows.max()), starts)
     return ordered.select("expression", "cluster", "share", "window", "specificity").with_columns(
         pl.Series("sense", windows > np.repeat(first, counts)))

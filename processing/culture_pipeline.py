@@ -16,13 +16,14 @@ from scipy.sparse.csgraph import connected_components
 
 from processing.culture_classifier import (
     RELATIVE_ACTIVITY, candidates_table, choose_cutoff, classify, contextual_features, engagement_features,
-    adoption_signal, feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features,
+    feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features,
     opposing_uses, usage_senses,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
     cluster_uses, collect_uses, completed_forms, density_partition, learn_embeddings,
-    pooled_communities, relation_observations, relation_samples, relative_degree, train_links, usage_rates,
+    adoption_signal, pooled_communities, pooled_samples, relation_observations, relation_samples,
+    relative_degree, train_links, usage_rates,
 )
 from processing.culture_observations import observe, phrase_inventory, scan_cluster_examples
 from processing.culture_supervision import (
@@ -34,7 +35,7 @@ from scripts.database import ParquetStore
 PILOT = ("2020-04", "2020-11", "2021-06", "2021-11", "2022-08", "2023-05", "2023-11", "2024-07", "2025-01")
 INVENTORY_FORMAT = "complete-background-clause-episodes"
 OBSERVATION_FORMAT = "complete-background-clause-episodes-word-offsets"
-RELATION_FORMAT = "reviewed-shared-usages"
+RELATION_FORMAT = "pooled-family-supervision"
 
 
 def archive_months(store):
@@ -145,8 +146,10 @@ def relation_training(work, windows, inventory, exposures, training, w2v):
     projector = learn_usage_context(training, readings)
     usage = project_uses(examples.lazy().join(nodes.select("node", "term").lazy(), on="node"),
                          nodes.sort("node")["term"], projector)
-    learned = train_links(*relation_samples(*observations, months, exposures, labelled, w2v, reviewed,
-                                            adoption_signal(usage)))
+    dated = [r for r in reviewed if r["period"] != "full"]
+    pooled = [r for r in reviewed if r["period"] == "full"]
+    samples = relation_samples(*observations, months, exposures, labelled, w2v, dated, adoption_signal(usage))
+    learned = train_links(*samples, pooled_samples(nodes, examples, usage, pooled, w2v))
     return learned, readings, projector
 
 
@@ -428,8 +431,7 @@ def pool_anchors(work):
                  .group_by("node", "window").agg(pl.sum("n")).collect(engine="streaming"))
     learned = load(work / "association.joblib")[0]
     vectors = KeyedVectors.load(str(work / "word2vec.kv"), mmap="r")
-    group = pooled_communities(nodes, observations, frequency, a, b, vectors, learned,
-                               adoption_signal(nodes), relation_labels())
+    group = pooled_communities(nodes, observations, frequency, a, b, vectors, learned)
     ids = np.arange(len(leads), dtype=np.int32)
     _, reps = np.unique(group, return_index=True)
     ids[involved] = involved[reps[group]]

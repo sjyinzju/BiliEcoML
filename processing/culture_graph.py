@@ -549,7 +549,49 @@ def relation_samples(nodes, history, examples, months, exposures, training, w2v,
     return x, np.asarray(labels), np.asarray(checked), edges
 
 
-def train_links(x, y, checked, edges):
+def adoption_signal(moments):
+    return moments["sum_context"].to_numpy() / np.sqrt(np.maximum(moments["square_context"].to_numpy(), 1e-12))
+
+
+def pooled_inputs(nodes, observations, frequency, vectors_model):
+    text, vectors, boundaries = representations(nodes, observations, vectors_model)
+    shared = common_uses(observations.select("node", "use").unique(), len(nodes))
+    rates = np.zeros((len(nodes), frequency["window"].max() + 1), dtype=np.float32)
+    rates[frequency["node"].to_numpy(), frequency["window"].to_numpy()] = np.log1p(frequency["n"].to_numpy())
+    return (text, vectors, normalize(rates, copy=False), shared, adoption_signal(nodes),
+            list(map(pronunciation, nodes["term"])), boundaries)
+
+
+def pooled_samples(nodes, examples, usage, reviewed, vectors_model):
+    """Represent full-period judgements with the same literal uses and window profiles as inference."""
+    groups = (nodes.select("term", "n").hstack(usage.select("sum_context", "square_context"))
+              .group_by("term").sum().sort("term").with_row_index("node"))
+    ids = dict(groups.select("term", "node").iter_rows())
+    present = [(ids[r["left"]], ids[r["right"]], r["same"]) for r in reviewed
+               if r["left"] in ids and r["right"] in ids]
+    if not present:
+        return None
+    left, right, labels = map(np.asarray, zip(*present))
+    key = (nodes.select(pl.col("node").alias("old"), "term", "window", "n")
+           .join(groups.select("node", "term"), on="term"))
+    frequency = key.group_by("node", "window").agg(pl.sum("n"))
+    observations = (examples.filter("literal").select(pl.col("node").alias("old"), "norm",
+                                                      pl.col("bvid").hash().alias("use"))
+                    .join(key.select("old", "node"), on="old").drop("old").unique())
+    inputs = pooled_inputs(groups, observations, frequency, vectors_model)
+    terms = groups["term"].to_list()
+    features = link_features(left, right, terms, groups["n"].to_numpy(), *inputs)
+    return features, labels, [tuple(sorted((terms[i], terms[j]))) for i, j in zip(left, right)]
+
+
+def train_links(x, y, checked, edges, pooled):
+    local = len(y)
+    if pooled is not None:
+        features, targets, keys = pooled
+        x = np.vstack((x, features))
+        y = np.r_[y, targets]
+        checked = np.r_[checked, np.ones_like(targets)]
+        edges = edges + keys
     # Equal total weight for each pair, with all connected forms held out together.
     net = ig.Graph.TupleList([edge for edge, use in zip(edges, checked | y) if use])
     group = dict(zip(net.vs["name"], net.connected_components().membership))
@@ -571,15 +613,27 @@ def train_links(x, y, checked, edges):
     model.fit(x, y, sample_weight=weights)
     # A mistaken bridge can absorb a whole background topic. Fit the
     # separation on held-out families, with equal cost per class.
-    false_positive, hit, threshold = roc_curve(y[checked], probability[checked], sample_weight=mass[checked])
+    dated = checked & (np.arange(len(y)) < local)
+    false_positive, hit, threshold = roc_curve(y[dated], probability[dated], sample_weight=mass[dated])
     best = np.argmax(hit - false_positive)
     reference = float(threshold[best])
-    accepted = checked & (probability >= reference)
+    accepted = dated & (probability >= reference)
     accuracy = np.average(y[accepted], weights=mass[accepted])
     unique = y[list(first.values())]
     counts = dict(same_pairs=int(unique.sum()), different_pairs=int((~unique).sum()),
                   reviewed_same=int(y[ids].sum()), reviewed_different=int((~y[ids]).sum()),
                   held_out_recall=float(hit[best]), held_out_precision=float(accuracy))
+    # Choose the cross-window cost from predictions for wholly unseen families.
+    # Extra opportunities to merge across the archive call for higher precision.
+    counts["pooled_density"] = None
+    if pooled is not None and targets.any() and not targets.all():
+        precision, recall, points = precision_recall_curve(targets, probability[local:])
+        eligible = np.flatnonzero((points >= reference) & (precision[:-1] >= 0.90))
+        counts.update(pooled_same=int(targets.sum()), pooled_different=int((~targets).sum()))
+        if len(eligible):
+            k = eligible[0]
+            counts.update(pooled_density=float(points[k]), pooled_precision=float(precision[k]),
+                          pooled_recall=float(recall[k]))
     print("Relation training", counts, "density", reference, flush=True)
     return model, reference, counts
 
@@ -618,7 +672,7 @@ def link_features(a, b, terms, volumes, text, embeddings, profiles, shared, adop
         np.log1p(overlap), np.minimum(adoption[a], adoption[b]),
         complete[short], complete[long],
         np.fromiter((x in y or y in x for x, y in zip(ta, tb)), np.float32),
-        np.fromiter((any(c.isdigit() for c in x + y) for x, y in zip(ta, tb)), np.float32),
+        small,  # A very frequent short form may have many unrelated ordinary uses.
     ]).astype(np.float32)
 
 
@@ -727,69 +781,14 @@ def linked_communities(size, left, right, weights, predictor, reference):
                              pressure, discount_unobserved=True)
 
 
-def bridge_cutoff(nodes, a, b, weights, minimum, reviewed):
-    # Anchor reviews must describe both leading forms. Give each pair at most
-    # one vote, on its most frequent reading over the whole period.
-    terms = {row[k] for row in reviewed for k in ("left", "right")}
-    active = (nodes.filter(pl.col("term").is_in(sorted(terms)))
-              .sort(["n", "node"], descending=[True, False]).unique("term", keep="first", maintain_order=True))
-    lookup = dict(active.select("term", "node").iter_rows())
-    pairs = [(lookup[r["left"]], lookup[r["right"]], r["same"]) for r in reviewed
-             if r["left"] in lookup and r["right"] in lookup]
-    if not pairs:
-        return None
-    first, second, labels = map(np.asarray, zip(*pairs))
-    _, edges, sample = np.intersect1d(edge_keys(a, b), edge_keys(first, second), return_indices=True)
-    targets, probabilities = labels[sample], weights[edges]
-    if not targets.any() or targets.all():
-        return None
-    precision, recall, points = precision_recall_curve(targets, probabilities)
-    valid = (points >= minimum) & (precision[:-1] >= 0.90)
-    if not valid.any():
-        return None
-    point = np.flatnonzero(valid)[0]
-    print(f"{len(targets)} pooled pairs, density {points[point]:.4f}, precision {precision[point]:.3f}, "
-          f"recall {recall[point]:.3f}", flush=True)
-    return float(points[point])
-
-
-def shared_readings(nodes, examples, left, right):
-    """Fraction of distinct uses on each side that quote the other whole expression."""
-    # A shared complete form may have supplied the original edge. Exclude
-    # one such observation from each side when estimating repetition.
-    texts = (examples.select("node", pl.col("norm").str.replace_all(" ", ""))
-             .unique().group_by("node").agg("norm").sort("node"))
-    lookup = nodes.select("node", "term").join(texts, on="node", how="left").sort("node")
-    words, rows = lookup["term"].to_list(), lookup["norm"].to_list()
-
-    def support(i, j):
-        uses = rows[i]
-        if not uses or len(uses) < 2 or words[i] == words[j]:
-            return 0
-        hits = sum(words[j] in text for text in uses)
-        return max(0, hits - 1) / len(uses)
-
-    return np.fromiter((np.sqrt(support(i, j) * support(j, i)) for i, j in zip(left, right)),
-                       dtype=np.float32, count=len(left))
-
-
-def pooled_communities(nodes, observations, frequency, left, right, vectors_model, learned, adoption, reviewed):
+def pooled_communities(nodes, observations, frequency, left, right, vectors_model, learned):
     """Finish Leiden coarsening with the same predictor on full-period use profiles."""
-    predictor, reference, _ = learned
-    text, vectors, boundaries = representations(nodes, observations, vectors_model)
-    shared = common_uses(observations.select("node", "use").unique(), len(nodes))
-    rates = np.zeros((len(nodes), frequency["window"].max() + 1), dtype=np.float32)
-    rates[frequency["node"].to_numpy(), frequency["window"].to_numpy()] = np.log1p(frequency["n"].to_numpy())
-    profiles = normalize(rates, copy=False)
-    phones = list(map(pronunciation, nodes["term"]))
-    weights = score_links(nodes, left, right, predictor, text, vectors, profiles,
-                          shared, adoption, phones, boundaries)
-    del text, vectors, shared, rates, profiles, phones, boundaries
-    quoted = shared_readings(nodes, observations, left, right)
-    weights += (1 - weights) * quoted
-    reference = bridge_cutoff(nodes, left, right, weights, reference, reviewed)
+    predictor, _, counts = learned
+    reference = counts["pooled_density"]
     if reference is None:
         return np.arange(len(nodes), dtype=np.int32)
+    inputs = pooled_inputs(nodes, observations, frequency, vectors_model)
+    weights = score_links(nodes, left, right, predictor, *inputs)
     return linked_communities(len(nodes), left, right, weights, predictor, reference)
 
 
