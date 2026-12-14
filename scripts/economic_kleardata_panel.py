@@ -79,17 +79,25 @@ def window(month, calendar, available, launch=None):
         pivot = calendar.index(start)
         months = set(calendar[pivot:pivot + 7]) & available
         return next(windows(months, 7)), "上市后"
-    if month not in available:
+    try:
+        pivot = calendar.index(month)
+    except ValueError:
         return (), ""
-    pivot = calendar.index(month)
+    if month not in available:
+        observed = [date for date in calendar[max(0, pivot - 3):pivot + 4] if date in available]
+        if observed and observed[0] < month < observed[-1]:
+            return observed, "非连续观测"
+        return (), ""
     for radius in (6, 3):
         if pivot >= radius and pivot + radius < len(calendar):
             block = calendar[pivot - radius:pivot + radius + 1]
             if set(block) <= available:
                 return block, f"±{radius}"
-    bounds = calendar[max(0, pivot - 6):pivot + 7]
-    block = next(block for block in windows(set(bounds) & available, 13) if month in block)
-    return block, "可用区间"
+    observed = set(calendar[max(0, pivot - 6):pivot + 7]) & available
+    blocks = list(windows(observed, 13))
+    if len(blocks) == 1:
+        return blocks[0], "可用区间"
+    return sorted(observed), "非连续观测"
 
 
 class Panel:
@@ -479,7 +487,10 @@ def batches(panel, targets, amount):
         if not amount and month in panel.attempted[dataset, pid, path]:
             continue
         attrs = raw if amount else target["attrs"]
-        flags = tuple((f, attrs[f]) for f in FLAGS) if dataset == "tmall" and all(f in attrs for f in FLAGS) else ()
+        flags = ()
+        if dataset == "tmall" and all(field in attrs for field in FLAGS):
+            # Amount recovery matches all flags to the existing volume row after delivery.
+            flags = tuple((field, attrs[field]) for field in FLAGS if not amount or attrs[field] is not None)
         stable = bool(attrs) and dataset != "douyin" and not amount
         by_product[dataset, path, flags, stable, pid].add(month)
     grouped = defaultdict(list)
@@ -492,16 +503,23 @@ def batches(panel, targets, amount):
     ))
 
 
-def buy(panel, targets, amount=False):
+def buy(panel, targets, amount=False, *, reserve_requests=0):
     quoted = set()
     unavailable = Counter()
     for (dataset, path, flags, stable, block), ids in batches(panel, targets, amount):
+        if reserve_requests and panel.collector.requests_left is not None and (
+            panel.collector.requests_left <= reserve_requests
+        ):
+            break
         if unavailable[dataset] >= 3:
             continue
         dims = BASE_DIMS + ([f for f in FLAGS if f not in dict(flags)] if dataset == "tmall" else [])
         cap = panel.settings[dataset]["facts_max_credits"]
+        rows_per_target = 1
         if amount:
-            limit, cap = (25 if len(dims) > len(BASE_DIMS) else 40), 27 if dataset == "tmall" else 16
+            grouped_flags = dataset == "tmall" and len(dims) > len(BASE_DIMS)
+            limit, cap = (12 if grouped_flags else 40), 27 if dataset == "tmall" else 16
+            rows_per_target = 3 if grouped_flags else 1
             stage, operation = "target_amount", "query_metrics"
         elif dataset == "douyin":
             limit = 40
@@ -521,14 +539,25 @@ def buy(panel, targets, amount=False):
                            "metrics": ["gmv"] if amount else ["units", "asp"]}
             choices = {(dataset, pid, m): targets[dataset, pid, m] for pid in selected for m in months}
             filters = scope(path, flags) + [{"field": "product_id", "op": "in", "values": sorted(selected)}]
-            args = args_for(dataset, months, **columns, filters=filters, limit=len(selected) * len(months))
+            args = args_for(dataset, months, **columns, filters=filters,
+                            limit=min(limit, len(selected) * len(months) * rows_per_target))
             attrs = {pid: {m: choices[dataset, pid, m]["attrs"] for m in months} for pid in selected} if stable else {}
             preview = len(months) > 1 or dataset not in quoted
+            if reserve_requests and panel.collector.requests_left is not None and (
+                panel.collector.requests_left <= reserve_requests + int(preview)
+            ):
+                return
             info = panel.fetch(operation, args, stage, cap, preview=preview,
                                categories=path, attrs=attrs, fixed_flags=flags)
             quoted.add(dataset)
             panel.restore(choices)
-            reason = (info.get("error") or {}).get("code")
+            error = info.get("error") or {}
+            reason = error.get("code")
+            if len(months) == 1 and reason in {"cap_exceeded", "quote_above_cap"}:
+                upper_bound = error.get("upper_bound_credits")
+                remaining_credits = panel.store.kleardata_budget - sum(panel.fees().values())
+                if isinstance(upper_bound, (int, float)) and remaining_credits < min(cap, upper_bound):
+                    raise CreditsRequired(f"本段剩余 {remaining_credits} Credits，已报价批次需要 {upper_bound}")
             if info.get("settled"):
                 unavailable[dataset] = 0
             elif len(months) == 1 and reason == "data_executor_unavailable":
@@ -544,7 +573,7 @@ def buy(panel, targets, amount=False):
                     if pending:
                         purchase(pending, (month,))
 
-        for group in chunks(sorted(ids), max(1, limit // len(block))):
+        for group in chunks(sorted(ids), max(1, limit // (len(block) * rows_per_target))):
             purchase(group, block)
 
 
