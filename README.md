@@ -65,7 +65,10 @@ $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流�
 
 命令中的补充文件含前期复核的 97 组候选。程序自动读取 [实际候选标注](analysis/culture_cases.jsonl) 和 [关联样本](analysis/culture_relations.jsonl)。监督样本仅用于学习和评价。
 
-全期运行在 `BilibiliData/.state/culture-run/full` 写入预测和 `release_sample.json`。按各分数段的实际群数加权，用 [440 个分层随机样本](analysis/culture_calibration.json) 校准，本次冻结结果选定 0.70 分界。[冻结抽查](analysis/culture_audit.json)中的 `sample` 对应全部入选群的随机样本，`unseen_sample` 对应排除训练对应群、标注别名、代表视频、上版结果中的完整表达、本次校准和首轮抽查后的补充样本，`mismatches` 记录与原表的错误对应。样本与当次冻结的群编号和分数绑定。本表冻结时使用的候选标注为 1,228 条，精确复算请使用提交 `4a1be17`。补标、重训或重新归并后应重新抽样、校准和核对原文。
+全期预测和 `release_sample.json` 写入 `BilibiliData/.state/culture-run/full`。分类开发评价按现象家族留出，同时排除与开发样本共群、共用别名或代表视频的训练项。每次重训或重新归并后，校准和抽查需要与当次结果对应。
+
+- **交付工作簿** 使用 [4a1be17](https://github.com/sjyinzju/BiliEcoML/tree/4a1be179995321dc1bb4c177f854706ae8e862e2) 的代码和标注，含 1,228 条候选标注、869 条关系、440 群校准样本，分界为 0.70。2,660 群中全体随机抽查判对 56/60，原表重现 147/169，独立召回 20/41。复算该表时使用同一提交中的数据文件。
+- **当前开发结果** 含 1,834 条候选标注、1,342 条关系。[536 群校准](analysis/culture_calibration.json)按各分数段的实际群数加权，分界为 0.65。[冻结抽查](analysis/culture_audit.json)中 `sample` 为全体抽查，`unseen_sample` 为新增群抽查，`mismatches` 为原表错配。3,937 群全体判对 51/60，未替换交付数据。
 
 在全期预测完成后，用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 复算冻结评价。加上 `--experiment BilibiliData/outputs/<结果目录>` 可在该目录的 `传播数据` 下复算三张表，并核对两组正例的传播记录。完整表达可以跨视频标题、评论和弹幕核对，同一原正例至多记一次。工作簿中的名称、共同用法和主要表达经评分后整理。三个发布指标达到要求后，改用 `--publish` 计算并更新正式传播库。
 
