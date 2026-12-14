@@ -17,7 +17,7 @@ from scipy.sparse.csgraph import connected_components
 from processing.culture_classifier import (
     RELATIVE_ACTIVITY, candidates_table, choose_cutoff, classify, contextual_features, engagement_features,
     feature_matrix, learn_usage_context, project_uses, USAGE_MOMENTS, usage_context_features,
-    opposing_uses, usage_senses,
+    opposing_uses, usage_senses, validation_scores,
 )
 from processing.culture_corpus import prepare
 from processing.culture_graph import (
@@ -539,21 +539,22 @@ def classification_stage(work, training, validation, *, store, inventory, backgr
     mapping, quotes = phenomenon_uses(work)
     aligned = align(training + validation, mapping, quotes)
     validation_rows = aligned[len(training):]
-    # The full refit uses the workbook as supervision. Its development scores
-    # use out-of-bag votes. The independent archive is opened only in evaluate.
-    train = aligned if work.name == "full" else aligned[:len(training)]
+    fit_rows = aligned[:len(training)]
     contextual = contextual_features(work, mapping, context, store=store, inventory=inventory, background=background)
     print(f"Forest training and scoring for {len(matrix):,} communities", flush=True)
     population = np.bincount(mapping["cluster"].to_numpy(), weights=mapping["n"].to_numpy(), minlength=len(matrix))
+    judged = validation_scores(matrix, contextual, fit_rows, validation_rows, population)
+    cutoff, result = choose_cutoff(validation_rows, judged, calibration)
+    # Only the full refit uses the development labels. Score all candidates once.
+    train = aligned if work.name == "full" else fit_rows
     scores, kinds, forest, label_counts = classify(matrix, contextual, train, population)
-    cutoff, result, judged = choose_cutoff(validation_rows, scores, train, forest[0], calibration)
     chosen = candidates_table(mapping, scores, kinds, cutoff)
     keyed = pl.DataFrame({"cluster": np.arange(len(scores), dtype=np.int32), "score": scores, "type": kinds})
     keyed.write_parquet(work / "predictions.parquet")
     chosen.write_parquet(work / "selected.parquet")
     dump(forest, work / "forest.joblib", compress=3)
     report = {"training": label_counts, "validation": result, "cutoff": cutoff,
-              "validation_mode": "out_of_bag" if work.name == "full" else "held_out",
+              "validation_mode": "held_out_families",
               "predictions": len(scores), "selected": chosen["cluster"].n_unique()}
     (work / "validation.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (work / "validation_rows.json").write_text(json.dumps([

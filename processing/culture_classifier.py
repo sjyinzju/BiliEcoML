@@ -548,8 +548,7 @@ def contextual_features(work, mapping, context, *, store, inventory, background)
                  np.vstack(titles), adoption_features(mapping, size, pl.concat(list(adoption_examples(store))))]
 
 
-def classify(structured, contextual, matches, population):
-    cases = training_instances(matches)
+def fit_forest(structured, contextual, cases, population):
     ids = np.array([row["cluster"] for row in cases], dtype=np.int32)
     labels = [row["label"] for row in cases]
     counts = Counter(labels)
@@ -570,8 +569,29 @@ def classify(structured, contextual, matches, population):
         weights[group] *= np.count_nonzero(~y) / weights[group].sum()
     data = np.c_[structured[ids], contextual[ids]]
     forest = RandomForestClassifier(n_estimators=360, n_jobs=5, max_samples=1.0,
-                                    random_state=3111, oob_score=True)
+                                    random_state=3111)
     forest.fit(data, y, sample_weight=weights)
+    return forest, data, labels, y
+
+
+def validation_scores(structured, contextual, training, validation, population):
+    """Test unseen families without relying on sparse or missing out-of-bag votes."""
+    clusters = {r["cluster"] for r in validation if r["cluster"] is not None}
+    if not clusters:
+        return {}
+    families = {r["family"] for r in validation}
+    aliases = {t for r in validation for t in r["aliases"]}
+    videos = {b for r in validation for b in r["bvids"]}
+    available = [r for r in training if r["cluster"] not in clusters and r["family"] not in families
+                 and aliases.isdisjoint(r["aliases"]) and videos.isdisjoint(r["bvids"])]
+    model, *_ = fit_forest(structured, contextual, training_instances(available), population)
+    ids = sorted(clusters)
+    p = model.predict_proba(np.c_[structured[ids], contextual[ids]])[:, 1]
+    return dict(zip(ids, p.tolist()))
+
+
+def classify(structured, contextual, matches, population):
+    forest, data, labels, y = fit_forest(structured, contextual, training_instances(matches), population)
     # Store the positive vote and its trend component together. Each observation
     # traverses each tree once, including the subtype calculation.
     is_trend = np.array([kind == "潮流" for kind in labels])
@@ -594,46 +614,29 @@ def classify(structured, contextual, matches, population):
             sums += table[tree.apply(projected, check_input=False)]
         scores[offset:stop] = sums[:, 0] / len(votes)
         classes[offset:stop] = 2 * sums[:, 1] > sums[:, 0]
-    return scores, np.where(classes, "潮流", "热梗"), (forest, votes), dict(counts)
+    return scores, np.where(classes, "潮流", "热梗"), (forest, votes), dict(Counter(labels))
 
 
-def choose_cutoff(validation, scores, training, forest, calibration=None):
-    # Use held-out trees for actual open candidates, including formerly high-scoring errors.
-    cases = training_instances(training)
-    out_of_bag = {row["cluster"]: float(p) for row, p in zip(cases, forest.oob_decision_function_[:, 1])}
-    points = [(out_of_bag[row["cluster"]], row["label"] in POSITIVE) for row in cases if row.get("source")]
-    judged = {r["cluster"]: out_of_bag.get(r["cluster"], float(scores[r["cluster"]]))
-              for r in validation if r["cluster"] is not None}
-    # In a stratified audit, each judgement represents population / sample
-    # size candidates. Hard cases alone cannot estimate deployment precision.
+def choose_cutoff(validation, judged, calibration=None):
+    # In a stratified audit each judgement represents population / sample size candidates.
     bands = defaultdict(list)
     for row in calibration or ():
         bands[row["floor"]].append(row)
-    if bands:
-        observed = set(bands)
-        points = [(floor, row["positive"], row["population"] / len(sample))
-                  for floor, sample in bands.items() for row in sample]
-    else:
-        observed = set(judged.values()) | {p for p, _ in points}
-        points = [(p, y, 1) for p, y in points]
     trials = []
-    for boundary in observed:
+    for boundary in sorted(bands or set(judged.values()) or {0.5}):
         result = metrics(validation, judged, boundary)
         precision, recall = result["precision"] or 0.0, result["recall"] or 0.0
-        if points:
-            proposed = [(y, w) for p, y, w in points if p >= boundary]
-            estimate = sum(y * w for y, w in proposed) / max(1, sum(w for _, w in proposed))
-            precision = estimate if bands else min(precision, estimate)
-            method = "calibration" if bands else "case_oob"
-            result[f"{method}_precision"] = estimate
-            result[f"{method}_selected"] = len(proposed)
+        if bands:
+            sample = [rows for floor, rows in bands.items() if floor >= boundary]
+            total = sum(rows[0]["population"] for rows in sample)
+            precision = sum(rows[0]["population"] * sum(r["positive"] for r in rows) / len(rows)
+                            for rows in sample) / total
+            result.update(calibration_precision=precision, calibration_selected=sum(map(len, sample)))
         balance = 1.49 * precision * recall / max(1e-12, 0.49 * precision + recall)
-        # Maximize coverage at the required precision when a population
-        # sample is available. A single correct hard case is not a work point.
         eligible = bool(bands) and precision >= 0.90
         trials.append(((eligible, -boundary if eligible else balance, recall, precision), boundary, result))
     _, boundary, result = max(trials)
-    return boundary, result, judged
+    return boundary, result
 
 
 def candidates_table(mapping, scores, kind, cutoff):
