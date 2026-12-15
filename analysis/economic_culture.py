@@ -208,6 +208,18 @@ def event_candidates(root, months):
     return {"events": events, "observed_titles": totals}
 
 
+FOOD_PREPARATION_CATEGORIES = {
+    "奶皮子糖葫芦": {"厨房/烹饪用具", "烘焙原料", "奶皮", "再制奶酪"},
+    "迪拜巧克力": {"粮油调味", "烘焙原料"},
+    "黄油年糕": {"烧烤/烘焙用具", "低温乳类烘焙原料"},
+}
+
+
+def is_food_preparation_product(event_name, category_path):
+    categories = FOOD_PREPARATION_CATEGORIES.get(event_name)
+    return categories is not None and not categories.isdisjoint(category_path)
+
+
 def title_matches(events, catalogue):
     members = defaultdict(dict)
     specs = {event["name"]: event for event in events}
@@ -254,6 +266,7 @@ def title_matches(events, catalogue):
                 continue
             if spec["kind"] != "collaboration" and (
                 ACCESSORY.search(title) or "京东卡" in path
+                or is_food_preparation_product(name, row["path"])
                 or (name == "Switch 2" and "游戏机" not in row["path"])
             ):
                 role = "complement"
