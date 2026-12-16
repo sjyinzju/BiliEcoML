@@ -385,6 +385,14 @@ tables:
       occupancy_rate: float64
       review_count: int64
     sources:
+      sanya_tourism_hotel_monthly:
+        enabled: true
+        url: https://lwj.sanya.gov.cn/wljsite/lytj/list2.shtml
+        through: 2022-02-01
+        note: 三亚市旅游饭店自然月开房率，采用明确的当月值，累计开房率及旅游综合收入留在原来源。
+      culture_linked_services:
+        enabled: true
+        note: 演出期可定位的实际住宿和场馆服务消费，保存区间、样本范围、关联活动及来源。
       mot_province_urban:
         enabled: true
         url: https://www.mot.gov.cn/shuju/tongjishuju/chengshikeyun/

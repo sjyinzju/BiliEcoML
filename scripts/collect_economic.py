@@ -269,12 +269,16 @@ class EconomicStore:
                 f"* EXCLUDE (filename), list_extract({parts}, -4) AS source, "
                 f"list_extract({parts}, -3) AS frequency"
             ).create_view("products_kleardata_metadata")
-        paths = sorted((self.data_root / "events").glob("culture_*/_sources.parquet"))
-        if paths:
-            parts = "string_split(replace(filename, chr(92), '/'), '/')"
-            connection.read_parquet([str(path) for path in paths], filename=True, union_by_name=True).project(
-                f"* EXCLUDE (filename), list_extract({parts}, -2) AS source"
-            ).create_view("events_culture_metadata")
+        for category, pattern, view in (
+            ("events", "culture_*/_sources.parquet", "events_culture_metadata"),
+            ("services", "*/_sources.parquet", "services_observation_metadata"),
+        ):
+            paths = sorted((self.data_root / category).glob(pattern))
+            if paths:
+                parts = "string_split(replace(filename, chr(92), '/'), '/')"
+                connection.read_parquet([str(path) for path in paths], filename=True, union_by_name=True).project(
+                    f"* EXCLUDE (filename), list_extract({parts}, -2) AS source"
+                ).create_view(view)
         return connection
 
     def audit(self) -> dict:

@@ -7,17 +7,20 @@ from concurrent.futures import ThreadPoolExecutor
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import blake2s
 from io import BytesIO
 from itertools import chain
 from time import sleep
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
+import polars as pl
 import xlrd
 from bs4 import BeautifulSoup
 from openpyxl import load_workbook
 
 from scripts import economic_services_extra
+from scripts.database import ROOT
 
 
 CATEGORY = "services"
@@ -604,6 +607,112 @@ def hotel_bulletins(store, client):
             store.mark_done(CATEGORY, source, [url])
 
 
+def sanya_hotel_month(response, observed):
+    soup = BeautifulSoup(response.content, "html.parser")
+    monthly = re.compile(rf"^(?:{observed.year}年)?0?{observed.month}月份?[，,]")
+    for paragraph in soup.select("p"):
+        body = re.sub(r"\s+", "", paragraph.get_text())
+        if not monthly.match(body):
+            continue
+        match = re.search(r"旅游饭店(?:平均)?开房率(?:为)?([0-9.]+)[%％]", body)
+        if match:
+            return number(match[1]) / 100
+    # Later reports put the monthly table first, with a month-on-month column.
+    for table in soup.select("table"):
+        if "环比" not in re.sub(r"\s+", "", table.get_text()):
+            continue
+        for row in table.select("tr"):
+            cells = [re.sub(r"\s+", "", td.get_text()) for td in row.find_all("td", recursive=False)]
+            if len(cells) >= 4 and cells[0] == "旅游饭店":
+                if (rate := number(cells[1])) is not None:
+                    return rate / 100
+    return None
+
+
+def collect_sanya_hotels(store, client):
+    source = "sanya_tourism_hotel_monthly"
+    settings = store.tables[CATEGORY]["sources"][source]
+    end = min(store.end, settings["through"])
+    if store.objects and "services:sanya-tourism-hotels" not in store.objects:
+        return
+    directory = settings["url"]
+
+    def listing(page):
+        url = directory if page == 0 else directory.replace(".shtml", f"_{page}.shtml")
+        response = client.get(url)
+        response.raise_for_status()
+        for title, item in links(response):
+            match = re.match(r"(20\d{2})年(\d{1,2})月三亚市(?:过夜)?旅游接待情况", title)
+            if match:
+                observed = date(int(match[1]), int(match[2]), 1)
+                if store.start <= observed <= end and (not store.years or observed.year in store.years):
+                    yield observed, item
+
+    def observation(item):
+        observed, url = item
+        try:
+            response = client.get(url)
+            response.raise_for_status()
+        except httpx.HTTPError as error:
+            print(f"{source} {observed} {error}", flush=True)
+            return None
+        rate = sanya_hotel_month(response, observed)
+        if rate is None:
+            return None
+        entity_id = "services:sanya-tourism-hotels"
+        row = dict(entity_id=entity_id, name="三亚市旅游饭店", category="旅游饭店",
+                   city="三亚", date=observed, occupancy_rate=float(rate))
+        origin = dict(entity_id=entity_id, date=observed, url=url, provider="三亚市旅游和文化广电体育局",
+                      metric_scope="当月旅游饭店开房率", period_end=observed.replace(day=monthrange(observed.year, observed.month)[1]))
+        return row, origin, url
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        reports = dict(item for page in pool.map(lambda p: list(listing(p)), [3, 4, 5, 6]) for item in page)
+        pending = [(observed, url) for observed, url in sorted(reports.items())
+                   if not store.is_done(CATEGORY, source, url)]
+        entries = [r for r in pool.map(observation, pending) if r]
+    if entries:
+        rows, origins, checkpoints = zip(*entries)
+        count = store.write(CATEGORY, source, "monthly", rows)
+        if count:
+            store.write_sources(CATEGORY, source, pl.from_dicts(origins))
+            store.mark_done(CATEGORY, source, checkpoints)
+        print(f"{source} 写入 {count} 条", flush=True)
+
+
+def collect_culture_services(store, client):
+    source = "culture_linked_services"
+    config = ROOT / "configs/economic_services_culture.csv"
+    rows, origins, completed = [], [], []
+    with config.open(encoding="utf-8-sig", newline="") as stream:
+        for entry in csv.DictReader(stream):
+            observed, end = (date.fromisoformat(entry[field]) for field in ("date", "period_end"))
+            entity_id = f"services:{entry['key']}"
+            if (not store.start <= observed <= end <= store.end
+                    or (store.years and observed.year not in store.years)
+                    or (store.objects and entity_id not in store.objects)):
+                continue
+            revision = blake2s(json.dumps(entry, sort_keys=True).encode(), digest_size=8).hexdigest()
+            checkpoint = f"{entity_id}:{observed}:{revision}"
+            if store.is_done(CATEGORY, source, checkpoint):
+                continue
+            row = dict(entity_id=entity_id, name=entry["name"], category=entry["category"],
+                       city=entry["city"], date=observed)
+            for field, convert in (("order_count", int), ("visitor_count", int), ("occupancy_rate", float), ("price", float), ("revenue", float)):
+                if entry[field]:
+                    row[field] = convert(entry[field])
+            rows.append(row)
+            origins.append(dict(entity_id=entity_id, date=observed, period_end=end, **{
+                name: entry[name] for name in ("url", "provider", "metric_scope", "related_event", "precision")
+            }))
+            completed.append(checkpoint)
+    count = store.write(CATEGORY, source, "irregular", rows)
+    if count:
+        store.write_sources(CATEGORY, source, pl.from_dicts(origins))
+        store.mark_done(CATEGORY, source, completed)
+    print(f"{source} 写入 {count} 条", flush=True)
+
+
 def collect(store, sources):
     from scripts.economic_tourism_cn import mct_bulletins
 
@@ -614,6 +723,8 @@ def collect(store, sources):
         "metrodb": collect_metrodb,
         "metrowatch": collect_metrowatch,
         "mct_hotels": collect_hotels,
+        "sanya_tourism_hotel_monthly": collect_sanya_hotels,
+        "culture_linked_services": collect_culture_services,
         "mct_hotel_bulletin": hotel_bulletins,
         "metro_mot": collect_national_rail,
         "metro_shenzhen_operator": collect_shenzhen_rail,
