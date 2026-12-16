@@ -421,31 +421,45 @@ def choose_cohorts(panel, events, matches):
                                           -len(panel.known[item[0]].intersection(months)),
                                           -item[1]["quality"][0], item[0]))
             reference_paths = defaultdict(list)
-            for key, match in linked[:20 if dataset == "jd" else 12]:
+            limit = 20 if dataset == "jd" else 12
+            for index, (key, match) in enumerate(linked):
                 attr = match["item"]
-                cohorts.append((event, key, match["role"], attr, match["alias"], months, span))
-                if any(attr["path"]):
+                role = match["role"]
+                if index < limit:
+                    cohorts.append((event, key, role, attr, match["alias"], months, span))
+                if any(attr["path"]) and (index < limit or role in DIRECT and panel.known[key].intersection(months)):
                     reference_paths[attr["path"]].append(attr)
-            taken = Counter()
-            for path, series in sorted(reference_paths.items(), key=lambda p: (-len(p[1]), p[0])):
+
+            pivot = panel.calendar.index(month)
+            centered = []
+            if not event.get("launch"):
+                for radius in (6, 3, 2, 1):
+                    block = set(panel.calendar[max(0, pivot - radius):pivot + radius + 1])
+                    if len(block) == 2 * radius + 1 and block.issubset(months):
+                        centered.append(block)
+            comparisons = defaultdict(list)
+            for path, series in reference_paths.items():
                 options = [key for key in by_path[dataset, path]
                            if key not in associated and panel.known[key].intersection(months)]
-                scores = semantic.scores([row["title"] for row in series], options)
+                scores = semantic.scores([row["title"] for row in series[:limit]], options)
                 brands = {row.get("brand") for row in series} - UNCLASSIFIED_BRANDS
-                for key in sorted(options, key=lambda key: (-len(panel.known[key].intersection(months)),
-                                                            -scores[key], key)):
+                for key in options:
                     item = local[key]
+                    known = panel.known[key]
                     if item.get("brand") in brands:
                         role = "brand_spillover"
                     elif scores[key] >= 0.48:
                         role = "substitute"
-                    elif any(m < month for m in panel.known[key]):
+                    elif any(m < month for m in known):
                         role = "control"
                     else:
                         continue
-                    if taken[role] < 6:
-                        cohorts.append((event, key, role, item, path[-1], months, span))
-                        taken[role] += 1
+                    complete = next((rank for rank, block in enumerate(centered) if block <= known), len(centered))
+                    comparisons[role].append((complete, -len(known.intersection(months)), -scores[key], key))
+            for role, options in sorted(comparisons.items()):
+                for _, _, _, key in sorted(options)[:6]:
+                    item = local[key]
+                    cohorts.append((event, key, role, item, item["path"][-1], months, span))
     return cohorts, getattr(semantic, "semantic_source", "")
 
 
