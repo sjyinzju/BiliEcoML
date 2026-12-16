@@ -67,12 +67,12 @@ $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流�
 
 全期预测和 `release_sample.json` 写入 `BilibiliData/.state/culture-run/full`。分类开发评价按现象家族留出，同时排除与开发样本共群、共用别名或代表视频的训练项。每次重训或重新归并后，校准和抽查需要与当次结果对应。
 
-- **交付工作簿** 使用 [4a1be17](https://github.com/sjyinzju/BiliEcoML/tree/4a1be179995321dc1bb4c177f854706ae8e862e2) 的代码和标注，含 1,228 条候选标注、869 条关系、440 群校准样本，分界为 0.70。2,660 群中全体随机抽查判对 56/60，原表重现 147/169，独立召回 20/41。复算该表时使用同一提交中的数据文件。
-- **当前开发结果** 含 1,834 条候选标注、1,342 条关系。[536 群校准](analysis/culture_calibration.json)按各分数段的实际群数加权，分界为 0.65。[冻结抽查](analysis/culture_audit.json)中 `sample` 为全体抽查，`unseen_sample` 为新增群抽查，`mismatches` 为原表错配。3,937 群全体判对 51/60，未替换交付数据。
+- **研究工作簿** 以 2,660 群为底表，按表达、视频、时间和关联模型归并，并从其他三版的已知入选记录补入 867 个现象。最终 2,999 行，含 2,258 个热梗和 741 个潮流。跨版整理使用了历史抽查，原抽查指标仅适用于各自模型。
+- **当前开发结果** 含 1,834 条候选标注、1,342 条关系。[536 群校准](analysis/culture_calibration.json)按各分数段的实际群数加权，分界为 0.65。[冻结抽查](analysis/culture_audit.json)中 `sample` 为全体抽查，`unseen_sample` 为新增群抽查，`mismatches` 为原表错配。3,937 群版全体随机抽查判对 51/60。
 
 在全期预测完成后，用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 复算冻结评价。加上 `--experiment BilibiliData/outputs/<结果目录>` 可在该目录的 `传播数据` 下复算三张表，并核对两组正例的传播记录。完整表达可以跨视频标题、评论和弹幕核对，同一原正例至多记一次。工作簿中的名称、共同用法和主要表达经评分后整理。三个发布指标达到要求后，改用 `--publish` 计算并更新正式传播库。
 
-本次结果见 [工作簿](BilibiliData/outputs/01a2686a-e001-76f1-98f8-ec6fedd48117/热梗与潮流自主发现结果.xlsx)。用 DuckDB 在工作簿同目录的 `传播数据` 下查询 `culture_catalog`、`culture_daily` 和 `culture_occurrences` 三个分区目录，例如 `SELECT * FROM read_parquet('传播数据/culture_catalog/*.parquet')`。独立稿件按显式原稿链接、清洗阶段的同源映射和重复长标题计算。日度互动量来自原库实际收录。冻结评估和各年覆盖见 [全期实验报告](reports/culture_discovery_2026-12-12.md)。
+[研究工作簿](BilibiliData/outputs/01a2686a-e001-76f1-98f8-ec6fedd48117/热梗与潮流自主发现结果.xlsx)只含一张现象表。配套的本地研究数据在 `BilibiliData/outputs/传播数据/` 下，以现象编号连接 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。本次一次性跨版归并和各年覆盖见[研究报告](reports/culture_discovery_2026-12-12.md)。
 
 ## 全期视频清理
 
