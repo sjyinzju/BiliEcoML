@@ -72,7 +72,7 @@ $labels = (Get-ChildItem BilibiliData/outputs -Recurse -Filter '热梗与潮流�
 
 在全期预测完成后，用 `--preset full --independent <独立测试文件> --audit analysis/culture_audit.json` 复算冻结评价。加上 `--experiment BilibiliData/outputs/<结果目录>` 可在该目录的 `传播数据` 下复算三张表，并核对两组正例的传播记录。完整表达可以跨视频标题、评论和弹幕核对，同一原正例至多记一次。工作簿中的名称、共同用法和主要表达经评分后整理。三个发布指标达到要求后，改用 `--publish` 计算并更新正式传播库。
 
-[研究工作簿](BilibiliData/outputs/01a2686a-e001-76f1-98f8-ec6fedd48117/热梗与潮流自主发现结果.xlsx)只含一张现象表。配套的本地研究数据在 `BilibiliData/outputs/传播数据/` 下，以现象编号连接 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。本次一次性跨版归并和各年覆盖见[研究报告](reports/culture_discovery_2026-12-12.md)。
+[研究工作簿](BilibiliData/outputs/01a2686a-e001-76f1-98f8-ec6fedd48117/热梗与潮流自主发现结果.xlsx)只含一张现象表。配套的本地研究数据在 `BilibiliData/processed/` 下，以现象编号连接 `culture_catalog`、`culture_daily` 和 `culture_occurrences`。本次一次性跨版归并和各年覆盖见[研究报告](reports/culture_discovery_2026-12-12.md)。
 
 ## 全期视频清理
 
