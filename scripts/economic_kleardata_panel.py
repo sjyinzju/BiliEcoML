@@ -476,7 +476,7 @@ def missing_targets(panel, cohorts, *, include_controls=False):
 
 
 def batches(panel, targets, amount):
-    by_product = defaultdict(set)
+    by_month = defaultdict(set)
     for (dataset, pid, month), target in targets.items():
         if month in panel.known[dataset, pid]:
             continue
@@ -492,15 +492,24 @@ def batches(panel, targets, amount):
             # Amount recovery matches all flags to the existing volume row after delivery.
             flags = tuple((field, attrs[field]) for field in FLAGS if not amount or attrs[field] is not None)
         stable = bool(attrs) and dataset != "douyin" and not amount
-        by_product[dataset, path, flags, stable, pid].add(month)
-    grouped = defaultdict(list)
-    for (dataset, path, flags, stable, pid), months in by_product.items():
-        for block in windows(months, 1 if dataset == "douyin" else 6):
-            grouped[dataset, path, flags, stable, tuple(block)].append(pid)
-    return sorted(grouped.items(), key=lambda group: (
-        min(targets[group[0][0], pid, month]["priority"] for pid in group[1] for month in group[0][-1]),
-        -len(group[1]) * len(group[0][-1]), group[0][-1],
-    ))
+        by_month[dataset, path, flags, stable, month].add(pid)
+
+    by_product_set = defaultdict(set)
+    for (dataset, path, flags, stable, month), ids in by_month.items():
+        by_product_set[dataset, path, flags, stable, tuple(sorted(ids))].add(month)
+    grouped = [
+        ((dataset, path, flags, stable, tuple(block)), ids)
+        for (dataset, path, flags, stable, ids), months in by_product_set.items()
+        for block in windows(months, 1 if dataset == "douyin" else 6)
+    ]
+    def batch_priority(group):
+        (dataset, _, _, _, dates), ids = group
+        relation, window_rank, platform, coverage, evidence = min(
+            targets[dataset, pid, month]["priority"] for pid in ids for month in dates
+        )
+        return relation, window_rank, platform, -len(ids) * len(dates), coverage, evidence, dates
+
+    return sorted(grouped, key=batch_priority)
 
 
 def buy(panel, targets, amount=False, *, reserve_requests=0):
@@ -525,7 +534,7 @@ def buy(panel, targets, amount=False, *, reserve_requests=0):
             limit = 40
             stage, operation = "target_facts", "query_details"
         else:
-            limit = (25 if stable else 16) if dataset == "jd" else ((25 if flags else 18) if stable else 13)
+            limit = 42 if dataset == "jd" else 30
             stage, operation = "target_facts", "query_metrics"
 
         def purchase(selected, months):
@@ -542,7 +551,7 @@ def buy(panel, targets, amount=False, *, reserve_requests=0):
             args = args_for(dataset, months, **columns, filters=filters,
                             limit=min(limit, len(selected) * len(months) * rows_per_target))
             attrs = {pid: {m: choices[dataset, pid, m]["attrs"] for m in months} for pid in selected} if stable else {}
-            preview = len(months) > 1 or dataset not in quoted
+            preview = len(months) > 1 or len(selected) >= 25 or dataset not in quoted
             if reserve_requests and panel.collector.requests_left is not None and (
                 panel.collector.requests_left <= reserve_requests + int(preview)
             ):
@@ -560,6 +569,11 @@ def buy(panel, targets, amount=False, *, reserve_requests=0):
                     raise CreditsRequired(f"本段剩余 {remaining_credits} Credits，已报价批次需要 {upper_bound}")
             if info.get("settled"):
                 unavailable[dataset] = 0
+            elif len(months) == 1 and reason in {"cap_exceeded", "quote_above_cap",
+                                                "data_executor_capacity_exceeded"} and len(selected) > 1:
+                middle = len(selected) // 2
+                purchase(selected[:middle], months)
+                purchase(selected[middle:], months)
             elif len(months) == 1 and reason == "data_executor_unavailable":
                 unavailable[dataset] += 1
                 if unavailable[dataset] == 3:
@@ -578,6 +592,21 @@ def buy(panel, targets, amount=False, *, reserve_requests=0):
 
 
 def publish_cohorts(panel, events, cohorts, semantic, targets):
+    cohorts = list(cohorts)
+    included = {(event['name'], key) for event, key, *_ in cohorts}
+    # Keep every purchased direct observation available to researchers.
+    # Follow-up purchase priorities come from the selected portfolio.
+    matches = title_matches(events, panel.catalogue)
+    for event in events:
+        for key, match in matches.get(event['name'], {}).items():
+            item, role = match['item'], match['role']
+            if role not in DIRECT or (event['name'], key) in included:
+                continue
+            months, span = window(event['event_month'], panel.calendar, panel.available[key[0]],
+                                  event.get('launch'))
+            if any((*key, month) in panel.new for month in months):
+                cohorts.append((event, key, role, item, match['alias'], months, span))
+
     records, groups, role_products = [], defaultdict(list), defaultdict(set)
     unique_months, direct, potential, covered = set(), set(), set(), set()
     for event, key, role, item, reason, months, span in cohorts:
