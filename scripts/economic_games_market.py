@@ -20,7 +20,7 @@ QIMAI_ARCHIVE = "https://derkein.github.io/gacha-tracker-/data/qimai_daily/"
 FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 DAY = timedelta(days=1)
 SCALE = {"CNY_1K": 1_000, "CNY_10K": 10_000, "CNY_100M": 100_000_000,
-         "USD_10K": 10_000, "COUNT": 1, "COUNT_1K": 1_000, "COUNT_10K": 10_000}
+         "USD": 1, "USD_10K": 10_000, "COUNT": 1, "COUNT_1K": 1_000, "COUNT_10K": 10_000}
 
 
 class YuanRates:
@@ -38,8 +38,11 @@ class YuanRates:
         self.month_rates = {month: sum(values) / len(values) for month, values in months.items()}
 
     def yuan(self, amount, observed, frequency):
-        if frequency == "daily":
-            rate = self.rates[bisect_right(self.dates, observed) - 1]
+        if frequency in {"daily", "weekly"}:
+            length = 1 if frequency == "daily" else 7
+            rates = [self.rates[bisect_right(self.dates, observed + offset * DAY) - 1]
+                     for offset in range(length)]
+            rate = sum(rates) / length
         else:
             rate = self.month_rates[observed]
         return float((Decimal(str(amount)) * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
@@ -108,9 +111,11 @@ def collect_qingci(store, client):
 def collect_market_reports(store, games, reports, source, label, rates=None):
     periods = defaultdict(list)
     for report in reports:
-        observed = date.fromisoformat(report["month"] + "-01")
         frequency = report.get("frequency", "monthly")
+        observed = report.get("period_start") or date.fromisoformat(report["month"] + "-01")
         period_end = report.get("period_end", observed)
+        if frequency == "weekly" and (observed.weekday() != 0 or period_end - observed != 6 * DAY):
+            raise ValueError(f"周报统计期应为完整自然周 {report['url']}")
         if store.start <= observed <= period_end <= store.end:
             periods[frequency, observed].append(report)
     for (frequency, observed), pages in periods.items():
@@ -123,10 +128,11 @@ def collect_market_reports(store, games, reports, source, label, rates=None):
             for field, unit, values in report["metrics"]:
                 for key, amount in values.items():
                     value = Decimal(str(amount)) * SCALE[unit]
-                    if unit == "USD_10K":
+                    if unit in {"USD", "USD_10K"}:
                         value = rates.yuan(value, observed, frequency)
                     by_game[key][field] = int(value) if field == "downloads" else float(value)
-        rows = [game_row(key, games[key], observed, metrics, label)
+        scope = "七麦中国区iPhone周收入及下载估算" if frequency == "weekly" and source == QIMAI_SOURCE else label
+        rows = [game_row(key, games[key], observed, metrics, scope)
                 for key, metrics in by_game.items()]
         count = store.write("games", source, frequency, rows)
         store.mark_done("games", source, checkpoints)

@@ -108,6 +108,37 @@ games:
   cn-defend-sunflower: {name: 保卫向日葵, category: 休闲塔防}
   cn-lihuozhijing: {name: 离火之境, category: 角色扮演}
 
+  cn-arena-breakout: {name: 暗区突围, category: 射击竞技}
+  cn-arknights: {name: 明日方舟, category: 二次元塔防}
+  cn-duole-gouji: {name: 多乐够级, category: 棋牌}
+  cn-efootball-mobile: {name: 实况足球, category: 体育竞技}
+  cn-fashion-department-store: {name: 时尚百货城, category: 模拟经营}
+  cn-fate-grand-order: {name: 命运-冠位指定, category: 二次元卡牌}
+  cn-fc-mobile: {name: FC足球世界, category: 体育竞技}
+  cn-fishing-daka: {name: 捕鱼大咖, category: 街机}
+  cn-ghost-mobile: {name: 倩女幽魂手游, category: 角色扮演}
+  cn-goose-goose-duck-mobile: {name: 鹅鸭杀手游, category: 社交推理}
+  cn-hero-kill: {name: 英雄杀, category: 卡牌竞技}
+  cn-infinite-borders: {name: 率土之滨, category: 策略}
+  cn-jj-doudizhu: {name: JJ斗地主, category: 棋牌}
+  cn-kingshot: {name: 奔奔王国, category: 策略}
+  cn-light-and-night: {name: 光与夜之恋, category: 女性向恋爱}
+  cn-lord-of-mysteries-mobile: {name: 诡秘之主, category: 二次元角色扮演}
+  cn-my-garden-world: {name: 我的花园世界, category: 模拟经营}
+  cn-nizhan-future: {name: 逆战：未来, category: 射击竞技}
+  cn-paranormal-action-squad: {name: 超自然行动组, category: 合作冒险}
+  cn-qq-dance-mobile: {name: QQ炫舞手游, category: 音乐舞蹈}
+  cn-qq-speed-mobile: {name: QQ飞车手游, category: 赛车竞技}
+  cn-rocokingdom-world: {name: 洛克王国：世界, category: 开放世界宠物养成}
+  cn-sanguosha-mobile: {name: 三国杀移动版, category: 卡牌竞技}
+  cn-splatter-world: {name: 乱涂彩世界, category: 休闲}
+  cn-tencent-happy-doudizhu: {name: 腾讯欢乐斗地主, category: 棋牌}
+  cn-three-kingdoms-ice-age: {name: 三国：冰河时代, category: 策略}
+  cn-valorant-mobile: {name: 无畏契约：源能行动, category: 射击竞技}
+  cn-zenless-zone-zero-cloud: {name: 云·绝区零, category: 二次元动作云游戏}
+  cn-zhijian-sichuan-mahjong: {name: 指尖四川麻将, category: 棋牌}
+  cn-zongshizhishang: {name: 宗师之上, category: 放置养成}
+
 # 逐页核对原表数值及原始计量单位。图中未标数字的柱形留空。
 qimai_reports:
   - month: "2021-03"
@@ -153,6 +184,151 @@ qimai_reports:
     page: 12
     metrics:
       - [downloads, COUNT, {cn-honor-of-kings: 2977837, cn-eggyparty: 2933604, cn-last-primitive: 2350862, cn-game-for-peace: 1903101, cn-tft: 1593561, cn-star-rail: 1581262, cn-torchlight-infinite: 1473375, cn-find-difference-2: 1425697, cn-super-world: 1353224, cn-happy-match: 1296363}]
+
+# 七麦中国区 iPhone 周榜。图表实际自然周的双次一致读数。
+  - period_start: 2026-02-02
+    period_end: 2026-02-08
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.taptap.cn/moment/770234498536178839
+    chart_url: https://img2-tc.tapimg.com/moment/etag/6fb93a511ffd6b3dc95844ba8daaa09c.png/_tap_ugc.jpg
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 12971900, cn-game-for-peace: 12194044, cn-delta-force-mobile: 9803179, cn-tft: 7093138, cn-nizhan-future: 5666087, cn-naruto-mobile: 4712064, cn-whiteout-survival: 4344101, cn-fantasy-westward-journey-mobile: 3919495, cn-valorant-mobile: 3526062, cn-genshin: 3320980, cn-league-of-legends-mobile: 3165634, cn-crossfire-mobile: 3101629, cn-wuthering-waves: 2970950, cn-paranormal-action-squad: 2809835, cn-dnf-mobile: 2745301, cn-happy-match: 2678111, cn-eggyparty: 1858264, cn-where-winds-meet-mobile: 1747246, cn-fishing-battle: 1741688, cn-love-and-deepspace: 1625992, cn-three-kingdoms-strategy: 1463555, cn-arknights-endfield: 1403780, cn-tencent-happy-doudizhu: 1332297, cn-identity-v: 1281244, cn-qq-speed-mobile: 1264702, cn-heartopia: 1234380, cn-fishing-daka: 1231125, cn-my-garden-world: 1173018, cn-jj-doudizhu: 1098949}]
+      - [downloads, COUNT, {cn-honor-of-kings: 636202, cn-game-for-peace: 749375, cn-delta-force-mobile: 758964, cn-tft: 254559, cn-nizhan-future: 273236, cn-naruto-mobile: 146212, cn-fantasy-westward-journey-mobile: 53207, cn-valorant-mobile: 522660, cn-genshin: 98281, cn-league-of-legends-mobile: 132453, cn-crossfire-mobile: 121687, cn-wuthering-waves: 70027, cn-paranormal-action-squad: 232481, cn-dnf-mobile: 31193, cn-happy-match: 276412, cn-eggyparty: 410561, cn-where-winds-meet-mobile: 122786, cn-fishing-battle: 44567, cn-love-and-deepspace: 81428, cn-three-kingdoms-strategy: 30028, cn-arknights-endfield: 153438, cn-tencent-happy-doudizhu: 167882, cn-identity-v: 135602, cn-qq-speed-mobile: 129569, cn-heartopia: 98773, cn-fishing-daka: 36687, cn-my-garden-world: 89262, cn-jj-doudizhu: 71333}]
+  - period_start: 2026-02-23
+    period_end: 2026-03-01
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.sohu.com/a/991801974_121124868
+    chart_url: https://q2.itc.cn/q_70/images03/20260303/e68f709390764462b13bf6f735b4a640.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13227409, cn-game-for-peace: 12892222, cn-delta-force-mobile: 12097734, cn-valorant-mobile: 9140149, cn-tft: 7797286, cn-genshin: 5176253, cn-whiteout-survival: 4613499, cn-eggyparty: 4521951, cn-naruto-mobile: 3206663, cn-fantasy-westward-journey-mobile: 3048556, cn-paranormal-action-squad: 2766419, cn-league-of-legends-mobile: 2686432, cn-happy-match: 2541290, cn-fishing-battle: 2417070, cn-my-garden-world: 2073167, cn-qq-speed-mobile: 2037481, cn-efootball-mobile: 2012705, cn-crossfire-mobile: 1951972, cn-identity-v: 1875519, cn-where-winds-meet-mobile: 1786613, cn-zombie-fire: 1719565, cn-fc-mobile: 1575636, cn-tencent-happy-doudizhu: 1462162, cn-fashion-department-store: 1438148, cn-arknights-endfield: 1333970, cn-three-kingdoms-ice-age: 1301766, cn-infinite-borders: 1295119, cn-three-kingdoms-strategy: 1291337, cn-fishing-daka: 1253363, cn-arknights: 1221864}]
+      - [downloads, COUNT, {cn-honor-of-kings: 560906, cn-game-for-peace: 402463, cn-delta-force-mobile: 760364, cn-valorant-mobile: 350650, cn-tft: 207984, cn-genshin: 92234, cn-whiteout-survival: 251136, cn-eggyparty: 637353, cn-naruto-mobile: 144929, cn-fantasy-westward-journey-mobile: 58062, cn-paranormal-action-squad: 183080, cn-league-of-legends-mobile: 128702, cn-happy-match: 282979, cn-fishing-battle: 48113, cn-my-garden-world: 761531, cn-qq-speed-mobile: 139810, cn-efootball-mobile: 37716, cn-crossfire-mobile: 111703, cn-identity-v: 134319, cn-where-winds-meet-mobile: 130534, cn-zombie-fire: 64336, cn-fc-mobile: 34018, cn-tencent-happy-doudizhu: 212180, cn-fashion-department-store: 715434, cn-arknights-endfield: 70281, cn-three-kingdoms-ice-age: 60251, cn-infinite-borders: 32575, cn-three-kingdoms-strategy: 24575, cn-fishing-daka: 32824, cn-arknights: 32560}]
+  - period_start: 2026-04-06
+    period_end: 2026-04-12
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.sohu.com/a/1009044789_121124868
+    chart_url: https://q1.itc.cn/q_70/images03/20260413/9854d1556de542dab1df1dd19bace340.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13252578, cn-game-for-peace: 12875643, cn-whiteout-survival: 9341964, cn-rocokingdom-world: 8117779, cn-valorant-mobile: 7198087, cn-delta-force-mobile: 6845009, cn-fantasy-westward-journey-mobile: 5698868, cn-genshin: 5104951, cn-nizhan-future: 4604063, cn-tft: 4230057, cn-happy-match: 3190098, cn-naruto-mobile: 3055162, cn-my-garden-world: 2486074, cn-eggyparty: 2380617, cn-zombie-fire: 2166891, cn-fishing-battle: 2052990, cn-identity-v: 2038214, cn-league-of-legends-mobile: 2014981, cn-fashion-department-store: 1956830, cn-dnf-mobile: 1744447, cn-tencent-happy-doudizhu: 1551175, cn-three-kingdoms-ice-age: 1543394, cn-love-and-deepspace: 1393719, cn-crossfire-mobile: 1378482, cn-fishing-daka: 1377656, cn-arknights: 1158232, cn-zhijian-sichuan-mahjong: 1128490, cn-kingshot: 1097292, cn-infinite-borders: 1074989, cn-duole-gouji: 1035511}]
+      - [downloads, COUNT, {cn-honor-of-kings: 716339, cn-game-for-peace: 487190, cn-whiteout-survival: 96088, cn-rocokingdom-world: 791439, cn-valorant-mobile: 600943, cn-delta-force-mobile: 760486, cn-fantasy-westward-journey-mobile: 100212, cn-genshin: 88613, cn-nizhan-future: 96177, cn-tft: 210117, cn-happy-match: 342732, cn-naruto-mobile: 131231, cn-my-garden-world: 161473, cn-eggyparty: 427343, cn-zombie-fire: 53614, cn-fishing-battle: 39501, cn-identity-v: 125561, cn-league-of-legends-mobile: 122907, cn-fashion-department-store: 155180, cn-dnf-mobile: 29540, cn-tencent-happy-doudizhu: 189344, cn-three-kingdoms-ice-age: 27492, cn-love-and-deepspace: 71695, cn-crossfire-mobile: 98607, cn-fishing-daka: 29359, cn-arknights: 32636, cn-zhijian-sichuan-mahjong: 26020, cn-kingshot: 99179, cn-infinite-borders: 31027, cn-duole-gouji: 30011}]
+  - period_start: 2026-05-04
+    period_end: 2026-05-10
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://caifuhao.eastmoney.com/news/20260512104021149054770
+    chart_url: https://gbres.dfcfw.com/Files/iimage/20260512/CA6F4766FBF2B0F4356692870453CB3A_w1080h2592.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13211518, cn-game-for-peace: 12825694, cn-delta-force-mobile: 12670540, cn-whiteout-survival: 9681406, cn-valorant-mobile: 5016463, cn-naruto-mobile: 4854842, cn-fantasy-westward-journey-mobile: 4657633, cn-tft: 4539276, cn-arknights: 4197747, cn-happy-match: 3886817, cn-fishing-battle: 3426138, cn-love-and-deepspace: 3069869, cn-rocokingdom-world: 2866934, cn-my-garden-world: 2469840, cn-league-of-legends-mobile: 2284056, cn-eggyparty: 2116507, cn-zombie-fire: 2047000, cn-neverness-to-everness: 2000118, cn-paranormal-action-squad: 1866301, cn-fashion-department-store: 1803156, cn-three-kingdoms-ice-age: 1570654, cn-where-winds-meet-mobile: 1564055, cn-three-kingdoms-strategy: 1483882, cn-tencent-happy-doudizhu: 1446540, cn-eternal-blue-planet: 1339089, cn-fishing-daka: 1296636, cn-identity-v: 1220503, cn-efootball-mobile: 1150929, cn-splatter-world: 1127446, cn-dnf-mobile: 1027526}]
+      - [downloads, COUNT, {cn-honor-of-kings: 737084, cn-game-for-peace: 593952, cn-delta-force-mobile: 737919, cn-whiteout-survival: 68028, cn-valorant-mobile: 547078, cn-naruto-mobile: 133099, cn-fantasy-westward-journey-mobile: 86476, cn-tft: 195654, cn-arknights: 48597, cn-happy-match: 239274, cn-fishing-battle: 40062, cn-love-and-deepspace: 230550, cn-rocokingdom-world: 302083, cn-my-garden-world: 88613, cn-league-of-legends-mobile: 116544, cn-eggyparty: 340474, cn-zombie-fire: 68003, cn-neverness-to-everness: 404769, cn-paranormal-action-squad: 159280, cn-fashion-department-store: 85124, cn-three-kingdoms-ice-age: 29382, cn-where-winds-meet-mobile: 134711, cn-three-kingdoms-strategy: 24067, cn-tencent-happy-doudizhu: 173494, cn-eternal-blue-planet: 231128, cn-fishing-daka: 24393, cn-identity-v: 127174, cn-efootball-mobile: 39792, cn-splatter-world: 202439, cn-dnf-mobile: 24690}]
+  - period_start: 2026-05-11
+    period_end: 2026-05-17
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.sohu.com/a/1024352503_121124868
+    chart_url: https://q5.itc.cn/q_70/images03/20260518/391763eda2834a65bbd6414f522f7da9.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13234537, cn-delta-force-mobile: 12857789, cn-game-for-peace: 11859641, cn-whiteout-survival: 7762953, cn-valorant-mobile: 6778859, cn-tft: 5964290, cn-happy-match: 5154203, cn-fantasy-westward-journey-mobile: 4822016, cn-star-rail: 3213784, cn-love-and-deepspace: 3091372, cn-fishing-battle: 2977431, cn-rocokingdom-world: 2713642, cn-naruto-mobile: 2679562, cn-my-garden-world: 2501629, cn-fashion-department-store: 2079286, cn-zombie-fire: 2042735, cn-tencent-happy-doudizhu: 1830047, cn-arknights: 1827277, cn-three-kingdoms-strategy: 1527961, cn-identity-v: 1501671, cn-eggyparty: 1469227, cn-league-of-legends-mobile: 1407081, cn-fishing-daka: 1343228, cn-paranormal-action-squad: 1330451, cn-kingshot: 1297099, cn-dnf-mobile: 1274521, cn-qq-dance-mobile: 1220589, cn-zhijian-sichuan-mahjong: 1173565, cn-splatter-world: 1098122}]
+      - [downloads, COUNT, {cn-honor-of-kings: 740894, cn-delta-force-mobile: 793275, cn-game-for-peace: 527952, cn-whiteout-survival: 80174, cn-valorant-mobile: 589727, cn-tft: 219866, cn-happy-match: 342060, cn-fantasy-westward-journey-mobile: 76617, cn-star-rail: 39381, cn-love-and-deepspace: 93344, cn-fishing-battle: 38705, cn-rocokingdom-world: 265743, cn-naruto-mobile: 140731, cn-my-garden-world: 97518, cn-eternal-blue-planet: 289577, cn-fashion-department-store: 72155, cn-zombie-fire: 66885, cn-tencent-happy-doudizhu: 181782, cn-arknights: 34859, cn-three-kingdoms-strategy: 23721, cn-identity-v: 101865, cn-eggyparty: 288491, cn-league-of-legends-mobile: 109918, cn-fishing-daka: 23679, cn-paranormal-action-squad: 137319, cn-kingshot: 35048, cn-dnf-mobile: 28650, cn-qq-dance-mobile: 29072, cn-zhijian-sichuan-mahjong: 22769, cn-splatter-world: 152201}]
+  - period_start: 2026-05-18
+    period_end: 2026-05-24
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.taptap.cn/moment/808289681610376945
+    chart_url: https://img2-tc.tapimg.com/moment/etag/63170238a0b1d71f070d4f53b1a3549d.png/_tap_ugc.jpg
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13217034, cn-delta-force-mobile: 11059343, cn-game-for-peace: 9351067, cn-dnf-mobile: 8049954, cn-rocokingdom-world: 6477769, cn-tft: 5769906, cn-whiteout-survival: 5524877, cn-valorant-mobile: 5028476, cn-genshin: 4646837, cn-fantasy-westward-journey-mobile: 3521747, cn-happy-match: 3198460, cn-my-garden-world: 2848994, cn-naruto-mobile: 2776316, cn-infinite-borders: 2773719, cn-fishing-battle: 2338692, cn-ghost-mobile: 2208099, cn-love-and-deepspace: 2142101, cn-eternal-blue-planet: 2025004, cn-zombie-fire: 1863710, cn-fishing-daka: 1839671, cn-league-of-legends-mobile: 1749625, cn-crossfire-mobile: 1495981, cn-fashion-department-store: 1470556, cn-tencent-happy-doudizhu: 1437256, cn-qq-dance-mobile: 1423360, cn-duole-gouji: 1375188, cn-three-kingdoms-strategy: 1237097, cn-eggyparty: 1141650, cn-identity-v: 1112159, cn-goose-goose-duck-mobile: 1103752}]
+      - [downloads, COUNT, {cn-honor-of-kings: 753595, cn-delta-force-mobile: 775221, cn-game-for-peace: 617723, cn-dnf-mobile: 79715, cn-rocokingdom-world: 385203, cn-tft: 249796, cn-whiteout-survival: 79667, cn-valorant-mobile: 688345, cn-genshin: 87316, cn-fantasy-westward-journey-mobile: 73938, cn-happy-match: 406913, cn-my-garden-world: 103367, cn-naruto-mobile: 155374, cn-infinite-borders: 23279, cn-fishing-battle: 40088, cn-ghost-mobile: 22775, cn-love-and-deepspace: 66244, cn-eternal-blue-planet: 216871, cn-zombie-fire: 60624, cn-fishing-daka: 23462, cn-league-of-legends-mobile: 132222, cn-crossfire-mobile: 117650, cn-fashion-department-store: 83273, cn-tencent-happy-doudizhu: 217275, cn-qq-dance-mobile: 37976, cn-duole-gouji: 33164, cn-three-kingdoms-strategy: 22916, cn-eggyparty: 339947, cn-identity-v: 107511, cn-goose-goose-duck-mobile: 208420}]
+  - period_start: 2026-06-15
+    period_end: 2026-06-21
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.taptap.cn/moment/818931257780997810
+    chart_url: https://img2-tc.tapimg.com/moment/etag/dff883ebca3f30c50c88088ff71fc307.png/_tap_ugc.jpg
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13241665, cn-game-for-peace: 11714621, cn-fantasy-westward-journey-mobile: 6953662, cn-delta-force-mobile: 6477384, cn-tft: 5699519, cn-love-and-deepspace: 5086884, cn-valorant-mobile: 4568580, cn-happy-match: 3491486, cn-fishing-battle: 2763237, cn-naruto-mobile: 2658110, cn-three-kingdoms-conquest: 2576506, cn-my-garden-world: 2498934, cn-efootball-mobile: 2359836, cn-zombie-fire: 2308778, cn-light-and-night: 2249352, cn-fc-mobile: 2090444, cn-dnf-mobile: 2038791, cn-rocokingdom-world: 2024364, cn-eggyparty: 1957982, cn-crossfire-mobile: 1949892, cn-tencent-happy-doudizhu: 1888869, cn-zongshizhishang: 1785268, cn-fashion-department-store: 1756245, cn-eternal-blue-planet: 1622208, cn-kingshot: 1456097, cn-three-kingdoms-ice-age: 1390286, cn-league-of-legends-mobile: 1338572, cn-chaos-zero-nightmare: 1179635, cn-paranormal-action-squad: 1110683}]
+      - [downloads, COUNT, {cn-honor-of-kings: 771579, cn-game-for-peace: 622602, cn-whiteout-survival: 68353, cn-fantasy-westward-journey-mobile: 59296, cn-delta-force-mobile: 776895, cn-tft: 270448, cn-love-and-deepspace: 128896, cn-valorant-mobile: 717703, cn-happy-match: 361784, cn-fishing-battle: 30613, cn-naruto-mobile: 143199, cn-three-kingdoms-conquest: 27818, cn-my-garden-world: 69251, cn-efootball-mobile: 116033, cn-zombie-fire: 40232, cn-light-and-night: 30174, cn-fc-mobile: 151282, cn-dnf-mobile: 29955, cn-rocokingdom-world: 141507, cn-eggyparty: 415931, cn-crossfire-mobile: 111283, cn-tencent-happy-doudizhu: 220287, cn-zongshizhishang: 85582, cn-fashion-department-store: 66249, cn-eternal-blue-planet: 88976, cn-kingshot: 30539, cn-three-kingdoms-ice-age: 24864, cn-league-of-legends-mobile: 111637, cn-chaos-zero-nightmare: 37333, cn-paranormal-action-squad: 183243}]
+  - period_start: 2026-06-29
+    period_end: 2026-07-05
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://caifuhao.eastmoney.com/news/20260707110228830163670
+    chart_url: https://gbres.dfcfw.com/Files/iimage/20260707/DE95AFCFC3C0782E25116A1D17F90C79_w1080h2592.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13172414, cn-delta-force-mobile: 12095050, cn-fantasy-westward-journey-mobile: 7651013, cn-whiteout-survival: 7531387, cn-genshin: 6311181, cn-valorant-mobile: 5950505, cn-happy-match: 3778168, cn-eggyparty: 3509404, cn-tft: 3396302, cn-identity-v: 3150505, cn-sanguosha-mobile: 2420637, cn-fishing-battle: 2404069, cn-fc-mobile: 2273117, cn-zombie-fire: 2094772, cn-naruto-mobile: 1911899, cn-crossfire-mobile: 1836729, cn-my-garden-world: 1795853, cn-justice-mobile: 1788872, cn-efootball-mobile: 1733989, cn-tencent-happy-doudizhu: 1610409, cn-eternal-blue-planet: 1602085, cn-fashion-department-store: 1469655, cn-league-of-legends-mobile: 1369812, cn-zongshizhishang: 1336152, cn-zhijian-sichuan-mahjong: 1278539, cn-qq-dance-mobile: 1231232, cn-dnf-mobile: 1192734, cn-fishing-daka: 1192058, cn-nizhan-future: 1166558}]
+      - [downloads, COUNT, {cn-honor-of-kings: 731393, cn-delta-force-mobile: 692020, cn-game-for-peace: 633264, cn-fantasy-westward-journey-mobile: 65847, cn-whiteout-survival: 62302, cn-genshin: 95118, cn-valorant-mobile: 561359, cn-happy-match: 298100, cn-eggyparty: 464452, cn-tft: 209842, cn-identity-v: 136888, cn-sanguosha-mobile: 68217, cn-fishing-battle: 35186, cn-fc-mobile: 119890, cn-zombie-fire: 54304, cn-naruto-mobile: 125996, cn-crossfire-mobile: 106032, cn-my-garden-world: 70552, cn-justice-mobile: 149915, cn-efootball-mobile: 87335, cn-tencent-happy-doudizhu: 201945, cn-eternal-blue-planet: 59895, cn-fashion-department-store: 86523, cn-league-of-legends-mobile: 94971, cn-zongshizhishang: 45063, cn-zhijian-sichuan-mahjong: 16896, cn-qq-dance-mobile: 22160, cn-dnf-mobile: 21786, cn-fishing-daka: 21899, cn-nizhan-future: 43485}]
+  - period_start: 2026-07-20
+    period_end: 2026-07-26
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.weibo.com/ttarticle/p/show?id=2309405326292458799261
+    chart_url: https://wx3.sinaimg.cn/large/008x7ll8ly4iflpalofgnj30u0200e3m.jpg
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13210916, cn-game-for-peace: 12866173, cn-delta-force-mobile: 10747127, cn-valorant-mobile: 7770855, cn-whiteout-survival: 5791080, cn-my-garden-world: 3735042, cn-fantasy-westward-journey-mobile: 3714143, cn-naruto-mobile: 3669676, cn-happy-match: 3602789, cn-eggyparty: 3289921, cn-fc-mobile: 2995775, cn-where-winds-meet-mobile: 2600130, cn-dnf-mobile: 2441634, cn-rocokingdom-world: 2380604, cn-tft: 2120453, cn-league-of-legends-mobile: 2041743, cn-three-kingdoms-ice-age: 2018338, cn-crossfire-mobile: 1865488, cn-fishing-battle: 1764947, cn-fashion-department-store: 1665287, cn-identity-v: 1593720, cn-arena-breakout: 1581019, cn-genshin: 1579405, cn-three-kingdoms-conquest: 1537109, cn-zombie-fire: 1507691, cn-efootball-mobile: 1377600, cn-tencent-happy-doudizhu: 1370022, cn-star-rail: 1349108, cn-paranormal-action-squad: 1304014}]
+      - [downloads, COUNT, {cn-honor-of-kings: 762409, cn-game-for-peace: 368387, cn-delta-force-mobile: 714368, cn-valorant-mobile: 475104, cn-whiteout-survival: 65309, cn-my-garden-world: 68213, cn-fantasy-westward-journey-mobile: 66912, cn-naruto-mobile: 149138, cn-happy-match: 288120, cn-eggyparty: 615093, cn-fc-mobile: 149087, cn-where-winds-meet-mobile: 134726, cn-dnf-mobile: 30497, cn-rocokingdom-world: 136500, cn-tft: 175609, cn-league-of-legends-mobile: 114485, cn-three-kingdoms-ice-age: 17023, cn-crossfire-mobile: 102524, cn-fishing-battle: 34178, cn-fashion-department-store: 88587, cn-identity-v: 140510, cn-arena-breakout: 103958, cn-genshin: 79523, cn-three-kingdoms-conquest: 24667, cn-zombie-fire: 55508, cn-efootball-mobile: 126716, cn-tencent-happy-doudizhu: 239371, cn-star-rail: 45444, cn-paranormal-action-squad: 170145}]
+  - period_start: 2026-07-27
+    period_end: 2026-08-02
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://caifuhao.eastmoney.com/news/20260805173223839630290
+    chart_url: https://gbres.dfcfw.com/Files/iimage/20260805/01796FA24A4E564985E1C2D7832703B3_w1080h2592.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13200043, cn-game-for-peace: 12734637, cn-delta-force-mobile: 9206206, cn-naruto-mobile: 6408700, cn-whiteout-survival: 6002665, cn-zenless-zone-zero: 5178822, cn-valorant-mobile: 3993113, cn-happy-match: 3955871, cn-my-garden-world: 3596715, cn-fantasy-westward-journey-mobile: 3385284, cn-eggyparty: 3370300, cn-fc-mobile: 2547478, cn-arknights: 2438841, cn-dnf-mobile: 2102498, cn-league-of-legends-mobile: 1904485, cn-fishing-battle: 1852415, cn-tft: 1775148, cn-zenless-zone-zero-cloud: 1652836, cn-zombie-fire: 1573908, cn-nba-all-star: 1533873, cn-fashion-department-store: 1532762, cn-three-kingdoms-conquest: 1513182, cn-tencent-happy-doudizhu: 1460668, cn-efootball-mobile: 1430646, cn-fate-grand-order: 1419631, cn-where-winds-meet-mobile: 1364493, cn-arena-breakout: 1286753, cn-qq-dance-mobile: 1285760, cn-three-kingdoms-strategy: 1248940, cn-identity-v: 1184751}]
+      - [downloads, COUNT, {cn-honor-of-kings: 781837, cn-game-for-peace: 677298, cn-delta-force-mobile: 772223, cn-naruto-mobile: 160671, cn-whiteout-survival: 62260, cn-zenless-zone-zero: 54448, cn-valorant-mobile: 617312, cn-happy-match: 348691, cn-my-garden-world: 81784, cn-fantasy-westward-journey-mobile: 54568, cn-eggyparty: 763645, cn-fc-mobile: 92422, cn-arknights: 37160, cn-dnf-mobile: 25872, cn-league-of-legends-mobile: 113983, cn-fishing-battle: 35230, cn-tft: 174023, cn-zenless-zone-zero-cloud: 45973, cn-zombie-fire: 58476, cn-nba-all-star: 56780, cn-fashion-department-store: 87060, cn-three-kingdoms-conquest: 26959, cn-tencent-happy-doudizhu: 262098, cn-efootball-mobile: 99336, cn-fate-grand-order: 28343, cn-where-winds-meet-mobile: 131908, cn-arena-breakout: 109900, cn-qq-dance-mobile: 8181, cn-three-kingdoms-strategy: 19195, cn-identity-v: 136980}]
+  - period_start: 2026-08-10
+    period_end: 2026-08-16
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.sohu.com/a/1064300312_121826140
+    chart_url: https://q9.itc.cn/images01/20260818/4e1cf1fc4cdd4178a1bf88144f73f6ad.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13213758, cn-game-for-peace: 12797222, cn-delta-force-mobile: 12539747, cn-fantasy-westward-journey-mobile: 7221813, cn-valorant-mobile: 6935638, cn-whiteout-survival: 6791667, cn-genshin: 4909712, cn-happy-match: 4336468, cn-league-of-legends-mobile: 4022188, cn-eggyparty: 3257683, cn-crossfire-mobile: 2852951, cn-fishing-battle: 2471962, cn-naruto-mobile: 2252350, cn-zombie-fire: 2182343, cn-paranormal-action-squad: 2135172, cn-fashion-department-store: 2041282, cn-fc-mobile: 2006234, cn-tft: 1980786, cn-dnf-mobile: 1641957, cn-tencent-happy-doudizhu: 1621478, cn-arena-breakout: 1547132, cn-rocokingdom-world: 1506497, cn-identity-v: 1497864, cn-zhijian-sichuan-mahjong: 1353296, cn-hero-kill: 1341389, cn-three-kingdoms-strategy: 1328554, cn-nizhan-future: 1186694, cn-fishing-daka: 1126919, cn-kingshot: 1104387, cn-my-garden-world: 1057175}]
+      - [downloads, COUNT, {cn-honor-of-kings: 760542, cn-game-for-peace: 590310, cn-delta-force-mobile: 774635, cn-fantasy-westward-journey-mobile: 87083, cn-valorant-mobile: 601220, cn-whiteout-survival: 67355, cn-genshin: 112553, cn-happy-match: 389018, cn-league-of-legends-mobile: 115891, cn-eggyparty: 753514, cn-crossfire-mobile: 135794, cn-fishing-battle: 33090, cn-naruto-mobile: 168799, cn-zombie-fire: 58793, cn-paranormal-action-squad: 170301, cn-fashion-department-store: 75295, cn-fc-mobile: 70690, cn-tft: 206837, cn-dnf-mobile: 17506, cn-tencent-happy-doudizhu: 281545, cn-arena-breakout: 96738, cn-rocokingdom-world: 94023, cn-identity-v: 151305, cn-zhijian-sichuan-mahjong: 23961, cn-hero-kill: 20989, cn-three-kingdoms-strategy: 18666, cn-nizhan-future: 36698, cn-fishing-daka: 14455, cn-kingshot: 34095, cn-my-garden-world: 103385}]
+  - period_start: 2026-08-17
+    period_end: 2026-08-23
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.xueqiu.com/8980528183/406476953
+    chart_url: https://xqimg.imedao.com/1a036d839cbddd563fe1af91.png%21800.jpg
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13217666, cn-game-for-peace: 12793212, cn-delta-force-mobile: 11105071, cn-valorant-mobile: 9846749, cn-tft: 6841093, cn-whiteout-survival: 4878336, cn-league-of-legends-mobile: 4200207, cn-fantasy-westward-journey-mobile: 3702483, cn-happy-match: 3135397, cn-love-and-deepspace: 2734150, cn-naruto-mobile: 2623340, cn-eggyparty: 2571792, cn-fc-mobile: 2528128, cn-fishing-battle: 2281587, cn-crossfire-mobile: 2098610, cn-zombie-fire: 1981252, cn-three-kingdoms-ice-age: 1919378, cn-infinite-borders: 1883033, cn-genshin: 1802875, cn-zhijian-sichuan-mahjong: 1626156, cn-fashion-department-store: 1610945, cn-paranormal-action-squad: 1557916, cn-tencent-happy-doudizhu: 1517687, cn-three-kingdoms-strategy: 1444424, cn-wuthering-waves: 1367459, cn-light-and-night: 1363337, cn-fishing-daka: 1166194, cn-dnf-mobile: 1158061}]
+      - [downloads, COUNT, {cn-honor-of-kings: 754881, cn-game-for-peace: 525233, cn-delta-force-mobile: 712169, cn-valorant-mobile: 756436, cn-tft: 212486, cn-whiteout-survival: 80816, cn-league-of-legends-mobile: 118602, cn-fantasy-westward-journey-mobile: 143976, cn-happy-match: 434856, cn-my-garden-world: 83313, cn-love-and-deepspace: 41908, cn-naruto-mobile: 170742, cn-eggyparty: 692270, cn-fc-mobile: 67013, cn-fishing-battle: 34822, cn-crossfire-mobile: 133116, cn-zombie-fire: 65263, cn-three-kingdoms-ice-age: 21892, cn-infinite-borders: 29346, cn-genshin: 113724, cn-zhijian-sichuan-mahjong: 23426, cn-fashion-department-store: 70656, cn-paranormal-action-squad: 172308, cn-tencent-happy-doudizhu: 270095, cn-identity-v: 150308, cn-three-kingdoms-strategy: 23470, cn-wuthering-waves: 39805, cn-light-and-night: 18479, cn-fishing-daka: 22590, cn-dnf-mobile: 21747}]
+  - period_start: 2026-08-24
+    period_end: 2026-08-30
+    frequency: weekly
+    publisher: 游戏客栈（七麦数据）
+    version: "iOS中国游戏畅销榜TOP30周报"
+    url: https://www.sohu.com/a/1070124631_121124868
+    chart_url: https://q7.itc.cn/q_70/images03/20260831/bdd38dfa08b241efbb729450d6ca4a25.png
+    page: 1
+    metrics:
+      - [revenue, USD, {cn-honor-of-kings: 13210760, cn-game-for-peace: 12870506, cn-tft: 11454618, cn-valorant-mobile: 11394829, cn-delta-force-mobile: 8322461, cn-whiteout-survival: 4419704, cn-fantasy-westward-journey-mobile: 4238068, cn-happy-match: 3647713, cn-star-rail: 3491470, cn-my-garden-world: 3301137, cn-league-of-legends-mobile: 3209833, cn-naruto-mobile: 3117047, cn-fc-mobile: 2835507, cn-fishing-battle: 2446312, cn-eggyparty: 2358608, cn-paranormal-action-squad: 1973188, cn-lord-of-mysteries-mobile: 1971921, cn-fashion-department-store: 1855273, cn-tencent-happy-doudizhu: 1752086, cn-crossfire-mobile: 1750623, cn-zombie-fire: 1747530, cn-zhijian-sichuan-mahjong: 1470513, cn-efootball-mobile: 1424141, cn-three-kingdoms-strategy: 1423646, cn-eternal-blue-planet: 1295463, cn-love-and-deepspace: 1268173, cn-fishing-daka: 1266742, cn-qq-dance-mobile: 1174440, cn-duole-gouji: 1164547, cn-infinite-borders: 1155656}]
+      - [downloads, COUNT, {cn-honor-of-kings: 737339, cn-game-for-peace: 479331, cn-tft: 252749, cn-valorant-mobile: 677686, cn-delta-force-mobile: 716237, cn-whiteout-survival: 79166, cn-fantasy-westward-journey-mobile: 75262, cn-happy-match: 383466, cn-star-rail: 45418, cn-my-garden-world: 96967, cn-league-of-legends-mobile: 120945, cn-naruto-mobile: 176035, cn-fc-mobile: 76957, cn-fishing-battle: 38114, cn-eggyparty: 703250, cn-lord-of-mysteries-mobile: 501003, cn-fashion-department-store: 91568, cn-tencent-happy-doudizhu: 230800, cn-crossfire-mobile: 139826, cn-zombie-fire: 62110, cn-zhijian-sichuan-mahjong: 26667, cn-efootball-mobile: 43802, cn-three-kingdoms-strategy: 21111, cn-eternal-blue-planet: 49689, cn-love-and-deepspace: 31168, cn-fishing-daka: 26881, cn-qq-dance-mobile: 24868, cn-duole-gouji: 33610, cn-infinite-borders: 26434}]
 
 diandian_reports:
   - month: "2024-01"

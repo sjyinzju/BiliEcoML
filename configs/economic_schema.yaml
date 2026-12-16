@@ -132,7 +132,7 @@ tables:
       qimai_cn_iphone:
         enabled: true
         url: https://github.com/Derkein/gacha-tracker-/tree/main/data/qimai_daily
-        note: 七麦中国区 iPhone 单游戏预估收入和下载。日收入使用当日或最近已发布的美元兑人民币汇率。月榜按券商原表口径，统计期及文献页码见配置。
+        note: 七麦中国区 iPhone 单游戏预估收入和下载。日收入使用当日或最近交易日汇率，周收入使用七个自然日的汇率均值。保留原日期、原币金额、榜图及适用的报告页码。
       open_steamdb_itad_cn_cny:
         enabled: true
         url: https://github.com/LOVAHE/Open-SteamDB
