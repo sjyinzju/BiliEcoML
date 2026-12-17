@@ -6,11 +6,12 @@
 | --- | --- |
 | configs/ | 字段规范、采集和研究配置 |
 | scripts/ | 数据采集及通用工具 |
-| processing/ | 视频数据清洗与热梗潮流发现 |
+| processing/ | 视频数据清洗、现象发现、经济对象与需求网络学习 |
 | analysis/ | 经济实证、模型和可视化 |
 | reports/ | 数据质量、实验结果和研究报告 |
 | BilibiliData/ | B 站原始库、清洗成果、监督样本和现象传播数据 |
 | EconomicData/ | Y，商品、游戏、电影、旅游、赛事活动和服务消费 |
+| TrendData/ | 文化经济关联网络、中文查阅表 |
 
 ## 经济需求数据
 
@@ -68,6 +69,16 @@ $py = '.\.venv\Scripts\python.exe'
 ~~~
 
 正式表保存于 `EconomicData/processed/economic_catalog/economic_catalog.parquet`。方法、字段、评估与典型案例见 [Q2.1 实验报告](reports/economic_catalog.md)，样本见 [监督标注](analysis/economic_catalog_supervision.json)。
+
+## 文化经济关联网络 Q2.2
+
+在文化现象与经济对象目录建好后运行。正式表 `TrendData/processed/culture_economic_links/links.parquet` 每行记录同一现象下的一条有向边。按名称查阅用 `culture_economic_network`，按 ID 分析用 `culture_economic_links`。见[训练、评估与使用说明](reports/culture_links.md)。
+
+~~~powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -X utf8 -B -m processing.culture_links --export "TrendData/outputs/文化经济关联网络.csv"
+& $py -X utf8 -B -m scripts.collect_economic query "SELECT origin,destination,dependence,strength FROM culture_economic_network WHERE phenomenon='苏超城市对阵' ORDER BY relation,strength DESC"
+~~~
 
 ## 热梗与潮流自主发现
 
