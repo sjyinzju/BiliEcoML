@@ -22,6 +22,7 @@ from scripts.economic_demand import audit_demand, register_demand
 
 TYPES = {**COLUMN_TYPES, "boolean": (pl.Boolean, "BOOLEAN")}
 COLLECTORS = ("products", "games", "movies", "tourism", "events", "services")
+AGENCY_SOURCES = ("mct_agency_organized", "mct_agency_received")
 OUTSIDE_MAINLAND = re.compile(
     r"^(?:中国)?(?:香港|澳门|澳門|台湾|台灣|臺灣|台北|臺北|高雄|新北|台中|臺中|桃園|"
     r"新加坡|東京|东京|大阪|曼谷|首尔|首爾|伦敦|巴黎|洛杉矶|海外|Hong Kong|Macao|Macau|Taipei|Taiwan)"
@@ -38,6 +39,7 @@ class EconomicStore:
         economic = research["economic_data"]
         config = yaml.safe_load((root / economic["schema"]).read_text(encoding="utf-8"))
         self.data_root = root / config["storage"]["root"]
+        self.catalog_path = root / config["catalog"]["path"]
         self.state_dir = root / ".state" / "economic"
         self.tables = config["tables"]
         self.storage = config["storage"]
@@ -286,7 +288,39 @@ class EconomicStore:
                 ).create_view(view)
                 metadata_views.add(view)
         register_demand(connection, self, metadata_views)
+        if self.catalog_path.is_file():
+            self.register_catalog(connection, self.catalog_path)
         return connection
+
+    def register_catalog(self, connection, path):
+        connection.execute("SET memory_limit = '1GB'")
+        connection.read_parquet(str(path)).create_view("economic_catalog", replace=True)
+        # Travel-agency documents contain province names alongside codes that
+        # sometimes denote row positions. Resolve names against the region IDs
+        # of the independently collected Baidu series, keeping native locators.
+        sources = as_sql_strings(AGENCY_SOURCES)
+        suffix = "(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|省|市)$"
+        connection.execute(f"""
+            CREATE OR REPLACE VIEW economic_catalog_demand AS
+            WITH object_ids AS (
+                SELECT domain, economic_id, unnest(source_entity_ids) AS entity_id
+                FROM economic_catalog WHERE level = 'specific'
+            ), region_ids AS (
+                SELECT regexp_replace(name, '{suffix}', '') AS region, min(entity_id) AS entity_id
+                FROM tourism WHERE source = 'baiduqianxi'
+                    AND regexp_full_match(entity_id, 'tourism:(province|city)-[0-9]{{2}}0000')
+                GROUP BY region HAVING count(DISTINCT entity_id) = 1
+            )
+            SELECT d.*, e.economic_id FROM economic_demand d
+            LEFT JOIN object_ids e ON (e.domain, e.entity_id) = (d.domain, d.entity_id)
+            WHERE d.source NOT IN ({sources})
+            UNION ALL
+            SELECT d.*, e.economic_id
+            FROM economic_demand d
+            LEFT JOIN region_ids r ON regexp_replace(d.name, '{suffix}', '') = r.region
+            LEFT JOIN object_ids e ON (e.domain, e.entity_id) = (d.domain, coalesce(r.entity_id, d.entity_id))
+            WHERE d.domain = 'tourism' AND d.source IN ({sources})
+        """)
 
     def audit(self) -> dict:
         return run_audit(self)

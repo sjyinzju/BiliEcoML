@@ -18,6 +18,24 @@ demand_view:
   data_kinds: [actual, estimated, proxy]
   raw_locator: [raw_file, entity_id, period_start, metric]
   documentation: reports/economic_demand.md
+catalog:
+  name: economic_catalog
+  path: EconomicData/processed/economic_catalog/economic_catalog.parquet
+  key: [economic_id]
+  levels: [specific, general]
+  observations: economic_catalog_demand
+  fields:
+    economic_id: string
+    name: string
+    domain: string
+    category: string
+    level: string
+    parent_ids: list[string]
+    keywords: list[string]
+    functions: list[string]
+    demand_types: list[string]
+    source_entity_ids: list[string]
+  documentation: reports/economic_catalog.md
 collection:
   scope: 中国大陆发生的经济需求与相关市场观测
   region: CN-mainland
