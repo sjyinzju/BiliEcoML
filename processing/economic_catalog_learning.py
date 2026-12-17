@@ -18,7 +18,7 @@ from sklearn.metrics import classification_report, f1_score, precision_score, re
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.preprocessing import MultiLabelBinarizer, normalize
 
-from processing.culture_corpus import compact, words
+from processing.culture_corpus import compact, normalized, words
 from processing.culture_graph import edge_keys, embedding_center, sparse_cosines, unpack_edges
 from processing.economic_catalog_source import DISPLAY, family_tokens
 
@@ -29,6 +29,8 @@ NUMBER = re.compile(r"(?:[a-z]{1,8}[-_]?)?\d+(?:[.\-]\d+)?(?:[a-z]{1,5}|件|个|
 CAPACITY = re.compile(r"\d+(?:\.\d+)?\s*(?:gb|tb|ml|kg|mm|cm|g|克|毫升|升|寸|件|套|个|支|袋|盒|卷)")
 CANCELLED = re.compile(r"取消|延期|待定")
 ADDRESS = re.compile(r"路|街|镇|大道|\d+号")
+DESTINATION = re.compile(r"旅游|景区|游客")
+LISTING_TAGS = {"indie", "earlyaccess", "freetoplay", "casual"}
 
 
 def stable_hash(value):
@@ -132,7 +134,7 @@ class Representations:
 
     def attribute_features(self):
         structural = DictVectorizer(dtype=np.float32).fit_transform([
-            {f"{row.domain}:{scope}": 1., **{f"{row.domain}:{tag}": .7 for tag in row.scopes}}
+            {f"{row.domain}:{scope}": .65, **{f"{row.domain}:{tag}": .75 for tag in attribute_tags(row)}}
             for row, scope in zip(self.objects, self.scopes)
         ])
         return hstack((self.shape * .75, self.context, csr_matrix(self.vectors * .55), structural), format="csr")
@@ -312,18 +314,43 @@ def multi_metrics(expected, predicted, classes):
     }
 
 
+def attribute_tags(row):
+    return {compact(tag) for value in (*row.categories, *row.taxonomy)
+            for tag in re.split(r"\s*/\s*", value) if compact(tag)}
+
+
+def trusted_attributes(labels, train, truth, tags):
+    families = defaultdict(lambda: defaultdict(list))
+    for pos in np.flatnonzero(train):
+        for tag in tags[labels[pos]["i"]]:
+            families[tag][labels[pos]["family"]].append(pos)
+    rates = {tag: np.mean([truth[rows].mean(axis=0) for rows in groups.values()], axis=0)
+             for tag, groups in families.items()}
+    return rates, {tag: rate >= .84 for tag, rate in rates.items() if len(families[tag]) >= 2}
+
+
 def fit_attributes(features, labels):
     x = features.attribute_features()
     ids = np.asarray([r["i"] for r in labels])
     splits = np.asarray([r["split"] for r in labels])
     train, validation, test = (splits == part for part in ("train", "validation", "test"))
-    # A short title with no known attribute close to a reviewed example can abstain.
-    z = normalize(hstack((features.shape * .75, features.context), format="csr"))
-    neighbors = np.zeros(features.n, np.float32)
-    references = z[ids[train]].T.tocsc()
-    for start in range(0, features.n, 4096):
-        stop = min(start + 4096, features.n)
-        neighbors[start:stop] = (z[start:stop] @ references).max(axis=1).toarray().ravel()
+    objects = features.objects[:features.n]
+    tags = [{(row.domain, tag) for tag in attribute_tags(row)} for row in objects]
+    tag_count = Counter(tag for terms in tags for tag in terms)
+    game_objects = np.count_nonzero(features.domains[:features.n] == tuple(DISPLAY).index("games"))
+    # Common platform and genre tags add context. Specific uses need additional evidence.
+    tags = [{tag for tag in terms if tag[0] != "games" or (
+        tag_count[tag] <= .13 * game_objects and tag[1] not in LISTING_TAGS
+    )}
+            for terms in tags]
+    nodes_by_domain = [np.flatnonzero(features.domains[:features.n] == d) for d in range(len(DISPLAY))]
+    train_by_domain = [np.flatnonzero(train & (features.domains[ids] == d)) for d in range(len(DISPLAY))]
+    documentary = np.asarray([
+        (features.scopes[i] != "software"
+         and (row.domain != "tourism" or features.scopes[i] != "region"
+              or any(DESTINATION.search(category) for category in row.categories)))
+        for i, row in enumerate(objects)
+    ])
     matches = defaultdict(list)
     scope_samples = defaultdict(list)
     for pos in np.flatnonzero(train):
@@ -331,7 +358,7 @@ def fit_attributes(features, labels):
         scope_samples[row.domain, row.metric_scope].append(pos)
         for category in row.categories:
             matches[row.domain, compact(category)].append(pos)
-    predictions, reports = {}, {}
+    predictions, reports, confirmed_functions = {}, {}, None
     for head in ("functions", "demand_types"):
         binarizer = MultiLabelBinarizer()
         truth = binarizer.fit_transform([row[head] for row in labels])
@@ -341,31 +368,81 @@ def fit_attributes(features, labels):
                                                        random_state=SEED), n_jobs=1)
         model.fit(x[ids[train]], truth[train])
         probabilities = model.predict_proba(x[:features.n]).astype(np.float32)
-        structural_priors = {}
-        for scope, indices in scope_samples.items():
-            if len(indices) >= 12 and len({labels[i]["family"] for i in indices}) >= 3:
-                structural_priors[scope] = truth[indices].mean(axis=0) >= .91
-        for i, row in enumerate(features.objects[:features.n]):
-            if features.scopes[i] == "software" and (row.domain, "software") not in scope_samples:
-                probabilities[i] = 0
-                continue
-            if neighbors[i] < .11 and not any((row.domain, compact(category)) in matches for category in row.categories):
-                probabilities[i, ~structural_priors.get((row.domain, row.metric_scope),
-                                                       np.zeros(truth.shape[1], bool))] = 0
-        threshold = choose_threshold(probabilities[ids[validation]], truth[validation])
-        predictions[head] = [tuple(binarizer.classes_[row >= threshold]) for row in probabilities]
+        rates, trusted = trusted_attributes(labels, train, truth, tags)
+        supported = np.zeros_like(probabilities, dtype=bool)
+        literal = np.zeros_like(supported)
+        exact = np.zeros_like(supported)
+        for i, terms in enumerate(tags):
+            for tag in terms.intersection(trusted):
+                exact[i] |= trusted[tag]
+            for tag in terms.intersection(rates):
+                supported[i] |= rates[tag] >= .60
+        for domain, nodes, labelled in zip(DISPLAY, nodes_by_domain, train_by_domain):
+            references = features.shape[ids[labelled]].T.tocsc()
+            contexts = features.context[ids[labelled]].T.tocsc()
+            labels_here = truth[labelled]
+            positive = [(col, np.flatnonzero(labels_here[:, col]), np.flatnonzero(~labels_here[:, col].astype(bool)))
+                        for col in np.flatnonzero(labels_here.any(axis=0))]
+            for start in range(0, len(nodes), 2048):
+                batch = nodes[start:start + 2048]
+                similarity = (features.shape[batch] @ references).toarray()
+                contextual = (features.context[batch] @ contexts).toarray()
+                for col, examples, negatives in positive:
+                    lexical = similarity[:, examples].max(axis=1)
+                    literal[batch, col] = lexical >= .16
+                    supported[batch, col] |= literal[batch, col]
+                    nearest = contextual[:, examples].max(axis=1)
+                    if domain != "games" and len(negatives):
+                        contrary = contextual[:, negatives].max(axis=1)
+                        supported[batch, col] |= (nearest >= .18) & (nearest >= contrary + .025)
+                    elif domain == "games" and binarizer.classes_[col] == "交互娱乐":
+                        # A gameplay category can support generic interaction, even
+                        # when it is too broad to establish the particular use.
+                        supported[batch, col] |= [
+                            any(tag not in LISTING_TAGS for tag in attribute_tags(objects[i]))
+                            for i in batch
+                        ]
+        # An identified theatrical work explicitly supports viewing. Learn
+        # that shared scope from independent film families' uniform annotation.
+        cinema = scope_samples["movies", "title"]
+        if len({labels[i]["family"] for i in cinema}) >= 3:
+            exact[nodes_by_domain[tuple(DISPLAY).index("movies")]] |= (
+                truth[cinema].mean(axis=0) >= .95
+            )
+            exact[np.asarray(features.scopes[:features.n]) == "aggregate"] = False
+        probabilities[~(supported | exact)] = 0
+        game_rows = features.domains[:features.n] == tuple(DISPLAY).index("games")
+        boosted = exact & (~game_rows[:, None] | literal)
+        probabilities[boosted] = np.maximum(probabilities[boosted], .78)
+        probabilities[~documentary] = 0
+        pooled = choose_threshold(probabilities[ids[validation]], truth[validation])
+        thresholds = {}
+        for d, domain in enumerate(DISPLAY):
+            subset = validation & (features.domains[ids] == d)
+            thresholds[domain] = (
+                choose_threshold(probabilities[ids[subset]], truth[subset])
+                if subset.sum() >= 5 else pooled
+            )
+        cutoff = np.asarray([thresholds[row.domain] for row in objects])
+        selected = probabilities >= cutoff[:, None]
+        predictions[head] = [tuple(binarizer.classes_[keep]) for keep in selected]
+        if head == "functions":
+            confirmed_functions = [
+                tuple(binarizer.classes_[keep & (exact_row | (row >= .65)) & (~game | exact_row | text_row)])
+                for exact_row, row, keep, game, text_row in zip(exact, probabilities, selected, game_rows, literal)
+            ]
         categories = []
         for i in ids[test]:
             row = features.objects[i]
             prior = sorted({pos for category in row.categories for pos in matches[row.domain, compact(category)]})
             categories.append((truth[prior].mean(axis=0) >= .5) if prior else np.zeros(truth.shape[1], bool))
-        model_test = probabilities[ids[test]] >= threshold
+        model_test = selected[ids[test]]
         missed = [dict(entity_id=features.objects[i].entity_id, expected=list(binarizer.classes_[expected == 1]),
                        predicted=list(binarizer.classes_[actual])) for i, expected, actual
                   in zip(ids[test], truth[test], model_test) if not np.array_equal(expected, actual)]
-        reports[head] = {"threshold": threshold, "validation": multi_metrics(
-            truth[validation], probabilities[ids[validation]] >= threshold, binarizer.classes_
+        reports[head] = {"threshold": thresholds, "validation": multi_metrics(
+            truth[validation], selected[ids[validation]], binarizer.classes_
         ), "test": multi_metrics(truth[test], model_test, binarizer.classes_),
             "baseline": multi_metrics(truth[test], np.asarray(categories), binarizer.classes_), "test_errors": missed}
     reports["samples"] = dict(Counter(splits))
-    return predictions, reports
+    return predictions, reports, confirmed_functions

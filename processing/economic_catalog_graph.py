@@ -25,6 +25,9 @@ ORDINAL = re.compile(r"^(?:(?:20\d\d)\s*[年-]?\s*)?(?:第\s*(?:\d+|[一二三�
 MOVIE_SEGMENT = re.compile(r"[：:（(·\s]|之|[0-9]")
 MARKETING = re.compile(r"包邮|到家|发货|官方旗舰|旗舰店|直播间|领[券劵]|满减|现货|包邮|可试吃|拍下")
 EVENT_FRAGMENT = re.compile(r"^[届季场]|[届季场]$")
+FILM_EDITION = re.compile(r"(?:大电影)?\s*(?:[1-9]\d?\s*(?:部|季)?|第[一二三四五六七八九十]+部)$")
+FILM_PROGRAMME = re.compile(r"电影节|电影展|影展|影像周|首映礼|展映|回顾展")
+GENERIC_PRODUCT = re.compile(r"^(?:其他|其它|通用|未分类|.*(?:品牌|目录))")
 
 
 def object_id(domain, level, anchor):
@@ -131,6 +134,7 @@ class Community:
     aliases: list
     support: float
     score: float
+    basis: str = "graph"
     economic_id: str = field(init=False)
 
     def __post_init__(self):
@@ -200,6 +204,10 @@ def characterize(domain, nodes, objects, global_categories, internal, functions,
             and known_entities[term] < minimum_support
         )):
             continue
+        if (domain == "events" and not latin and length == 3 and field_support < minimum_support
+                and max(global_categories["title:" + term[:2]], global_categories["title:" + term[1:]])
+                >= global_categories["*"] * .125):
+            continue
         # Sharing one title fragment does not establish a film series or a
         # gameplay theme. Require boundaries or an independently recorded tag.
         if domain == "movies":
@@ -209,9 +217,12 @@ def characterize(domain, nodes, objects, global_categories, internal, functions,
             if (length < (2 if latin else 3) or prefix < minimum_support
                     or branches < max(2, ceil(.30 * group_size))):
                 continue
-        if domain == "games" and latin and field_support < minimum_support:
-            words = term.split()
-            if len([word for word in words if word not in ENGLISH_STOP_WORDS]) < 2 or words[-1] in ENGLISH_STOP_WORDS:
+        if domain == "games" and field_support < minimum_support:
+            if latin:
+                words = term.split()
+                if len(set(words) - ENGLISH_STOP_WORDS) < 2 or words[-1] in ENGLISH_STOP_WORDS:
+                    continue
+            elif length <= 2 and category_n < .60 * group_size:
                 continue
         if generic_field and (latin or occurrences < minimum_support):
             continue
@@ -280,7 +291,65 @@ def characterize(domain, nodes, objects, global_categories, internal, functions,
                      chosen[0][2] / group_size, float(internal))
 
 
-def discover_communities(objects, left, right, scores, functions):
+def film_families(objects):
+    """Propose series from independent edition or subtitle boundaries."""
+    clusters = defaultdict(list)
+    for i, row in enumerate(objects):
+        if row.domain != "movies" or row.metric_scope != "title" or FILM_PROGRAMME.search(row.name):
+            continue
+        head, *subtitle = re.split(r"[：:·（(]", row.name, maxsplit=1)
+        stem = head.strip() if head.strip().isdigit() else FILM_EDITION.sub("", head).strip()
+        label = compact(stem)
+        if len(label) >= 3 and (label.isdecimal() and subtitle or not label.isdecimal()):
+            clusters[label].append((i, stem, bool(subtitle) or stem != head))
+    for rows in clusters.values():
+        members = {i for i, _, _ in rows}
+        variants = {compact(objects[i].name) for i in members}
+        if len(variants) >= 3 and sum(branch for _, _, branch in rows) >= 2:
+            name = min((s for _, s, _ in rows), key=lambda s: (len(s), s))
+            yield Community("movies", name, DISPLAY["movies"], members, [name], 1., 0., "series")
+
+
+def functional_communities(objects, functions):
+    """Group corroborated functions across titles, preserving the source scope."""
+    cohorts = defaultdict(set)
+    for i, row in enumerate(objects):
+        if not functions[i]:
+            continue
+        kind, domain = row.metric_scope, row.domain
+        if domain == "games" and kind == "title":
+            for role in functions[i]:
+                cohorts[domain, DISPLAY[domain], role].add(i)
+        elif domain == "products" and kind == "product" and row.categories:
+            category = row.categories[0]
+            if not GENERIC_PRODUCT.search(category):
+                for role in functions[i]:
+                    cohorts[domain, category, role].add(i)
+        elif domain == "tourism":
+            labels = [name for name in row.categories if re.search(r"游客|分区旅游|4A.*景区|国内旅游", name)]
+            if kind == "region" and labels:
+                for role in functions[i]:
+                    cohorts[domain, labels[0], role].add(i)
+            elif kind == "site":
+                for role in functions[i]:
+                    cohorts[domain, "具名景区", role].add(i)
+    roles_by_category = Counter((d, c) for (d, c, _), members in cohorts.items()
+                                if len(members) >= max(5, MIN_MEMBERS[d]))
+    for (domain, category, role), members in sorted(cohorts.items()):
+        if len(members) < (18 if domain == "games" else MIN_MEMBERS[domain]):
+            continue
+        if len({compact(objects[i].name) for i in members}) < MIN_MEMBERS[domain]:
+            continue
+        if domain == "games":
+            name = role if "游戏" in role else f"{role}游戏"
+        elif domain == "tourism":
+            name = f"{category}·{role}" if category == "具名景区" else category
+        else:
+            name = f"{category}·{role}" if roles_by_category[domain, category] > 1 else category
+        yield Community(domain, name, category, members, [role], 1., 0., "function")
+
+
+def discover_communities(objects, left, right, scores, functions, confirmed, leader):
     size = len(objects)
     if not len(scores):
         return [], {}
@@ -349,4 +418,28 @@ def discover_communities(objects, left, right, scores, functions):
         for _, code in ranked[:2]:
             accepted[code].members.add(i)
             parents[i].append(code)
+    # Supplement local graph communities with independently evidenced uses.
+    # Both membership paths share the same IDs, parent links and release table.
+    for community in (*film_families(objects), *functional_communities(objects, confirmed)):
+        community.members = {int(leader[i]) for i in community.members}
+        if len(community.members) < MIN_MEMBERS[community.domain]:
+            continue
+        witnessed = np.zeros(size, dtype=bool)
+        witnessed[list(community.members)] = True
+        inside = witnessed[left] & witnessed[right]
+        if community.basis == "series" and np.count_nonzero(inside) < 2:
+            continue
+        community.score = float(scores[inside].mean()) if inside.any() else 0.
+        code = community.economic_id
+        if prior := accepted.get(code):
+            if community.members <= prior.members:
+                continue
+            prior.members.update(community.members)
+            prior.basis = community.basis
+            prior.aliases = list(dict.fromkeys([*prior.aliases, *community.aliases]))
+        else:
+            accepted[code] = community
+        for node in sorted(community.members):
+            if code not in parents[node]:
+                parents[node].append(code)
     return list(accepted.values()), dict(parents)

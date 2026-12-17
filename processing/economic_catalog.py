@@ -180,11 +180,13 @@ def evaluate_graph(objects, pairs, edges, leader, groups, identities, communitie
             "identity_groups": sum(objects[i].domain == domain for i in groups),
             "general_groups": len(published), "specific_with_parents": len(involved),
             "multiple_parents": sum(x > 1 for x in involved.values()),
+            "group_evidence": dict(Counter(group.basis for group in published)),
             "median_topic_support": float(np.median([g.support for g in published])) if published else None,
             "median_internal_edge": float(np.median([g.score for g in published])) if published else None,
             "median_members": float(np.median([len(g.members) for g in published])) if published else None,
             "largest_members": max((len(g.members) for g in published), default=0),
-            "review_sample": [dict(id=g.economic_id, name=g.name, category=g.category, support=round(g.support, 3),
+            "review_sample": [dict(id=g.economic_id, name=g.name, category=g.category, basis=g.basis,
+                                   support=round(g.support, 3),
                                    size=len(g.members), examples=[
                                        {"id": objects[i].entity_id, "name": objects[i].name}
                                        for i in random.Random(g.economic_id).sample(sorted(g.members), min(6, len(g.members)))
@@ -299,13 +301,13 @@ def run(store, label_file, catalogue, evaluation, export):
     with threadpool_limits(limits=4):
         features = Representations(objects, originals)
         relations, cutoff, relation_report = fit_relations(features, supervised)
-        predictions, attribute_report = fit_attributes(features, attributes)
+        predictions, attribute_report, confirmed = fit_attributes(features, attributes)
         print("关系与需求属性模型已拟合", flush=True)
         edges = retrieve_pairs(features)
         identities, keys, weights = graph_scores(features, edges, relations, cutoff)
         leader, groups = resolve_identities(objects[:originals], identities)
         communities, parents = discover_communities(objects[:originals], *collapsed_graph(leader, keys, weights),
-                                                   predictions["functions"])
+                                                   predictions["functions"], confirmed, leader)
     print(f"全量图发现 {len(communities):,} 个广义集合，归并 {len(groups):,} 组具体对象", flush=True)
     graph_report = evaluate_graph(objects, supervised, edges, leader, groups, identities, communities, parents)
     frame = catalog_rows(objects, originals, leader, groups, communities, parents, predictions)

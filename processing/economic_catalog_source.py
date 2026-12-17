@@ -66,6 +66,7 @@ class Object:
     name: str
     aliases: tuple
     categories: tuple
+    taxonomy: tuple
     traits: tuple
     brands: tuple
     ips: tuple
@@ -205,6 +206,7 @@ def read_objects(store):
                 )
                 result.append(Object(
                     key, domain, preferred, aliases, categories,
+                    unique([*(attrs.get("middle") or []), *(attrs.get("top") or [])]),
                     unique([*(attrs.get("middle") or []), *(attrs.get("top") or []),
                             *(attrs.get("artists") or []), *names_in_titles]),
                     brands, ips, unique(attrs.get("series") or []), unique(raw.get("city") or []),
