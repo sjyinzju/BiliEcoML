@@ -16,7 +16,13 @@
 
 EconomicData 按类别、来源、实际统计频率和统计期起始年月组织，路径为 `EconomicData/{category}/{source}/{frequency}/{year}/{year_month}.parquet`。周、月、季度和年度指标保留原统计频率。同一经济对象跨来源复用 `category:object_key`。
 
-经济需求发生地限定为中国大陆。字段和来源口径见 [configs/economic_schema.yaml](configs/economic_schema.yaml)，历史覆盖、质量检查和可用的实证样本见 [经济需求采集报告](reports/economic_collection.md)。价格作为控制变量。Steam 全球在线人数和按简体中文筛选的评价量保存在原 Parquet 分区，可通过 DuckDB 的 `games_auxiliary` 查询。
+从项目根目录查询 `economic_demand`，可按 `entity_id`、领域、具体类别、统计期、频率、指标和来源筛选。视图直接读取现有 Parquet。完整字段、回连方式和全量结果见 [经济需求观测表验收](reports/economic_demand.md)，原始统计口径及来源见 [经济数据结构](configs/economic_schema.yaml) 和 [采集报告](reports/economic_collection.md)。
+
+~~~powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -X utf8 -B -m scripts.collect_economic query "SELECT domain, frequency, data_kind, count(*) FROM economic_demand GROUP BY ALL ORDER BY ALL"
+& $py -X utf8 -B -m scripts.collect_economic audit-demand
+~~~
 
 在项目根目录按类别采集。支持重复指定 `--source`、`--year` 或 `--object`。指定对象时使用完整的 `entity_id`。采集进度保存在本地，更新后可以继续执行同一命令。
 
@@ -32,7 +38,7 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -X utf8 -B -m scripts.collect_economic query "SELECT source, frequency, count(*) FROM services GROUP BY ALL"
 ~~~
 
-中超历史归档读取使用 Rscript。海南统计月报和心动财报的文本提取使用 `pdftotext`。同一来源和频率以对象 ID 和统计期起日为键去重。跨来源观测保留出处，实证时按定义挑选序列。六张 DuckDB 表附带来源和频率。数据与续采断点保存在本地。
+中超历史归档读取使用 Rscript。海南统计月报和心动财报的文本提取使用 `pdftotext`。六张原始 DuckDB 视图附带来源和频率，同一来源和频率以对象 ID 和统计期起日为键去重。数据与续采断点保存在本地。
 
 KlearData 历史采集通过显式来源启用。采集器读取现有环境变量 ASKLEAR_API_KEY 或 KLEARDATA_CODEX_MCP_TOKEN。按平台和统计月保留监测销量、销售额与加权均价。DuckDB 的 products_kleardata_metadata 通过 source、frequency、entity_id 和 date 与 products 关联，提供层级、原始标识、版本及采集依据。
 

@@ -8,7 +8,7 @@
 
 - 研究期间为 2020-01-01 至 2026-08-31，最终实证单位为经济对象－日期。
 - X 来自 BilibiliData 的 B 站原始库和文化现象日度传播。
-- Y 来自 EconomicData，包括商品、游戏、电影、旅游、赛事活动和服务消费数据，字段和来源见 configs/economic_schema.yaml。
+- Y 通过 DuckDB 视图 `economic_demand` 查询，直接读取 EconomicData 的商品、游戏、电影、旅游、赛事活动和服务消费数据。字段和来源见 configs/economic_schema.yaml，全量验收见 reports/economic_demand.md。
 - Y 的发生地为中国大陆。Steam 全球在线和按简体中文筛选的评论作为辅助资料；监督学习标签使用实际需求或来源口径明确的大陆需求代理。
 - 经济实证计划使用 LASSO、随机森林和 Boosting。
 
