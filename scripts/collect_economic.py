@@ -40,6 +40,8 @@ class EconomicStore:
         config = yaml.safe_load((root / economic["schema"]).read_text(encoding="utf-8"))
         self.data_root = root / config["storage"]["root"]
         self.catalog_path = root / config["catalog"]["path"]
+        self.links_path = root / research["culture_economic_links"]
+        self.culture_dir = root / research["bilibili_data"]["directory"] / "processed"
         self.state_dir = root / ".state" / "economic"
         self.tables = config["tables"]
         self.storage = config["storage"]
@@ -290,6 +292,21 @@ class EconomicStore:
         register_demand(connection, self, metadata_views)
         if self.catalog_path.is_file():
             self.register_catalog(connection, self.catalog_path)
+            if self.links_path.is_file():
+                connection.read_parquet(str(self.links_path)).create_view("culture_economic_links")
+                for name in ("culture_catalog", "culture_daily"):
+                    connection.read_parquet(str(self.culture_dir / name / "*.parquet")).create_view(name)
+                connection.execute("""
+                    CREATE VIEW culture_economic_network AS
+                    SELECT c.name AS phenomenon,
+                           CASE WHEN l.source_id LIKE 'C:%' THEN c.name ELSE substr(l.source_id, 3) END AS origin,
+                           coalesce(e.name, substr(l.target_id, 3)) AS destination,
+                           ['文化关联','需求激发','需求传递','需求满足'][l.relation] AS relationship,
+                           ['条件依赖','功能依赖','必要依赖'][l.dependency] AS dependence,
+                           e.domain, e.level, l.*
+                    FROM culture_economic_links l JOIN culture_catalog c USING (phenomenon_id)
+                    LEFT JOIN economic_catalog e ON l.target_id = 'E:' || e.economic_id
+                """)
         return connection
 
     def register_catalog(self, connection, path):

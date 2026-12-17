@@ -3,6 +3,8 @@ timezone: Asia/Shanghai
 analysis_unit: [economic_object, date]
 storage: {format: parquet, compression: zstd, query_engine: duckdb}
 
+culture_economic_links: TrendData/processed/culture_economic_links/links.parquet
+
 bilibili_data:
   directory: BilibiliData
   role: X
