@@ -395,6 +395,12 @@ def mct_agencies(store, client):
             print(f"{source} {observed}: {status}，保留断点", flush=True)
 
 
+def holiday_window(year, window):
+    observed, duration = window.split("/")
+    start = date.fromisoformat(observed if len(observed) == 10 else f"{year}-{observed}")
+    return start, start + timedelta(days=int(duration) - 1)
+
+
 def mct_holidays(store, client):
     source = "mct_holidays"
     archive = [(f"https://www.mct.gov.cn/{directory}{path}", name) for name, path, directory in HOLIDAY_ARCHIVE]
@@ -419,9 +425,7 @@ def mct_holidays(store, client):
         window = (HOLIDAY_DATES.get(announced.year) or (None,) * 7)[HOLIDAY_NAMES.index(name)]
         if window is None:
             continue
-        observed, duration = window.split("/")
-        start = date.fromisoformat(observed if len(observed) == 10 else f"{announced.year}-{observed}")
-        end = start + timedelta(days=int(duration) - 1)
+        start, end = holiday_window(announced.year, window)
         key = f"{announced.year}:{name}"
         if not (store.start <= start <= end <= store.end and end <= announced <= end + timedelta(days=4)):
             continue

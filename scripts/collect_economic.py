@@ -17,6 +17,7 @@ from filelock import FileLock
 
 from scripts.database import COLUMN_TYPES, ROOT
 from scripts.economic_audit import as_sql_strings, run_audit
+from scripts.economic_demand import audit_demand, register_demand
 
 
 TYPES = {**COLUMN_TYPES, "boolean": (pl.Boolean, "BOOLEAN")}
@@ -264,6 +265,7 @@ class EconomicStore:
                 if not include_auxiliary:
                     relation = relation.filter(f"NOT ({predicate})")
             relation.create_view(category)
+        metadata_views = set()
         paths = sorted((self.data_root / "products" / "_metadata").glob("*/*/????/????-??.parquet"))
         if paths:
             parts = "string_split(replace(filename, chr(92), '/'), '/')"
@@ -271,6 +273,7 @@ class EconomicStore:
                 f"* EXCLUDE (filename), list_extract({parts}, -4) AS source, "
                 f"list_extract({parts}, -3) AS frequency"
             ).create_view("products_kleardata_metadata")
+            metadata_views.add("products_kleardata_metadata")
         for category, pattern, view in (
             ("events", "culture_*/_sources.parquet", "events_culture_metadata"),
             ("services", "*/_sources.parquet", "services_observation_metadata"),
@@ -281,6 +284,8 @@ class EconomicStore:
                 connection.read_parquet([str(path) for path in paths], filename=True, union_by_name=True).project(
                     f"* EXCLUDE (filename), list_extract({parts}, -2) AS source"
                 ).create_view(view)
+                metadata_views.add(view)
+        register_demand(connection, self, metadata_views)
         return connection
 
     def audit(self) -> dict:
@@ -301,6 +306,7 @@ def main() -> None:
             collect.add_argument("--kleardata-reuse-catalogue", action="store_true", help="使用库内和已付商品名单续采指标")
             collect.add_argument("--kleardata-rebuild-candidates", action="store_true", help="更新 B 站原文与采购候选")
     commands.add_parser("audit")
+    commands.add_parser("audit-demand", help="全量验收 economic_demand 视图")
     commands.add_parser("audit-kleardata")
     commands.add_parser("clean-regions")
     commands.add_parser("query").add_argument("sql")
@@ -325,6 +331,8 @@ def main() -> None:
         parser.error("--object 须指定当前类别的 entity_id")
     if args.command == "audit":
         print(json.dumps(store.audit(), default=str, ensure_ascii=False, indent=2))
+    elif args.command == "audit-demand":
+        print(json.dumps(audit_demand(store), default=str, ensure_ascii=False, indent=2))
     elif args.command == "audit-kleardata":
         from scripts.economic_kleardata_audit import run_kleardata_audit
 

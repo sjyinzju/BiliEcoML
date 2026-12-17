@@ -1,4 +1,4 @@
-# BiliEcoML 经济需求数据：沿用六类精简字段，配置与 research.yaml 配套。
+# BiliEcoML 六类经济原始数据与统一需求视图，配置与 research.yaml 配套。
 period: {start: '2020-01-01', end: '2026-08-31'}
 timezone: Asia/Shanghai
 storage:
@@ -11,6 +11,13 @@ storage:
   object_id: '{category}:{object_key}'
   dedup_key: [entity_id, date]
   missing_value: null
+demand_view:
+  name: economic_demand
+  key: [domain, entity_id, period_start, period_end, metric, source, frequency]
+  period_end: inclusive
+  data_kinds: [actual, estimated, proxy]
+  raw_locator: [raw_file, entity_id, period_start, metric]
+  documentation: reports/economic_demand.md
 collection:
   scope: 中国大陆发生的经济需求与相关市场观测
   region: CN-mainland
