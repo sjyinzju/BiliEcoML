@@ -271,6 +271,7 @@ class KlearCollector:
         self.contracts = {}
         self.balance = None
         self.requests_left = None
+        self.requests_limit = None
         self.reset_at = None
         self.approval_threshold = 300
 
@@ -285,6 +286,7 @@ class KlearCollector:
         usage = document.get("usage") or {}
         daily = usage.get("daily") or {}
         self.requests_left = daily.get("remaining")
+        self.requests_limit = daily.get("limit")
         self.reset_at = daily.get("reset_at")
         self.approval_threshold = credits.get("approval_threshold_credits") or self.approval_threshold
         print(encode({"stage": "usage", "balance": self.balance, "reserved": credits.get("daily_reserved_credits"),
@@ -425,7 +427,8 @@ class KlearCollector:
         except (httpx.TransportError, ValueError) as exc:
             if 200 <= receipt["http"] < 300:
                 receipt["http"] = 0
-            receipt["response"] = {"error": {"code": "outcome_unknown", "message": type(exc).__name__}}
+            code = "data_executor_unavailable" if receipt["http"] in {502, 503, 504} else "outcome_unknown"
+            receipt["response"] = {"error": {"code": code, "message": type(exc).__name__}}
 
     def recover_result(self, record):
         original = record["response"]
@@ -436,6 +439,8 @@ class KlearCollector:
         if not reply.is_success:
             return False
         saved = reply.json()
+        if isinstance(saved, list):
+            saved = {"data": saved}
         if not isinstance(saved.get("data"), list) and not isinstance(saved.get("results"), list):
             return False
         saved["meta"] = {"query_id": query_id, **(original.get("meta") or {}), **(saved.get("meta") or {})}
@@ -496,7 +501,13 @@ class KlearCollector:
             })
             if quote.status_code == 429:
                 raise RequestsReserved(f"KlearData 暂停请求，重置时间 {self.reset_at}")
-            report = quote.json()
+            try:
+                report = quote.json()
+            except ValueError:
+                code = "data_executor_unavailable" if quote.status_code >= 500 else "quote_response_invalid"
+                print(encode({"quote_http": quote.status_code, "dataset": inputs["dataset"],
+                              "stage": selection["stage"], "error": code}), flush=True)
+                return {"error": {"code": code}}
             quote_error = report.get("error") or {}
             if not quote.is_success and quote_error.get("code") != "cap_exceeded":
                 print(encode({"quote_http": quote.status_code, "dataset": inputs["dataset"],

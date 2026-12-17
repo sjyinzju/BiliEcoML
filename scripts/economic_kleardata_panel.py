@@ -207,7 +207,7 @@ class Panel:
         cutoff = (month_key(rows[-1])[0] if rows and
                   (info.get("truncated") or len(rows) >= args.get("limit", math.inf)) else None)
         for raw in rows:
-            row = {**raw, **dict(zip(LEVELS, path)), **flags}
+            row = {**dict(zip(LEVELS, path)), **raw, **flags}
             pid, month = month_key(row)
             attrs = selection.get("attrs", {}).get(pid, {})
             if stage == "target_facts":
@@ -351,51 +351,66 @@ def get_events(panel):
     return events
 
 
-def search(panel, events, matches):
-    budget = round(0.10 * panel.store.kleardata_budget)
-    for dataset in panel.active:
-        ranks = sorted(events, key=lambda event: (
-            event["open_candidate"],
-            window(event["event_month"], panel.calendar, panel.available[dataset])[1] not in {"±6", "±3"},
-            -event["event_titles"],
-        ))
-        for event in ranks:
-            month, name = event["event_month"], event["name"]
-            if month not in panel.available[dataset] or (dataset == "tmall" and event["kind"] == "product"):
+def search(panel, events, matches, budget, *, reserve_requests):
+    """Use dated searches where the paid catalogue has thin event coverage."""
+    starting_fees = panel.fees().get("target_search", 0)
+    quoted = set()
+    for dataset in ("tmall", "jd", "douyin"):
+        if dataset not in panel.active:
+            continue
+        candidates = []
+        for event in events:
+            name, date = event["name"], event["event_month"]
+            months, span = window(date, panel.calendar, panel.available[dataset], event.get("launch"))
+            if not months or event["open_candidate"] or not event["evidence"]:
                 continue
-            existing = [item for key, item in matches.get(name, {}).items()
-                        if key[0] == dataset and (month in panel.known[key] or month == item["item"]["month"]
-                                                  or month in item["item"]["available_months"])]
-            target = 12 if dataset == "jd" else 7
-            if len(existing) >= target or (event["open_candidate"] and not existing):
-                continue
-            aliases = event["aliases"]
+            related = [(key, match) for key, match in matches.get(name, {}).items()
+                       if key[0] == dataset and match["role"] in DIRECT]
+            observed = Counter(m for key, _ in related for m in panel.known[key].intersection(months))
+            roots = Counter(item["item"]["path"][0] for _, item in related if item["item"]["path"][0])
+            filters = [eq_filter("category_l1", roots.most_common(1)[0][0])] if dataset == "jd" and roots else []
+            aliases = [alias for alias in event["aliases"] if len(alias) >= 2]
             if event["kind"] == "collaboration":
-                aliases = [f"{aliases[-1]}联名", f"{aliases[0]}{aliases[-1]}"]
-            minimum_length = 3 if event["open_candidate"] else 2
-            eligible = [alias for alias in aliases if len(alias) >= minimum_length and not any(
-                start and end and start <= month <= end for start, end in panel.searched[dataset, alias])]
-            if not eligible:
-                continue
-            query = eligible[0]
-            filters = []
-            if existing and (len(query) <= 4 or event["kind"] == "collaboration"):
-                candidates = Counter((v["item"]["path"], v["item"].get("brand"), v["item"].get("shop"))
-                                     for v in existing)
-                (path, brand, shop), count = candidates.most_common(1)[0]
-                if count >= 2:
-                    filters = scope(path)
-                    if event["kind"] == "collaboration" and brand:
-                        filters.append(eq_filter("brand", brand))
-                    if event["kind"] == "collaboration" and shop:
-                        filters.append(eq_filter("shop", shop))
-            cap = min(42 if dataset == "tmall" else 28, budget - panel.fees().get("target_search", 0))
-            if cap < 1:
+                queries = [f"{''.join(aliases)}联名"] if aliases else []
+            elif event["kind"] == "ip" and aliases:
+                queries = [f"{aliases[0]}{suffix}" for suffix in ("周边", "手办", "联名", "盲盒")]
+            else:
+                queries = aliases[:2]
+            pivot = panel.calendar.index(date)
+            for month in months:
+                distance = abs(panel.calendar.index(month) - pivot)
+                if observed[month] >= 18:
+                    continue
+                for rank, query in enumerate(queries):
+                    if any(a and b and a <= month <= b for a, b in panel.searched[dataset, query]):
+                        continue
+                    # Cover adjacent months for a phenomenon before extending far from its evidence.
+                    order = (rank, distance > 2, observed[month] >= 5, distance,
+                             span not in {"±6", "±3"}, -event["event_titles"], month)
+                    candidates.append((order, name, query, month, filters, tuple(months)))
+        for _, name, query, month, filters, months in sorted(candidates):
+            spend = panel.fees().get("target_search", 0) - starting_fees
+            if spend >= budget - 3 or (panel.collector.requests_left is not None
+                                      and panel.collector.requests_left <= reserve_requests):
                 return
-            args = args_for(dataset, (month,), query=query, limit=min(18, max(6, target - len(existing))))
+            if any(a and b and a <= month <= b for a, b in panel.searched[dataset, query]):
+                continue
+            # JD exposes dated appearances across multiple months. Tmall indexes one month.
+            dates = (month,)
+            if dataset == "jd" and filters:
+                index = panel.calendar.index(month)
+                adjacent = set(panel.calendar[max(0, index - 1):index + 2])
+                dates = next(block for block in windows(set(months) & adjacent, 3) if month in block)
+            unit = 1 if dataset == "jd" else 2
+            size = min(36 if dataset == "jd" else 30, (budget - spend) // unit)
+            args = args_for(dataset, dates, query=query, limit=size)
             if filters:
                 args["filters"] = filters
-            panel.fetch("search_products", args, "target_search", cap, preview=True, event=name)
+            reply = panel.fetch("search_products", args, "target_search", size * unit,
+                                preview=dataset not in quoted, event=name)
+            quoted.add(dataset)
+            if not reply.get("settled"):
+                panel.searched[dataset, query].add((dates[0], dates[-1]))
 
 
 def choose_cohorts(panel, events, matches):
@@ -463,27 +478,40 @@ def choose_cohorts(panel, events, matches):
     return cohorts, getattr(semantic, "semantic_source", "")
 
 
-def missing_targets(panel, cohorts, *, include_controls=False):
+def missing_targets(panel, events, cohorts, matches):
     result = {}
-    for event, (dataset, pid), role, item, expression, months, span in cohorts:
-        if role == "control" and not include_controls:
-            continue
-        known = panel.known[dataset, pid]
+
+    def add(event, key, role, item, expression, months, span, dated):
+        dataset, pid = key
+        known = panel.known[key]
         covered = len(known.intersection(months))
-        priority = (role not in DIRECT, span not in {"±6", "±3"}, panel.active.index(dataset),
-                    -covered, -event["event_titles"])
         for month in months:
-            if month in known:
+            if month in known or (dated and month not in dated):
                 continue
-            key = dataset, pid, month
-            target = result.get(key)
-            if target is None:
-                target = result[key] = {"links": set(), "ips": {}, "priority": priority, "path": item["path"]}
+            priority = (role not in DIRECT, not dated, span not in {"±6", "±3"},
+                        -covered, -event["event_titles"], panel.active.index(dataset))
+            identity = dataset, pid, month
+            target = result.setdefault(identity, {"links": set(), "ips": {},
+                                                  "priority": priority, "path": item["path"]})
             if priority < target["priority"]:
                 target["priority"], target["path"] = priority, item["path"]
             target["links"].add((event["name"], role))
             if event["kind"] == "ip" and role in DIRECT:
                 target["ips"][event["name"]] = expression
+
+    for event, key, role, item, expression, months, span in cohorts:
+        if role != "control":
+            add(event, key, role, item, expression, months, span, set())
+    for event in events:
+        for key, match in matches.get(event["name"], {}).items():
+            if match["role"] not in DIRECT:
+                continue
+            months, span = window(event["event_month"], panel.calendar, panel.available[key[0]], event.get("launch"))
+            item = match["item"]
+            appearances = {m for row in panel.catalogue[key] if row["path"] == item["path"]
+                           for m in (*row["available_months"], row["month"]) if m in months}
+            if appearances:
+                add(event, key, match["role"], item, match["alias"], months, span, appearances)
     for (dataset, pid, month), target in result.items():
         target["attrs"] = panel.dated_attributes((dataset, pid), target["path"], month)
     return result
@@ -498,7 +526,9 @@ def batches(panel, targets, amount):
         if amount != (raw is not None):
             continue
         path = category_path(raw) if amount else target["path"]
-        if not amount and month in panel.attempted[dataset, pid, path]:
+        if not path[0] or (not amount and (
+            month in panel.attempted[dataset, pid, path] or month in panel.attempted[dataset, pid, path[:1]]
+        )):
             continue
         attrs = raw if amount else target["attrs"]
         flags = ()
@@ -508,20 +538,38 @@ def batches(panel, targets, amount):
         stable = bool(attrs) and dataset != "douyin" and not amount
         by_month[dataset, path, flags, stable, month].add(pid)
 
+    if not amount:
+        by_root = defaultdict(list)
+        for (dataset, path, flags, stable, month), ids in by_month.items():
+            if dataset == "jd" and path[-1]:
+                confirmed = {pid for pid in ids if not targets[dataset, pid, month]["priority"][1]}
+                if confirmed:
+                    by_root[dataset, path[:1], flags, stable, month].append((path, confirmed))
+        for root, members in by_root.items():
+            if len(members) < 2 or sum(len(ids) for _, ids in members) < 20:
+                continue
+            dataset, _, flags, stable, month = root
+            for path, ids in members:
+                by_month[dataset, path, flags, stable, month].difference_update(ids)
+                by_month[root].update(ids)
+
     by_product_set = defaultdict(set)
     for (dataset, path, flags, stable, month), ids in by_month.items():
+        if not ids:
+            continue
         by_product_set[dataset, path, flags, stable, tuple(sorted(ids))].add(month)
     grouped = [
         ((dataset, path, flags, stable, tuple(block)), ids)
         for (dataset, path, flags, stable, ids), months in by_product_set.items()
-        for block in windows(months, 1 if dataset == "douyin" else 6)
+        for block in windows(months, 1 if dataset == "douyin" or len(path) == 1 else 6)
     ]
     def batch_priority(group):
         (dataset, _, _, _, dates), ids = group
-        relation, window_rank, platform, coverage, evidence = min(
+        relation, unconfirmed, window_rank, coverage, evidence, platform = min(
             targets[dataset, pid, month]["priority"] for pid in ids for month in dates
         )
-        return relation, window_rank, platform, -len(ids) * len(dates), coverage, evidence, dates
+        size = len(ids) * len(dates)
+        return relation, size < 6, unconfirmed, -size, window_rank, dataset != "tmall", coverage, evidence, platform, dates
 
     return sorted(grouped, key=batch_priority)
 
@@ -548,46 +596,71 @@ def buy(panel, targets, amount=False, *, reserve_requests=0):
             limit = 40
             stage, operation = "target_facts", "query_details"
         else:
-            limit = 42 if dataset == "jd" else 30
+            limit = (54 if len(path) == 1 else 42) if dataset == "jd" else 30
+            if dataset == "jd" and len(block) > 1:
+                # Quoted, fully classified month-by-product panels avoid serial month fallbacks.
+                cap = max(cap, 70)
             stage, operation = "target_facts", "query_metrics"
 
-        def purchase(selected, months):
+        def purchase(selected, months, categories=path):
             if unavailable[dataset] >= 3:
                 return
+            pooled = len(categories) == 1
             if operation == "query_details":
                 columns = {"fields": BASE_DIMS + ["volume", "sales", "seller_id", "category_l1_id",
                                                   "category_l2_id", "category_l3_id", "title", "brand", "shop"]}
             else:
-                columns = {"group_by": dims + ([] if stable or amount else ["title", "brand", "shop"]),
+                columns = {"group_by": dims + (list(LEVELS[1:]) if pooled else [])
+                           + ([] if stable or amount else ["title", "brand", "shop"]),
                            "metrics": ["gmv"] if amount else ["units", "asp"]}
-            choices = {(dataset, pid, m): targets[dataset, pid, m] for pid in selected for m in months}
-            filters = scope(path, flags) + [{"field": "product_id", "op": "in", "values": sorted(selected)}]
+            choices = {(dataset, pid, m): targets[dataset, pid, m] for pid in selected for m in months
+                       if m not in panel.known[dataset, pid]}
+            if not choices:
+                return
+            filters = scope(categories, flags) + [{"field": "product_id", "op": "in", "values": sorted(selected)}]
             args = args_for(dataset, months, **columns, filters=filters,
                             limit=min(limit, len(selected) * len(months) * rows_per_target))
             attrs = {pid: {m: choices[dataset, pid, m]["attrs"] for m in months} for pid in selected} if stable else {}
-            preview = len(months) > 1 or len(selected) >= 25 or dataset not in quoted
+            preview = pooled or len(months) > 1 or len(selected) >= 25 or dataset not in quoted
             if reserve_requests and panel.collector.requests_left is not None and (
                 panel.collector.requests_left <= reserve_requests + int(preview)
             ):
                 return
-            info = panel.fetch(operation, args, stage, cap, preview=preview,
-                               categories=path, attrs=attrs, fixed_flags=flags)
+            ceiling = cap
+            if pooled:
+                ceiling = min(110, max(cap, 2 * len(selected)))
+            elif dataset == "jd" and not amount and len(selected) >= 25:
+                ceiling = max(cap, 70)
+            info = panel.fetch(operation, args, stage, ceiling, preview=preview,
+                               categories=categories, attrs=attrs, fixed_flags=flags)
             quoted.add(dataset)
             panel.restore(choices)
+            if not amount and len(panel.pending_amounts) >= 35:
+                buy(panel, targets, amount=True)
             error = info.get("error") or {}
             reason = error.get("code")
+            if pooled and (reason or info.get("truncated")):
+                month, = months
+                by_category = defaultdict(list)
+                for pid in selected:
+                    if (month not in panel.known[dataset, pid]
+                            and (dataset, pid, month) not in panel.pending_amounts):
+                        by_category[targets[dataset, pid, month]["path"]].append(pid)
+                for category, batch in by_category.items():
+                    purchase(batch, months, category)
+                return
             if len(months) == 1 and reason in {"cap_exceeded", "quote_above_cap"}:
                 upper_bound = error.get("upper_bound_credits")
                 remaining_credits = panel.store.kleardata_budget - sum(panel.fees().values())
-                if isinstance(upper_bound, (int, float)) and remaining_credits < min(cap, upper_bound):
+                if len(selected) == 1 and isinstance(upper_bound, (int, float)) and remaining_credits < min(cap, upper_bound):
                     raise CreditsRequired(f"本段剩余 {remaining_credits} Credits，已报价批次需要 {upper_bound}")
             if info.get("settled"):
                 unavailable[dataset] = 0
             elif len(months) == 1 and reason in {"cap_exceeded", "quote_above_cap",
                                                 "data_executor_capacity_exceeded"} and len(selected) > 1:
                 middle = len(selected) // 2
-                purchase(selected[:middle], months)
-                purchase(selected[middle:], months)
+                purchase(selected[:middle], months, categories)
+                purchase(selected[middle:], months, categories)
             elif len(months) == 1 and reason == "data_executor_unavailable":
                 unavailable[dataset] += 1
                 if unavailable[dataset] == 3:
@@ -599,7 +672,7 @@ def buy(panel, targets, amount=False, *, reserve_requests=0):
                     pending = [pid for pid in selected if month not in panel.known[dataset, pid]
                                and ((dataset, pid, month) in panel.pending_amounts) == amount]
                     if pending:
-                        purchase(pending, (month,))
+                        purchase(pending, (month,), categories)
 
         for group in chunks(sorted(ids), max(1, limit // (len(block) * rows_per_target))):
             purchase(group, block)
@@ -703,6 +776,7 @@ def publish_cohorts(panel, events, cohorts, semantic, targets):
         "filled_direct_products": len({k[:2] for k in panel.new & direct_months}),
         "new_direct_product_months": len(panel.new & direct_months),
         "new_linked_product_months": len(unique_months & panel.new), "unobserved_priority_product_months": missing,
+        "unresolved_amount_product_months": len(panel.pending_amounts),
         "fees_by_stage": fees, "spent_credits": sum(fees.values()),
         "semantic_source": semantic, "available_months": {k: sorted(v) for k, v in panel.available.items()},
         "quota_reset": panel.collector.reset_at, "requests_remaining": panel.collector.requests_left,
@@ -716,17 +790,29 @@ def run_market_panel(collector, active):
         return
     panel = Panel(collector, active)
     events = get_events(panel)
-    try:
-        if not panel.store.kleardata_plan and collector.requests_left != 0:
-            search(panel, events, title_matches(events, panel.catalogue))
-    except (CreditsRequired, RequestsReserved) as exc:
-        print(str(exc), flush=True)
-
-    cohorts, semantic = choose_cohorts(panel, events, title_matches(events, panel.catalogue))
-    targets = missing_targets(panel, cohorts)
+    matches = title_matches(events, panel.catalogue)
+    cohorts, semantic = choose_cohorts(panel, events, matches)
+    targets = missing_targets(panel, events, cohorts, matches)
+    starting_budget = panel.store.kleardata_budget - sum(panel.fees().values())
     try:
         panel.restore(targets)
+        if not panel.store.kleardata_plan and collector.requests_left != 0 and not panel.store.kleardata_reuse_catalogue:
+            dated = {key: item for key, item in targets.items() if not item["priority"][1]}
+            reserve = round(0.80 * (collector.requests_limit or collector.requests_left or 0))
+            buy(panel, dated, amount=True)
+            buy(panel, dated, reserve_requests=reserve)
+            buy(panel, dated, amount=True)
+            headroom = panel.store.kleardata_budget - sum(panel.fees().values())
+            search(panel, events, matches, min(round(starting_budget * 0.38), headroom // 2),
+                   reserve_requests=min(150, (collector.requests_left or 0) // 2))
+            matches = title_matches(events, panel.catalogue)
+            cohorts, semantic = choose_cohorts(panel, events, matches)
+            targets = missing_targets(panel, events, cohorts, matches)
+            panel.restore(targets)
         if not panel.store.kleardata_plan and collector.requests_left != 0:
+            buy(panel, targets, amount=True)
+            buy(panel, targets, reserve_requests=min(15, (collector.requests_left or 0) // 10))
+            buy(panel, targets, amount=True)
             buy(panel, targets)
             buy(panel, targets, amount=True)
     except (CreditsRequired, RequestsReserved) as exc:
