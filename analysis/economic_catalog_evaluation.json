@@ -185,21 +185,28 @@
   },
   "attributes": {
     "functions": {
-      "threshold": 0.4,
+      "threshold": {
+        "products": 0.52,
+        "games": 0.76,
+        "movies": 0.76,
+        "tourism": 0.76,
+        "events": 0.4,
+        "services": 0.64
+      },
       "validation": {
-        "micro_f1": 0.6597938144329897,
-        "macro_f1": 0.4351084812623274,
+        "micro_f1": 0.7671232876712328,
+        "macro_f1": 0.5795918367346938,
         "labels": {
           "住宿接待": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 3.0
           },
           "便携供电": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 1.0
           },
           "公共客运": {
@@ -208,13 +215,31 @@
             "f1-score": 1.0,
             "support": 5.0
           },
+          "剧情探索": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "即食佐餐": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "周边陈列": {
             "precision": 1.0,
-            "recall": 0.5,
-            "f1-score": 0.6666666666666666,
-            "support": 4.0
+            "recall": 0.6666666666666666,
+            "f1-score": 0.8,
+            "support": 6.0
           },
           "图书阅读": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "地区旅游接待": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
@@ -236,6 +261,12 @@
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
+            "support": 1.0
+          },
+          "平台跳跃": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
             "support": 0.0
           },
           "户外赛事参与": {
@@ -250,47 +281,95 @@
             "f1-score": 0.0,
             "support": 0.0
           },
+          "抱枕陪伴": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+          },
           "拼插益智": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
             "support": 0.0
           },
-          "日常清洁": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "日常防护": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "景区游览": {
+          "教材练习": {
             "precision": 1.0,
             "recall": 1.0,
             "f1-score": 1.0,
-            "support": 6.0
-          },
-          "模拟经营": {
-            "precision": 1.0,
-            "recall": 0.5,
-            "f1-score": 0.6666666666666666,
-            "support": 4.0
-          },
-          "游戏对战": {
-            "precision": 0.3333333333333333,
-            "recall": 0.5,
-            "f1-score": 0.4,
             "support": 2.0
           },
-          "现场演出观赏": {
+          "旅游过夜接待": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
             "support": 0.0
+          },
+          "日常清洁": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+          },
+          "日常穿着": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 2.0
+          },
+          "日常防护": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+          },
+          "景区游览": {
+            "precision": 1.0,
+            "recall": 0.3333333333333333,
+            "f1-score": 0.5,
+            "support": 6.0
+          },
+          "服饰标识": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "模拟操控": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 1.0
+          },
+          "模拟经营": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 4.0
+          },
+          "游戏对战": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 2.0
+          },
+          "烹饪备料": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 2.0
+          },
+          "物品收纳": {
+            "precision": 1.0,
+            "recall": 0.5,
+            "f1-score": 0.6666666666666666,
+            "support": 2.0
+          },
+          "现场演出观赏": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
           },
           "电脑输入操作": {
             "precision": 0.0,
@@ -298,17 +377,41 @@
             "f1-score": 0.0,
             "support": 0.0
           },
+          "益智解谜": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 1.0
+          },
           "礼品赠送": {
+            "precision": 0.3333333333333333,
+            "recall": 1.0,
+            "f1-score": 0.5,
+            "support": 1.0
+          },
+          "竞速操控": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 1.0
+          },
+          "策略推演": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 1.0
+          },
+          "线下展会交流": {
+            "precision": 1.0,
+            "recall": 0.7142857142857143,
+            "f1-score": 0.8333333333333334,
+            "support": 7.0
+          },
+          "观景游览": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
             "support": 0.0
-          },
-          "线下展会交流": {
-            "precision": 1.0,
-            "recall": 0.8571428571428571,
-            "f1-score": 0.9230769230769231,
-            "support": 7.0
           },
           "角色扮演": {
             "precision": 0.0,
@@ -317,10 +420,16 @@
             "support": 4.0
           },
           "赛事观赛": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 2.0
+          },
+          "通信配套": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
-            "support": 2.0
+            "support": 0.0
           },
           "院线观看": {
             "precision": 1.0,
@@ -329,191 +438,17 @@
             "support": 10.0
           },
           "零食食用": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 4.0
-          },
-          "餐饮服务": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "micro avg": {
-            "precision": 0.7804878048780488,
-            "recall": 0.5714285714285714,
-            "f1-score": 0.6597938144329897,
-            "support": 56.0
-          },
-          "macro avg": {
-            "precision": 0.25333333333333335,
-            "recall": 0.2142857142857143,
-            "f1-score": 0.22625641025641025,
-            "support": 56.0
-          },
-          "weighted avg": {
-            "precision": 0.6547619047619048,
-            "recall": 0.5714285714285714,
-            "f1-score": 0.5999084249084249,
-            "support": 56.0
-          },
-          "samples avg": {
-            "precision": 0.5089285714285714,
-            "recall": 0.5714285714285714,
-            "f1-score": 0.5297619047619048,
-            "support": 56.0
-          }
-        }
-      },
-      "test": {
-        "micro_f1": 0.6187050359712231,
-        "macro_f1": 0.48546206924462254,
-        "labels": {
-          "住宿接待": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 3.0
-          },
-          "便携供电": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "公共客运": {
-            "precision": 1.0,
-            "recall": 0.5,
-            "f1-score": 0.6666666666666666,
-            "support": 4.0
-          },
-          "周边陈列": {
-            "precision": 1.0,
-            "recall": 0.25,
-            "f1-score": 0.4,
-            "support": 4.0
-          },
-          "图书阅读": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 8.0
-          },
-          "多人联机互动": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "宠物饲喂": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "展馆参观": {
-            "precision": 0.7,
-            "recall": 0.7777777777777778,
-            "f1-score": 0.7368421052631579,
-            "support": 9.0
-          },
-          "户外赛事参与": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "打印耗材更换": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "拼插益智": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "日常清洁": {
-            "precision": 1.0,
-            "recall": 0.5,
-            "f1-score": 0.6666666666666666,
-            "support": 2.0
-          },
-          "日常防护": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
-          },
-          "景区游览": {
-            "precision": 1.0,
+            "precision": 0.8666666666666667,
             "recall": 1.0,
-            "f1-score": 1.0,
-            "support": 5.0
+            "f1-score": 0.9285714285714286,
+            "support": 13.0
           },
-          "模拟经营": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 4.0
-          },
-          "游戏对战": {
-            "precision": 0.6,
-            "recall": 1.0,
-            "f1-score": 0.75,
-            "support": 3.0
-          },
-          "现场演出观赏": {
-            "precision": 1.0,
-            "recall": 0.5,
-            "f1-score": 0.6666666666666666,
-            "support": 6.0
-          },
-          "电脑输入操作": {
+          "食材加工": {
             "precision": 1.0,
             "recall": 1.0,
             "f1-score": 1.0,
             "support": 1.0
           },
-          "礼品赠送": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 2.0
-          },
-          "线下展会交流": {
-            "precision": 0.5555555555555556,
-            "recall": 0.625,
-            "f1-score": 0.5882352941176471,
-            "support": 8.0
-          },
-          "角色扮演": {
-            "precision": 1.0,
-            "recall": 0.2,
-            "f1-score": 0.3333333333333333,
-            "support": 5.0
-          },
-          "赛事观赛": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 2.0
-          },
-          "院线观看": {
-            "precision": 1.0,
-            "recall": 1.0,
-            "f1-score": 1.0,
-            "support": 12.0
-          },
-          "零食食用": {
-            "precision": 1.0,
-            "recall": 0.2857142857142857,
-            "f1-score": 0.4444444444444444,
-            "support": 7.0
-          },
           "餐饮服务": {
             "precision": 0.0,
             "recall": 0.0,
@@ -521,39 +456,39 @@
             "support": 0.0
           },
           "micro avg": {
-            "precision": 0.7962962962962963,
-            "recall": 0.5058823529411764,
-            "f1-score": 0.6187050359712231,
-            "support": 85.0
+            "precision": 0.9333333333333333,
+            "recall": 0.6511627906976745,
+            "f1-score": 0.7671232876712328,
+            "support": 86.0
           },
           "macro avg": {
-            "precision": 0.4342222222222222,
-            "recall": 0.30553968253968256,
-            "f1-score": 0.33011420708634326,
-            "support": 85.0
+            "precision": 0.39999999999999997,
+            "recall": 0.3770764119601329,
+            "f1-score": 0.3774086378737541,
+            "support": 86.0
           },
           "weighted avg": {
-            "precision": 0.6887581699346406,
-            "recall": 0.5058823529411764,
-            "f1-score": 0.5407675185657338,
-            "support": 85.0
+            "precision": 0.727906976744186,
+            "recall": 0.6511627906976745,
+            "f1-score": 0.669047619047619,
+            "support": 86.0
           },
           "samples avg": {
-            "precision": 0.5067567567567568,
-            "recall": 0.5202702702702703,
-            "f1-score": 0.5,
-            "support": 85.0
+            "precision": 0.6352941176470588,
+            "recall": 0.6470588235294118,
+            "f1-score": 0.6392156862745098,
+            "support": 86.0
           }
         }
       },
-      "baseline": {
-        "micro_f1": 0.3853211009174312,
-        "macro_f1": 0.3516914458090929,
+      "test": {
+        "micro_f1": 0.671875,
+        "macro_f1": 0.550214491390962,
         "labels": {
           "住宿接待": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 3.0
           },
           "便携供电": {
@@ -568,10 +503,22 @@
             "f1-score": 0.8571428571428571,
             "support": 4.0
           },
+          "剧情探索": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "即食佐餐": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "周边陈列": {
             "precision": 1.0,
-            "recall": 0.25,
-            "f1-score": 0.4,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 4.0
           },
           "图书阅读": {
@@ -579,6 +526,12 @@
             "recall": 0.0,
             "f1-score": 0.0,
             "support": 8.0
+          },
+          "地区旅游接待": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
           },
           "多人联机互动": {
             "precision": 0.0,
@@ -593,10 +546,16 @@
             "support": 0.0
           },
           "展馆参观": {
-            "precision": 0.4,
-            "recall": 0.2222222222222222,
-            "f1-score": 0.2857142857142857,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
             "support": 9.0
+          },
+          "平台跳跃": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
           },
           "户外赛事参与": {
             "precision": 0.0,
@@ -610,7 +569,25 @@
             "f1-score": 0.0,
             "support": 0.0
           },
+          "抱枕陪伴": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "拼插益智": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "教材练习": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "旅游过夜接待": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
@@ -622,6 +599,12 @@
             "f1-score": 0.6666666666666666,
             "support": 2.0
           },
+          "日常穿着": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "日常防护": {
             "precision": 0.0,
             "recall": 0.0,
@@ -630,9 +613,21 @@
           },
           "景区游览": {
             "precision": 1.0,
-            "recall": 1.0,
-            "f1-score": 1.0,
+            "recall": 0.2,
+            "f1-score": 0.3333333333333333,
             "support": 5.0
+          },
+          "服饰标识": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "模拟操控": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
           },
           "模拟经营": {
             "precision": 0.0,
@@ -646,10 +641,22 @@
             "f1-score": 1.0,
             "support": 3.0
           },
-          "现场演出观赏": {
+          "烹饪备料": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
+            "support": 0.0
+          },
+          "物品收纳": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "现场演出观赏": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 6.0
           },
           "电脑输入操作": {
@@ -658,17 +665,41 @@
             "f1-score": 1.0,
             "support": 1.0
           },
+          "益智解谜": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "礼品赠送": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
             "support": 2.0
           },
+          "竞速操控": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "策略推演": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "线下展会交流": {
             "precision": 1.0,
             "recall": 0.625,
             "f1-score": 0.7692307692307693,
             "support": 8.0
+          },
+          "观景游览": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
           },
           "角色扮演": {
             "precision": 0.0,
@@ -682,6 +713,300 @@
             "f1-score": 0.0,
             "support": 2.0
           },
+          "通信配套": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "院线观看": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 12.0
+          },
+          "零食食用": {
+            "precision": 1.0,
+            "recall": 0.5714285714285714,
+            "f1-score": 0.7272727272727273,
+            "support": 7.0
+          },
+          "食材加工": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "餐饮服务": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "micro avg": {
+            "precision": 1.0,
+            "recall": 0.5058823529411764,
+            "f1-score": 0.671875,
+            "support": 85.0
+          },
+          "macro avg": {
+            "precision": 0.2558139534883721,
+            "recall": 0.20107973421926909,
+            "f1-score": 0.21752665938712448,
+            "support": 85.0
+          },
+          "weighted avg": {
+            "precision": 0.6470588235294118,
+            "recall": 0.5058823529411764,
+            "f1-score": 0.5490979608626667,
+            "support": 85.0
+          },
+          "samples avg": {
+            "precision": 0.581081081081081,
+            "recall": 0.5675675675675675,
+            "f1-score": 0.572072072072072,
+            "support": 85.0
+          }
+        }
+      },
+      "baseline": {
+        "micro_f1": 0.42592592592592593,
+        "macro_f1": 0.42757634522340404,
+        "labels": {
+          "住宿接待": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 3.0
+          },
+          "便携供电": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "公共客运": {
+            "precision": 1.0,
+            "recall": 0.75,
+            "f1-score": 0.8571428571428571,
+            "support": 4.0
+          },
+          "剧情探索": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "即食佐餐": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "周边陈列": {
+            "precision": 1.0,
+            "recall": 0.25,
+            "f1-score": 0.4,
+            "support": 4.0
+          },
+          "图书阅读": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 8.0
+          },
+          "地区旅游接待": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "多人联机互动": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "宠物饲喂": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "展馆参观": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 9.0
+          },
+          "平台跳跃": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "户外赛事参与": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "打印耗材更换": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "抱枕陪伴": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "拼插益智": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "教材练习": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "旅游过夜接待": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "日常清洁": {
+            "precision": 1.0,
+            "recall": 0.5,
+            "f1-score": 0.6666666666666666,
+            "support": 2.0
+          },
+          "日常穿着": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "日常防护": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "景区游览": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 5.0
+          },
+          "服饰标识": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "模拟操控": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "模拟经营": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 4.0
+          },
+          "游戏对战": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 3.0
+          },
+          "烹饪备料": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "物品收纳": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "现场演出观赏": {
+            "precision": 1.0,
+            "recall": 0.8333333333333334,
+            "f1-score": 0.9090909090909091,
+            "support": 6.0
+          },
+          "电脑输入操作": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
+          },
+          "益智解谜": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "礼品赠送": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 2.0
+          },
+          "竞速操控": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "策略推演": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "线下展会交流": {
+            "precision": 1.0,
+            "recall": 0.625,
+            "f1-score": 0.7692307692307693,
+            "support": 8.0
+          },
+          "观景游览": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
+          "角色扮演": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 5.0
+          },
+          "赛事观赛": {
+            "precision": 1.0,
+            "recall": 0.5,
+            "f1-score": 0.6666666666666666,
+            "support": 2.0
+          },
+          "通信配套": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "院线观看": {
             "precision": 0.0,
             "recall": 0.0,
@@ -694,6 +1019,12 @@
             "f1-score": 0.0,
             "support": 7.0
           },
+          "食材加工": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "餐饮服务": {
             "precision": 0.0,
             "recall": 0.0,
@@ -701,55 +1032,41 @@
             "support": 0.0
           },
           "micro avg": {
-            "precision": 0.875,
-            "recall": 0.24705882352941178,
-            "f1-score": 0.3853211009174312,
+            "precision": 1.0,
+            "recall": 0.27058823529411763,
+            "f1-score": 0.42592592592592593,
             "support": 85.0
           },
           "macro avg": {
-            "precision": 0.29600000000000004,
-            "recall": 0.2138888888888889,
-            "f1-score": 0.23915018315018316,
+            "precision": 0.20930232558139536,
+            "recall": 0.15019379844961242,
+            "f1-score": 0.16904181090227602,
             "support": 85.0
           },
           "weighted avg": {
-            "precision": 0.36000000000000004,
-            "recall": 0.24705882352941178,
-            "f1-score": 0.2833785822021116,
+            "precision": 0.38823529411764707,
+            "recall": 0.27058823529411763,
+            "f1-score": 0.3094544671015259,
             "support": 85.0
           },
           "samples avg": {
-            "precision": 0.23648648648648649,
-            "recall": 0.25675675675675674,
-            "f1-score": 0.24324324324324326,
+            "precision": 0.3108108108108108,
+            "recall": 0.3108108108108108,
+            "f1-score": 0.3108108108108108,
             "support": 85.0
           }
         }
       },
       "test_errors": [
         {
-          "entity_id": "products:kleardata-douyin-product-3815366693568512821",
+          "entity_id": "products:kleardata-tmall-product-741788790087",
           "expected": [
             "零食食用"
           ],
           "predicted": []
         },
         {
-          "entity_id": "products:kleardata-douyin-product-3591969627229522970",
-          "expected": [
-            "零食食用"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "products:kleardata-douyin-product-3714402998957506812",
-          "expected": [
-            "零食食用"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "products:kleardata-douyin-product-3774998177967636509",
+          "entity_id": "products:kleardata-tmall-product-1004278704381",
           "expected": [
             "零食食用"
           ],
@@ -823,9 +1140,7 @@
           "expected": [
             "角色扮演"
           ],
-          "predicted": [
-            "游戏对战"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "games:steam-1446780",
@@ -839,9 +1154,14 @@
           "expected": [
             "角色扮演"
           ],
-          "predicted": [
-            "游戏对战"
-          ]
+          "predicted": []
+        },
+        {
+          "entity_id": "games:cn-justice-mobile",
+          "expected": [
+            "角色扮演"
+          ],
+          "predicted": []
         },
         {
           "entity_id": "games:cn-rocokingdom-world",
@@ -851,90 +1171,39 @@
           "predicted": []
         },
         {
+          "entity_id": "tourism:shanghai-scenic-cc24f18c05083ea4",
+          "expected": [
+            "展馆参观",
+            "景区游览"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "tourism:shanghai-scenic-d583849573677113",
+          "expected": [
+            "展馆参观",
+            "景区游览"
+          ],
+          "predicted": []
+        },
+        {
           "entity_id": "tourism:shanghai-scenic-24b3a248e32d9d07",
           "expected": [
             "景区游览"
           ],
-          "predicted": [
-            "展馆参观",
-            "景区游览"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "tourism:shanghai-scenic-77fc0b14e49017f6",
           "expected": [
             "景区游览"
           ],
-          "predicted": [
-            "展馆参观",
-            "景区游览"
-          ]
-        },
-        {
-          "entity_id": "tourism:shanghai-scenic-cac5b3862b8dc642",
-          "expected": [
-            "景区游览"
-          ],
-          "predicted": [
-            "展馆参观",
-            "景区游览"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "events:bw-guangzhou-2020",
           "expected": [
             "线下展会交流"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "events:strawberry-changsha-2023",
-          "expected": [
-            "现场演出观赏"
-          ],
-          "predicted": [
-            "现场演出观赏",
-            "线下展会交流"
-          ]
-        },
-        {
-          "entity_id": "events:strawberry-changsha-2024",
-          "expected": [
-            "现场演出观赏"
-          ],
-          "predicted": [
-            "现场演出观赏",
-            "线下展会交流"
-          ]
-        },
-        {
-          "entity_id": "events:strawberry-changsha-2026",
-          "expected": [
-            "现场演出观赏"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "events:super-strawberry-guangzhou-2025",
-          "expected": [
-            "现场演出观赏"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "events:strawberry-shenzhen-2023",
-          "expected": [
-            "现场演出观赏"
-          ],
-          "predicted": [
-            "现场演出观赏",
-            "线下展会交流"
-          ]
-        },
-        {
-          "entity_id": "events:strawberry-dongguan-2024",
-          "expected": [
-            "现场演出观赏"
           ],
           "predicted": []
         },
@@ -959,9 +1228,7 @@
           "expected": [
             "赛事观赛"
           ],
-          "predicted": [
-            "线下展会交流"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "events:lol-worlds-grand-final-2020",
@@ -971,35 +1238,12 @@
           "predicted": []
         },
         {
-          "entity_id": "services:hangzhou-city-hotels",
-          "expected": [
-            "住宿接待"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "services:hangzhou-lodging-facilities",
-          "expected": [
-            "住宿接待"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "services:hangzhou-luxury-hotels",
-          "expected": [
-            "住宿接待"
-          ],
-          "predicted": []
-        },
-        {
           "entity_id": "services:library-expo-visitor-110000",
           "expected": [
             "图书阅读",
             "展馆参观"
           ],
-          "predicted": [
-            "展馆参观"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "services:library-expo-visitor-130000",
@@ -1007,9 +1251,7 @@
             "图书阅读",
             "展馆参观"
           ],
-          "predicted": [
-            "展馆参观"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "services:library-expo-visitor-320000",
@@ -1017,9 +1259,7 @@
             "图书阅读",
             "展馆参观"
           ],
-          "predicted": [
-            "展馆参观"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "services:library-expo-visitor-330000",
@@ -1027,9 +1267,7 @@
             "图书阅读",
             "展馆参观"
           ],
-          "predicted": [
-            "展馆参观"
-          ]
+          "predicted": []
         },
         {
           "entity_id": "services:library-expo-visitor-440000",
@@ -1037,40 +1275,12 @@
             "图书阅读",
             "展馆参观"
           ],
-          "predicted": [
-            "展馆参观"
-          ]
-        },
-        {
-          "entity_id": "services:metro-440300-szmc",
-          "expected": [
-            "公共客运"
-          ],
           "predicted": []
         },
         {
           "entity_id": "services:hangzhou-railway-entry",
           "expected": [
             "公共客运"
-          ],
-          "predicted": [
-            "餐饮服务"
-          ]
-        },
-        {
-          "entity_id": "products:kleardata-jd-product-10025624136835",
-          "expected": [
-            "周边陈列"
-          ],
-          "predicted": [
-            "周边陈列",
-            "礼品赠送"
-          ]
-        },
-        {
-          "entity_id": "products:kleardata-jd-product-10062523418036",
-          "expected": [
-            "周边陈列"
           ],
           "predicted": []
         },
@@ -1080,7 +1290,9 @@
             "周边陈列",
             "礼品赠送"
           ],
-          "predicted": []
+          "predicted": [
+            "周边陈列"
+          ]
         },
         {
           "entity_id": "products:kleardata-jd-product-10105921981231",
@@ -1088,111 +1300,126 @@
             "周边陈列",
             "礼品赠送"
           ],
-          "predicted": []
+          "predicted": [
+            "周边陈列"
+          ]
         }
       ]
     },
     "demand_types": {
-      "threshold": 0.4,
+      "threshold": {
+        "products": 0.76,
+        "games": 0.76,
+        "movies": 0.76,
+        "tourism": 0.76,
+        "events": 0.58,
+        "services": 0.7
+      },
       "validation": {
-        "micro_f1": 0.7874015748031497,
-        "macro_f1": 0.666064966064966,
+        "micro_f1": 0.9081081081081082,
+        "macro_f1": 0.8504802268438632,
         "labels": {
           "交互娱乐": {
             "precision": 1.0,
-            "recall": 1.0,
-            "f1-score": 1.0,
-            "support": 10.0
+            "recall": 0.8,
+            "f1-score": 0.8888888888888888,
+            "support": 15.0
           },
           "住宿出行": {
             "precision": 1.0,
-            "recall": 0.625,
-            "f1-score": 0.7692307692307693,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 8.0
           },
           "娱乐观赏": {
             "precision": 1.0,
-            "recall": 0.9473684210526315,
-            "f1-score": 0.972972972972973,
-            "support": 19.0
+            "recall": 0.95,
+            "f1-score": 0.9743589743589743,
+            "support": 20.0
           },
           "户外游览": {
-            "precision": 1.0,
-            "recall": 1.0,
-            "f1-score": 1.0,
+            "precision": 0.8,
+            "recall": 0.6666666666666666,
+            "f1-score": 0.7272727272727273,
             "support": 6.0
           },
           "收藏展示": {
             "precision": 1.0,
-            "recall": 0.5,
-            "f1-score": 0.6666666666666666,
-            "support": 4.0
+            "recall": 0.3333333333333333,
+            "f1-score": 0.5,
+            "support": 6.0
           },
           "文化学习": {
+            "precision": 1.0,
+            "recall": 0.6666666666666666,
+            "f1-score": 0.8,
+            "support": 3.0
+          },
+          "旅游到访": {
             "precision": 0.0,
             "recall": 0.0,
             "f1-score": 0.0,
             "support": 0.0
           },
           "日常实用": {
-            "precision": 0.6666666666666666,
-            "recall": 0.4,
-            "f1-score": 0.5,
-            "support": 5.0
+            "precision": 0.9230769230769231,
+            "recall": 1.0,
+            "f1-score": 0.96,
+            "support": 12.0
           },
           "礼赠分享": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 0.0
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 1.0
           },
           "社交参与": {
-            "precision": 0.75,
-            "recall": 0.8571428571428571,
-            "f1-score": 0.8,
-            "support": 7.0
+            "precision": 1.0,
+            "recall": 0.875,
+            "f1-score": 0.9333333333333333,
+            "support": 8.0
           },
           "运动竞技": {
-            "precision": 0.3333333333333333,
-            "recall": 0.25,
-            "f1-score": 0.2857142857142857,
-            "support": 4.0
+            "precision": 1.0,
+            "recall": 0.4,
+            "f1-score": 0.5714285714285714,
+            "support": 5.0
           },
           "饮食消费": {
-            "precision": 0.0,
-            "recall": 0.0,
-            "f1-score": 0.0,
-            "support": 4.0
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1-score": 1.0,
+            "support": 15.0
           },
           "micro avg": {
-            "precision": 0.8333333333333334,
-            "recall": 0.746268656716418,
-            "f1-score": 0.7874015748031497,
-            "support": 67.0
+            "precision": 0.9767441860465116,
+            "recall": 0.8484848484848485,
+            "f1-score": 0.9081081081081082,
+            "support": 99.0
           },
           "macro avg": {
-            "precision": 0.6136363636363635,
-            "recall": 0.5072282980177717,
-            "f1-score": 0.5449622449622449,
-            "support": 67.0
+            "precision": 0.8935897435897436,
+            "recall": 0.7243055555555555,
+            "f1-score": 0.7796068746068746,
+            "support": 99.0
           },
           "weighted avg": {
-            "precision": 0.8495024875621892,
-            "recall": 0.746268656716418,
-            "f1-score": 0.7843262156694993,
-            "support": 67.0
+            "precision": 0.9785547785547786,
+            "recall": 0.8484848484848485,
+            "f1-score": 0.8932117041207951,
+            "support": 99.0
           },
           "samples avg": {
-            "precision": 0.6845238095238094,
-            "recall": 0.7410714285714286,
-            "f1-score": 0.6994047619047619,
-            "support": 67.0
+            "precision": 0.8705882352941177,
+            "recall": 0.8529411764705882,
+            "f1-score": 0.8588235294117647,
+            "support": 99.0
           }
         }
       },
       "test": {
-        "micro_f1": 0.8743718592964824,
-        "macro_f1": 0.8157287157287159,
+        "micro_f1": 0.872093023255814,
+        "macro_f1": 0.7830620894257257,
         "labels": {
           "交互娱乐": {
             "precision": 1.0,
@@ -1202,14 +1429,14 @@
           },
           "住宿出行": {
             "precision": 1.0,
-            "recall": 0.2857142857142857,
-            "f1-score": 0.4444444444444444,
+            "recall": 1.0,
+            "f1-score": 1.0,
             "support": 7.0
           },
           "娱乐观赏": {
             "precision": 1.0,
-            "recall": 1.0,
-            "f1-score": 1.0,
+            "recall": 0.8571428571428571,
+            "f1-score": 0.9230769230769231,
             "support": 28.0
           },
           "户外游览": {
@@ -1225,70 +1452,76 @@
             "support": 4.0
           },
           "文化学习": {
-            "precision": 0.7,
-            "recall": 0.7,
-            "f1-score": 0.7,
+            "precision": 1.0,
+            "recall": 0.2,
+            "f1-score": 0.3333333333333333,
             "support": 10.0
           },
+          "旅游到访": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
+          },
           "日常实用": {
-            "precision": 0.5,
+            "precision": 1.0,
             "recall": 1.0,
-            "f1-score": 0.6666666666666666,
+            "f1-score": 1.0,
             "support": 3.0
           },
           "礼赠分享": {
-            "precision": 0.6666666666666666,
-            "recall": 1.0,
-            "f1-score": 0.8,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
             "support": 2.0
           },
           "社交参与": {
-            "precision": 0.875,
-            "recall": 1.0,
-            "f1-score": 0.9333333333333333,
+            "precision": 1.0,
+            "recall": 0.7857142857142857,
+            "f1-score": 0.88,
             "support": 14.0
           },
           "运动竞技": {
-            "precision": 0.3333333333333333,
+            "precision": 1.0,
             "recall": 0.6,
-            "f1-score": 0.42857142857142855,
+            "f1-score": 0.75,
             "support": 5.0
           },
           "饮食消费": {
             "precision": 1.0,
-            "recall": 1.0,
-            "f1-score": 1.0,
+            "recall": 0.5714285714285714,
+            "f1-score": 0.7272727272727273,
             "support": 7.0
           },
           "micro avg": {
-            "precision": 0.8529411764705882,
-            "recall": 0.8969072164948454,
-            "f1-score": 0.8743718592964824,
+            "precision": 1.0,
+            "recall": 0.7731958762886598,
+            "f1-score": 0.872093023255814,
             "support": 97.0
           },
           "macro avg": {
-            "precision": 0.825,
-            "recall": 0.8714285714285714,
-            "f1-score": 0.8157287157287159,
+            "precision": 0.8333333333333334,
+            "recall": 0.6678571428571428,
+            "f1-score": 0.7178069153069152,
             "support": 97.0
           },
           "weighted avg": {
-            "precision": 0.8943298969072165,
-            "recall": 0.8969072164948454,
-            "f1-score": 0.8754704630993291,
+            "precision": 0.979381443298969,
+            "recall": 0.7731958762886598,
+            "f1-score": 0.838560786292745,
             "support": 97.0
           },
           "samples avg": {
-            "precision": 0.8108108108108109,
-            "recall": 0.8783783783783784,
-            "f1-score": 0.8333333333333333,
+            "precision": 0.8243243243243243,
+            "recall": 0.7905405405405406,
+            "f1-score": 0.8018018018018017,
             "support": 97.0
           }
         }
       },
       "baseline": {
-        "micro_f1": 0.4496124031007752,
-        "macro_f1": 0.4587284326518776,
+        "micro_f1": 0.60431654676259,
+        "macro_f1": 0.5281274281274282,
         "labels": {
           "交互娱乐": {
             "precision": 1.0,
@@ -1298,14 +1531,14 @@
           },
           "住宿出行": {
             "precision": 1.0,
-            "recall": 0.42857142857142855,
-            "f1-score": 0.6,
+            "recall": 0.8571428571428571,
+            "f1-score": 0.9230769230769231,
             "support": 7.0
           },
           "娱乐观赏": {
             "precision": 1.0,
-            "recall": 0.17857142857142858,
-            "f1-score": 0.30303030303030304,
+            "recall": 0.39285714285714285,
+            "f1-score": 0.5641025641025641,
             "support": 28.0
           },
           "户外游览": {
@@ -1321,10 +1554,16 @@
             "support": 4.0
           },
           "文化学习": {
-            "precision": 0.4,
-            "recall": 0.2,
-            "f1-score": 0.26666666666666666,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
             "support": 10.0
+          },
+          "旅游到访": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1-score": 0.0,
+            "support": 0.0
           },
           "日常实用": {
             "precision": 1.0,
@@ -1340,14 +1579,14 @@
           },
           "社交参与": {
             "precision": 1.0,
-            "recall": 0.35714285714285715,
-            "f1-score": 0.5263157894736842,
+            "recall": 0.7142857142857143,
+            "f1-score": 0.8333333333333334,
             "support": 14.0
           },
           "运动竞技": {
             "precision": 1.0,
-            "recall": 0.6,
-            "f1-score": 0.75,
+            "recall": 0.8,
+            "f1-score": 0.8888888888888888,
             "support": 5.0
           },
           "饮食消费": {
@@ -1357,148 +1596,103 @@
             "support": 7.0
           },
           "micro avg": {
-            "precision": 0.90625,
-            "recall": 0.29896907216494845,
-            "f1-score": 0.4496124031007752,
+            "precision": 1.0,
+            "recall": 0.4329896907216495,
+            "f1-score": 0.60431654676259,
             "support": 97.0
           },
           "macro avg": {
-            "precision": 0.7636363636363637,
-            "recall": 0.3573593073593074,
-            "f1-score": 0.4587284326518776,
+            "precision": 0.6666666666666666,
+            "recall": 0.41091269841269834,
+            "f1-score": 0.48411680911680915,
             "support": 97.0
           },
           "weighted avg": {
-            "precision": 0.845360824742268,
-            "recall": 0.29896907216494845,
-            "f1-score": 0.41515398148604876,
+            "precision": 0.8041237113402062,
+            "recall": 0.4329896907216495,
+            "f1-score": 0.537809498634241,
             "support": 97.0
           },
           "samples avg": {
-            "precision": 0.23648648648648649,
-            "recall": 0.25675675675675674,
-            "f1-score": 0.24324324324324326,
+            "precision": 0.3783783783783784,
+            "recall": 0.36486486486486486,
+            "f1-score": 0.36936936936936937,
             "support": 97.0
           }
         }
       },
       "test_errors": [
         {
+          "entity_id": "products:kleardata-tmall-product-741788790087",
+          "expected": [
+            "饮食消费"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "products:kleardata-tmall-product-1004278704381",
+          "expected": [
+            "饮食消费"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "products:kleardata-tmall-product-1007829600546",
+          "expected": [
+            "饮食消费"
+          ],
+          "predicted": []
+        },
+        {
           "entity_id": "products:kleardata-jd-product-10057114576631",
           "expected": [
             "文化学习"
           ],
-          "predicted": [
-            "日常实用"
-          ]
+          "predicted": []
         },
         {
-          "entity_id": "products:kleardata-tmall-product-677208391058",
+          "entity_id": "tourism:shanghai-scenic-cc24f18c05083ea4",
           "expected": [
-            "文化学习"
-          ],
-          "predicted": [
-            "日常实用"
-          ]
-        },
-        {
-          "entity_id": "products:kleardata-tmall-product-682830318763",
-          "expected": [
-            "文化学习"
-          ],
-          "predicted": [
-            "日常实用"
-          ]
-        },
-        {
-          "entity_id": "games:steam-1190970",
-          "expected": [
-            "交互娱乐"
-          ],
-          "predicted": [
-            "交互娱乐",
-            "运动竞技"
-          ]
-        },
-        {
-          "entity_id": "games:steam-1194700",
-          "expected": [
-            "交互娱乐"
-          ],
-          "predicted": [
-            "交互娱乐",
-            "运动竞技"
-          ]
-        },
-        {
-          "entity_id": "games:steam-1839190",
-          "expected": [
-            "交互娱乐"
-          ],
-          "predicted": [
-            "交互娱乐",
-            "运动竞技"
-          ]
-        },
-        {
-          "entity_id": "games:steam-3710840",
-          "expected": [
-            "交互娱乐"
-          ],
-          "predicted": [
-            "交互娱乐",
-            "运动竞技"
-          ]
-        },
-        {
-          "entity_id": "games:steam-1277400",
-          "expected": [
-            "交互娱乐"
-          ],
-          "predicted": [
-            "交互娱乐",
-            "运动竞技"
-          ]
-        },
-        {
-          "entity_id": "games:steam-1446780",
-          "expected": [
-            "交互娱乐"
-          ],
-          "predicted": [
-            "交互娱乐",
-            "运动竞技"
-          ]
-        },
-        {
-          "entity_id": "tourism:shanghai-scenic-24b3a248e32d9d07",
-          "expected": [
-            "户外游览"
-          ],
-          "predicted": [
             "户外游览",
             "文化学习"
+          ],
+          "predicted": [
+            "户外游览"
           ]
         },
         {
-          "entity_id": "tourism:shanghai-scenic-77fc0b14e49017f6",
+          "entity_id": "tourism:shanghai-scenic-d583849573677113",
           "expected": [
-            "户外游览"
-          ],
-          "predicted": [
             "户外游览",
             "文化学习"
+          ],
+          "predicted": [
+            "户外游览"
           ]
         },
         {
-          "entity_id": "tourism:shanghai-scenic-cac5b3862b8dc642",
+          "entity_id": "events:bw-guangzhou-2020",
           "expected": [
-            "户外游览"
+            "娱乐观赏",
+            "社交参与"
           ],
-          "predicted": [
-            "户外游览",
-            "文化学习"
-          ]
+          "predicted": []
+        },
+        {
+          "entity_id": "events:gaf-guangzhou-2026",
+          "expected": [
+            "娱乐观赏",
+            "社交参与"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "events:art021-shanghai-2024",
+          "expected": [
+            "娱乐观赏",
+            "社交参与"
+          ],
+          "predicted": []
         },
         {
           "entity_id": "events:lol-world-finals-chengdu-2025",
@@ -1507,8 +1701,7 @@
             "运动竞技"
           ],
           "predicted": [
-            "娱乐观赏",
-            "社交参与"
+            "娱乐观赏"
           ]
         },
         {
@@ -1517,61 +1710,68 @@
             "娱乐观赏",
             "运动竞技"
           ],
+          "predicted": []
+        },
+        {
+          "entity_id": "services:library-expo-visitor-110000",
+          "expected": [
+            "文化学习"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "services:library-expo-visitor-130000",
+          "expected": [
+            "文化学习"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "services:library-expo-visitor-320000",
+          "expected": [
+            "文化学习"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "services:library-expo-visitor-330000",
+          "expected": [
+            "文化学习"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "services:library-expo-visitor-440000",
+          "expected": [
+            "文化学习"
+          ],
+          "predicted": []
+        },
+        {
+          "entity_id": "products:kleardata-jd-product-10105892489086",
+          "expected": [
+            "收藏展示",
+            "礼赠分享"
+          ],
           "predicted": [
-            "娱乐观赏",
-            "社交参与"
+            "收藏展示"
           ]
         },
         {
-          "entity_id": "services:hangzhou-city-hotels",
+          "entity_id": "products:kleardata-jd-product-10105921981231",
           "expected": [
-            "住宿出行"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "services:hangzhou-lodging-facilities",
-          "expected": [
-            "住宿出行"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "services:hangzhou-luxury-hotels",
-          "expected": [
-            "住宿出行"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "services:metro-440300-szmc",
-          "expected": [
-            "住宿出行"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "services:hangzhou-railway-entry",
-          "expected": [
-            "住宿出行"
-          ],
-          "predicted": []
-        },
-        {
-          "entity_id": "products:kleardata-jd-product-10025624136835",
-          "expected": [
-            "收藏展示"
-          ],
-          "predicted": [
             "收藏展示",
             "礼赠分享"
+          ],
+          "predicted": [
+            "收藏展示"
           ]
         }
       ]
     },
     "samples": {
-      "train": 170,
-      "validation": 56,
+      "train": 301,
+      "validation": 85,
       "test": 74
     }
   },
@@ -1580,7 +1780,7 @@
       "similar": {
         "pairs": 84,
         "retrieved": 67,
-        "shared_general": 50
+        "shared_general": 59
       },
       "same": {
         "pairs": 5,
@@ -1590,12 +1790,12 @@
       "related": {
         "pairs": 14,
         "retrieved": 12,
-        "shared_general": 5
+        "shared_general": 7
       },
       "unrelated": {
         "pairs": 10,
         "retrieved": 1,
-        "shared_general": 1
+        "shared_general": 0
       }
     },
     "identity_test_after_retrieval": {
@@ -1611,238 +1811,249 @@
     "by_domain": {
       "products": {
         "identity_groups": 0,
-        "general_groups": 1050,
-        "specific_with_parents": 11672,
-        "multiple_parents": 1141,
+        "general_groups": 1158,
+        "specific_with_parents": 18955,
+        "multiple_parents": 9137,
+        "group_evidence": {
+          "graph": 1021,
+          "function": 137
+        },
         "median_topic_support": 1.0,
-        "median_internal_edge": 0.6603854236102873,
+        "median_internal_edge": 0.6636669817816447,
         "median_members": 8.0,
-        "largest_members": 104,
+        "largest_members": 811,
         "review_sample": [
           {
-            "id": "eco:products:g:7533b6a63b24899dd364",
-            "name": "礼盒",
-            "category": "其他糕点/点心",
-            "support": 1.0,
-            "size": 5,
-            "examples": [
-              {
-                "id": "products:kleardata-douyin-product-3738510270218240489",
-                "name": "北京稻香村【百宝心意】 37味38块（2kg）北京特产限定礼盒节日送礼"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3654695614677150325",
-                "name": "北京稻香村【糖醇礼盒】9味23块送长辈送父母"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3818482277852250295",
-                "name": "北京稻香村【岁月知甜】13味26块礼盒北京特产礼盒节日送父母"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3821302570316595313",
-                "name": "北京稻香村【京味端阳】端午限定礼盒北京特产礼盒节日送父母"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3655964278818785536",
-                "name": "百草味纯坚果礼盒坚果大礼包混合干果整箱开心果礼盒装送长辈送礼"
-              }
-            ]
-          },
-          {
-            "id": "eco:products:g:fa23cf88fe0b7754a4c0",
-            "name": "零食盒子",
-            "category": "其他零食",
-            "support": 1.0,
-            "size": 28,
-            "examples": [
-              {
-                "id": "products:kleardata-douyin-product-3831510406170542863",
-                "name": "【叶嘟嘟16日】零食盒子（满39飞）"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3828573149063151833",
-                "name": "【3日】零食盒子（满39飞）"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3828768760983060874",
-                "name": "【9日】零食盒子（满39飞）"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3830786066537906266",
-                "name": "【25日】零食盒子（满39飞）"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3828771413242806324",
-                "name": "【5日】零食盒子（满39飞）"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3830786609851269145",
-                "name": "【22日】零食盒子（满39飞）"
-              }
-            ]
-          },
-          {
-            "id": "eco:products:g:dc6fd1104ac31fe86edf",
-            "name": "辣碧根果仁",
-            "category": "长寿果/碧根果",
-            "support": 0.9,
-            "size": 15,
-            "examples": [
-              {
-                "id": "products:kleardata-douyin-product-3832973976557191381",
-                "name": "新货麻辣碧根果仁500g川渝风味大颗净重无壳长寿果仁休闲坚果零食"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3833896262869057888",
-                "name": "【川渝风味】麻辣碧根果仁麻辣鲜香下酒长寿果坚果仁办公休闲零食"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3834835037375823943",
-                "name": "花椒味碧根果仁 香辣碧根果仁风味坚果仁"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3829122170211139700",
-                "name": "新货麻辣碧根果仁辣味碧根果麻辣咸香长寿果零食干果坚果"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3840251862846668992",
-                "name": "素十记2026新货麻辣碧根果仁无壳完整果仁"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3809088879517106379",
-                "name": "碧根果仁/麻辣碧根果仁（散称）"
-              }
-            ]
-          },
-          {
-            "id": "eco:products:g:bc4c484455dfb0bff1f9",
-            "name": "库洛米",
-            "category": "毛绒/玩偶/公仔/布艺类玩具",
-            "support": 1.0,
-            "size": 14,
-            "examples": [
-              {
-                "id": "products:kleardata-jd-product-100193585913",
-                "name": "KUROMI三丽鸥库洛米毛绒玩偶草莓书包挂件钥匙扣七夕情人节送女友礼物"
-              },
-              {
-                "id": "products:kleardata-tmall-product-764772230445",
-                "name": "正版三丽鸥美乐蒂库洛米玉桂狗公仔玩偶粉色布娃娃新年毛绒玩具女"
-              },
-              {
-                "id": "products:kleardata-tmall-product-693567379304",
-                "name": "正版三丽鸥制服库洛米公仔毛绒玩具穿衣库洛米生日礼物送朋友闺蜜"
-              },
-              {
-                "id": "products:kleardata-tmall-product-696143262778",
-                "name": "【特价】三丽鸥库洛米公仔玩偶赛博朋克KT猫玉桂狗美乐蒂毛绒娃娃"
-              },
-              {
-                "id": "products:kleardata-jd-product-10117308350215",
-                "name": "库洛米慢回弹捏捏乐美乐蒂玉桂狗解压玩具儿童减压神器女孩发泄球 【库洛米美乐蒂玉桂狗】"
-              },
-              {
-                "id": "products:kleardata-tmall-product-737516483550",
-                "name": "黑暗库洛米公仔大号玩偶可爱美乐蒂毛绒玩具睡觉抱枕娃娃生日礼物"
-              }
-            ]
-          },
-          {
-            "id": "eco:products:g:7511f36c4456e31bb45d",
-            "name": "绿豆饼",
-            "category": "其他零食",
-            "support": 1.0,
-            "size": 12,
-            "examples": [
-              {
-                "id": "products:kleardata-tmall-product-1018076084681",
-                "name": "哈基米南北绿豆饼传统老式绿豆糕冰皮绿豆饼冰淇淋独立包装哈吉米"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3806516067271049345",
-                "name": "绿豆饼/ 鲜小豆饼【安徽黄淮正宗特产】皖北苏北蚌埠淮南阜阳徐州"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3822205855667978559",
-                "name": "绿豆泡泡非遗工坊冰皮绿豆饼0蔗糖零食冰淇淋脱皮绿豆糕a"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3538355188773586913",
-                "name": "【白乡佬糕点】绿豆饼"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3699987447959126104",
-                "name": "安徽特产精选绿豆饼子小豆饼新鲜正宗手工黄豆饼金钱饼食用批发"
-              },
-              {
-                "id": "products:kleardata-tmall-product-1004791194997",
-                "name": "哈基米南北绿豆饼糕点学生早餐代餐夜宵点心充饥解馋休闲零食批发"
-              }
-            ]
-          },
-          {
-            "id": "eco:products:g:f4c55953ddd0506648cc",
-            "name": "独立包装非油炸",
-            "category": "核桃仁",
-            "support": 1.0,
-            "size": 7,
-            "examples": [
-              {
-                "id": "products:kleardata-douyin-product-3819822713648842411",
-                "name": "天子乐去皮蜂蜜核桃仁新货独立包装非油炸低温烘烤休闲坚果零食"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3818564887437770954",
-                "name": "天子乐去皮蜂蜜核桃仁新货独立包装非油炸低温烘烤休闲坚果零食"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3831124904879718892",
-                "name": "【花生大掌柜】新疆185纸皮去皮蜂蜜核桃仁新货独立包装非油炸"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3830250593654538583",
-                "name": "【添加5%蜂蜜】185纸皮去皮核桃仁新货独立包装非油炸低温烘烤酥"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3826310268200289225",
-                "name": "【拍一发二】去皮蜂蜜核桃仁独立包装非油炸低温烘烤酥脆休闲坚果零"
-              },
-              {
-                "id": "products:kleardata-douyin-product-3822036614503334133",
-                "name": "楼兰蜜语去皮蜂蜜核桃仁新货独立包装非油炸低温烘烤休闲坚果零食"
-              }
-            ]
-          },
-          {
-            "id": "eco:products:g:83c85a4f8f587ddb9f2b",
-            "name": "麻花",
-            "category": "其他零食",
+            "id": "eco:products:g:e7df3813a47ed111bfab",
+            "name": "用链接",
+            "category": "瓜子",
+            "basis": "graph",
             "support": 1.0,
             "size": 9,
             "examples": [
               {
-                "id": "products:kleardata-douyin-product-3788864576578256949",
-                "name": "【天津特产】正宗天津麻花夹心手工特产大麻花传统糕点办公室零食"
+                "id": "products:kleardata-douyin-product-3790888133139235009",
+                "name": "在香港万宁 5号通用链接（251-300）坚果南瓜子（ 付款后叫主播出单）"
               },
               {
-                "id": "products:kleardata-douyin-product-3692736750742012265",
-                "name": "无蔗糖五仁大麻花老式传统手工特产 400g/袋 老肥发面 越嚼越香"
+                "id": "products:kleardata-douyin-product-3790896295691026561",
+                "name": "香港零食 2号通用链接（101-150）坚果南瓜子 （按主播提示去拍）"
               },
               {
-                "id": "products:kleardata-douyin-product-3715913453005832535",
-                "name": "湖北传统糕点小吃纯手工老式麻花新鲜日期独立包装"
+                "id": "products:kleardata-douyin-product-3818167298028601614",
+                "name": "常用链接 伏牛山野货核桃"
               },
               {
-                "id": "products:kleardata-douyin-product-3748381539575136280",
-                "name": "陕西手工大麻花400g*2袋五香花椒酥脆麻花传统手工制作休闲零食"
+                "id": "products:kleardata-douyin-product-3824101454432567628",
+                "name": "临期零食超级大礼包-解馋看剧小零食(直播专用链接,介意勿拍)"
               },
               {
-                "id": "products:kleardata-douyin-product-3819306576506912821",
-                "name": "东北老式麻花 （微甜）"
+                "id": "products:kleardata-douyin-product-3790862498459156803",
+                "name": "在香港万宁 3号通用链接（151-200）坚果南瓜子（付款后叫主播出单））"
               },
               {
-                "id": "products:kleardata-douyin-product-3679692795637006402",
-                "name": "稷山麻花山西特产纯手工椒叶鲜香酥脆现炸美味麻花10根"
+                "id": "products:kleardata-douyin-product-3634437520487536177",
+                "name": "【旺客】云南土特产，通用链接，乌灵500克"
+              }
+            ]
+          },
+          {
+            "id": "eco:products:g:6ad491417d7912e1bffd",
+            "name": "扑克",
+            "category": "扑克/德州/掼蛋/花切",
+            "basis": "graph",
+            "support": 0.8,
+            "size": 5,
+            "examples": [
+              {
+                "id": "products:kleardata-tmall-product-1000402843797",
+                "name": "筹码卡片麻将棋牌室专用打牌用的定制麻雀防水筹码卡加厚磨砂套装"
+              },
+              {
+                "id": "products:kleardata-tmall-product-638274722756",
+                "name": "bicycle单车扑克牌 主题收藏花切纸牌 美国进口 雀笼"
+              },
+              {
+                "id": "products:kleardata-tmall-product-1000323324544",
+                "name": "望道802双色扑克牌整箱批发加厚加硬纸牌100副棋牌室聚会游戏卡牌"
+              },
+              {
+                "id": "products:kleardata-tmall-product-1000222801955",
+                "name": "《斩神之凡尘神域》官方正版收藏周边礼盒 金属怀表收藏骰扑克牌"
+              },
+              {
+                "id": "products:kleardata-tmall-product-1000371752649",
+                "name": "掼蛋壹号掼蛋专用pvc塑料扑克牌防水防折比赛高档耐用计记分铁盒"
+              }
+            ]
+          },
+          {
+            "id": "eco:products:g:e255ec7dd04a777bd21b",
+            "name": "其他糕点",
+            "category": "其他糕点/点心",
+            "basis": "graph",
+            "support": 0.933,
+            "size": 54,
+            "examples": [
+              {
+                "id": "products:kleardata-douyin-product-3704369313382269371",
+                "name": "安居尔牛乳的小馕 现烤现发 偏软口感 480克/盒 16个"
+              },
+              {
+                "id": "products:kleardata-douyin-product-3781225229716684843",
+                "name": "【Bway】夏威夷果可可脆"
+              },
+              {
+                "id": "products:kleardata-douyin-product-3606462218163635959",
+                "name": "ANJUR 安居尔奶皮子干果面包 450克/盒 9粒装 25天保质期"
+              },
+              {
+                "id": "products:kleardata-douyin-product-3791796690378424329",
+                "name": "【短保21天】新疆牛乳小馕350g/袋传统糕点特产小吃早餐馕饼"
+              },
+              {
+                "id": "products:kleardata-douyin-product-3825747659545772513",
+                "name": "【Bway】黄精九黑糕 血糯米核桃糕 组合"
+              },
+              {
+                "id": "products:kleardata-douyin-product-3770652899424731213",
+                "name": "【卡仕伽】开心果肉松苔苔卷&奇亚籽芝士苔苔卷Y"
+              }
+            ]
+          },
+          {
+            "id": "eco:products:g:c981ced6de6f30764a07",
+            "name": "王者荣耀",
+            "category": "卡通/动漫周边",
+            "basis": "graph",
+            "support": 0.967,
+            "size": 30,
+            "examples": [
+              {
+                "id": "products:kleardata-jd-product-10168209722846",
+                "name": "王者荣耀周边诸葛亮天机白泽韩信群星魔术团永曜之星辉光之辰白鹤梁神女 诸葛亮-天机白泽"
+              },
+              {
+                "id": "products:kleardata-jd-product-10165946815661",
+                "name": "王者荣耀周边孙悟空至尊宝大圣娶亲露娜一生所爱芈月白晶晶一个 诸葛亮-天机白泽"
+              },
+              {
+                "id": "products:kleardata-jd-product-10168699342187",
+                "name": "王者荣耀周边诸葛亮天机白泽韩信群星魔术团永曜之星辉光之辰白鹤梁神女 后羿辉光之辰"
+              },
+              {
+                "id": "products:kleardata-jd-product-10165948606319",
+                "name": "王者荣耀周边诸葛亮天机白泽韩信群星魔术团永曜之星辉光之辰白鹤梁神女 诸葛亮-天机白泽"
+              },
+              {
+                "id": "products:kleardata-jd-product-10168209702742",
+                "name": "王者荣耀周边诸葛亮天机白泽韩信群星魔术团永曜之星辉光之辰白鹤梁神女 诸葛亮-天机白泽"
+              },
+              {
+                "id": "products:kleardata-jd-product-10165989691850",
+                "name": "王者荣耀周边诸葛亮天机白泽韩信群星魔术团永曜之星辉光之辰白鹤梁神女 狸尾假日联动天幕"
+              }
+            ]
+          },
+          {
+            "id": "eco:products:g:ab39d2cfaf35a44ce9e3",
+            "name": "仁坚果巧克力豆烘焙",
+            "category": "巧克力",
+            "basis": "graph",
+            "support": 1.0,
+            "size": 6,
+            "examples": [
+              {
+                "id": "products:kleardata-jd-product-10111140876993",
+                "name": "澳德斯澳德斯巧克力 手工纯可可脂黑原味杏仁坚果巧克力豆烘焙休闲零食 原味 袋装 500g 混装【杏仁酸"
+              },
+              {
+                "id": "products:kleardata-jd-product-10111140876986",
+                "name": "澳德斯澳德斯巧克力 手工纯可可脂黑原味杏仁坚果巧克力豆烘焙休闲零食 原味 袋装 300g 【纯巧无夹心"
+              },
+              {
+                "id": "products:kleardata-jd-product-10111140876989",
+                "name": "澳德斯澳德斯巧克力 手工纯可可脂黑原味杏仁坚果巧克力豆烘焙休闲零食 袋装 500g 杏仁夹心圆形"
+              },
+              {
+                "id": "products:kleardata-jd-product-10111140876987",
+                "name": "澳德斯澳德斯巧克力 手工纯可可脂黑原味杏仁坚果巧克力豆烘焙休闲零食 原味 袋装 500g 方形"
+              },
+              {
+                "id": "products:kleardata-jd-product-10111140876988",
+                "name": "澳德斯澳德斯巧克力 手工纯可可脂黑原味杏仁坚果巧克力豆烘焙休闲零食 袋装 300g 杏仁【夹整颗杏仁】"
+              },
+              {
+                "id": "products:kleardata-jd-product-10111140876991",
+                "name": "澳德斯澳德斯巧克力 手工纯可可脂黑原味杏仁坚果巧克力豆烘焙休闲零食 袋装 300g 酸奶【奶味白巧】"
+              }
+            ]
+          },
+          {
+            "id": "eco:products:g:6ab42a1e51d5385aaa9f",
+            "name": "内外穿不易滑轻便凉",
+            "category": "室内凉拖",
+            "basis": "graph",
+            "support": 1.0,
+            "size": 9,
+            "examples": [
+              {
+                "id": "products:kleardata-jd-product-100103707038",
+                "name": "回力运动拖鞋男居家浴室内外穿不易滑轻便凉拖鞋HL39561白蓝色44-45码"
+              },
+              {
+                "id": "products:kleardata-jd-product-100103707010",
+                "name": "回力运动拖鞋男居家浴室内外穿不易滑轻便凉拖鞋HL39561白黑色46-47码"
+              },
+              {
+                "id": "products:kleardata-jd-product-100103707036",
+                "name": "回力运动拖鞋男居家浴室内外穿不易滑轻便凉拖鞋HL39561白黑色40-41码"
+              },
+              {
+                "id": "products:kleardata-jd-product-100103707044",
+                "name": "回力运动拖鞋男居家浴室内外穿不易滑轻便凉拖鞋HL39561白黑色44-45码"
+              },
+              {
+                "id": "products:kleardata-jd-product-100103707016",
+                "name": "回力运动拖鞋男居家浴室内外穿不易滑轻便凉拖鞋HL39561卡其棕46-47码"
+              },
+              {
+                "id": "products:kleardata-jd-product-100103707048",
+                "name": "回力运动拖鞋男居家浴室内外穿不易滑轻便凉拖鞋HL39561卡其棕44-45码"
+              }
+            ]
+          },
+          {
+            "id": "eco:products:g:dc7f9544023b680e4eb2",
+            "name": "恋与深空",
+            "category": "T恤",
+            "basis": "graph",
+            "support": 1.0,
+            "size": 6,
+            "examples": [
+              {
+                "id": "products:kleardata-tmall-product-1000333306501",
+                "name": "叠纸正版恋与深空心语倾诉夏以昼秦彻沈星回祁煜黎深吧唧周边小卡"
+              },
+              {
+                "id": "products:kleardata-tmall-product-811842449559",
+                "name": "恋与深空周边短袖Q版卡通祁煜沈星回黎深秦彻痛衣女生同人衣服T恤"
+              },
+              {
+                "id": "products:kleardata-tmall-product-853185212872",
+                "name": "恋与深空周边涂鸦叽纯棉T恤黎深秦彻祁煜梅菲斯特短袖男女纯棉夏"
+              },
+              {
+                "id": "products:kleardata-tmall-product-897711189194",
+                "name": "正版恋与深空吧唧周边挂件镭射沈星回祁煜夏以昼黎深秦彻官谷子tl"
+              },
+              {
+                "id": "products:kleardata-tmall-product-903129198375",
+                "name": "恋与深空吧唧徽章双闪万象遇你夏以昼秦彻祁煜沈星回胸针大号胸章"
+              },
+              {
+                "id": "products:kleardata-tmall-product-847939524760",
+                "name": "恋与深空周边钥匙扣Q版表情包沈星回黎深秦彻情侣书包挂件礼物"
               }
             ]
           }
@@ -1850,238 +2061,253 @@
       },
       "games": {
         "identity_groups": 0,
-        "general_groups": 338,
-        "specific_with_parents": 5727,
-        "multiple_parents": 300,
-        "median_topic_support": 0.9166666666666666,
-        "median_internal_edge": 0.6345449443955434,
+        "general_groups": 264,
+        "specific_with_parents": 7385,
+        "multiple_parents": 666,
+        "group_evidence": {
+          "graph": 257,
+          "function": 7
+        },
+        "median_topic_support": 0.8666666666666667,
+        "median_internal_edge": 0.6504323327541351,
         "median_members": 11.0,
-        "largest_members": 797,
+        "largest_members": 1520,
         "review_sample": [
           {
-            "id": "eco:games:g:cdeafc12d917feb8831b",
-            "name": "Doki Doki",
+            "id": "eco:games:g:7e7ff319aba307bf4f50",
+            "name": "Bullet Hell",
             "category": "游戏",
-            "support": 0.846,
-            "size": 13,
-            "examples": [
-              {
-                "id": "games:steam-3341010",
-                "name": "DokiDoki Hanetsuki VR: Paddle & Ink"
-              },
-              {
-                "id": "games:steam-3907380",
-                "name": "The Prince of Tennis Doki Doki Survival ~eternal passion! Tie break ♡ game~"
-              },
-              {
-                "id": "games:steam-698780",
-                "name": "Doki Doki Literature Club!"
-              },
-              {
-                "id": "games:steam-4013450",
-                "name": "Doki Doki: School of Muscular Finance"
-              },
-              {
-                "id": "games:steam-2844700",
-                "name": "Doki Doki AI Interrogation"
-              },
-              {
-                "id": "games:steam-1388880",
-                "name": "Doki Doki Literature Club Plus!"
-              }
-            ]
-          },
-          {
-            "id": "eco:games:g:f2490b08c34f1ccb9398",
-            "name": "Pizza Delivery",
-            "category": "游戏",
-            "support": 0.875,
-            "size": 8,
-            "examples": [
-              {
-                "id": "games:steam-3415450",
-                "name": "A Pizza Delivery"
-              },
-              {
-                "id": "games:steam-1996780",
-                "name": "Pizza Delivery Bagel"
-              },
-              {
-                "id": "games:steam-3226760",
-                "name": "Pizza Delivery in a Storm"
-              },
-              {
-                "id": "games:steam-3854890",
-                "name": "Impossible Pizza Delivery"
-              },
-              {
-                "id": "games:steam-793850",
-                "name": "Pizza Delivery 3000"
-              },
-              {
-                "id": "games:steam-2683610",
-                "name": "Pizza Delivery [zebaxx]"
-              }
-            ]
-          },
-          {
-            "id": "eco:games:g:6263ae6104fd9a47d475",
-            "name": "Lewd Idol Project Vol",
-            "category": "Adventure / Casual / Indie / Simulation",
-            "support": 1.0,
-            "size": 6,
-            "examples": [
-              {
-                "id": "games:steam-3171240",
-                "name": "LIP! Lewd Idol Project Vol. 3 - Hot Springs and Beach Episodes"
-              },
-              {
-                "id": "games:steam-2335050",
-                "name": "LIP! Lewd Idol Project Vol. 3"
-              },
-              {
-                "id": "games:steam-1604800",
-                "name": "LIP! Lewd Idol Project Vol. 1"
-              },
-              {
-                "id": "games:steam-1887630",
-                "name": "LIP! Lewd Idol Project Vol. 2"
-              },
-              {
-                "id": "games:steam-1831050",
-                "name": "LIP! Lewd Idol Project Vol. 1 - Hot Springs and Beach Episodes"
-              },
-              {
-                "id": "games:steam-2325570",
-                "name": "LIP! Lewd Idol Project Vol. 2 - Hot Springs and Beach Episodes"
-              }
-            ]
-          },
-          {
-            "id": "eco:games:g:ca1298a2c1b12842c18b",
-            "name": "Sports",
-            "category": "游戏",
-            "support": 0.854,
-            "size": 797,
-            "examples": [
-              {
-                "id": "games:steam-3617730",
-                "name": "Funny Volleyball"
-              },
-              {
-                "id": "games:steam-2723540",
-                "name": "Bully Ball Soccer"
-              },
-              {
-                "id": "games:steam-3212050",
-                "name": "Putt in Parks"
-              },
-              {
-                "id": "games:steam-1038250",
-                "name": "DIRT 5"
-              },
-              {
-                "id": "games:steam-4293900",
-                "name": "Wingsuit: Romsdalen"
-              },
-              {
-                "id": "games:steam-2492420",
-                "name": "Live Cycling Manager 2023"
-              }
-            ]
-          },
-          {
-            "id": "eco:games:g:b02de9a789af01a94836",
-            "name": "Gaslamp Cases",
-            "category": "Casual",
-            "support": 0.818,
-            "size": 9,
-            "examples": [
-              {
-                "id": "games:steam-4791330",
-                "name": "Gaslamp Cases 6: Haunted Waters"
-              },
-              {
-                "id": "games:steam-2403450",
-                "name": "Gaslamp Cases 5 - The dreadful City"
-              },
-              {
-                "id": "games:steam-1588510",
-                "name": "Gaslamp Cases: The deadly Machine"
-              },
-              {
-                "id": "games:steam-1798160",
-                "name": "Gaslamp Cases 2"
-              },
-              {
-                "id": "games:steam-3636900",
-                "name": "Gaslamp Cases 4: The Arcane Village"
-              },
-              {
-                "id": "games:steam-4934680",
-                "name": "Gaslamp Cases 9: The Ghost of Autmaton City"
-              }
-            ]
-          },
-          {
-            "id": "eco:games:g:9d7606af13e0f0b3fef2",
-            "name": "A Mystic Journey",
-            "category": "Casual / Indie",
-            "support": 1.0,
+            "basis": "graph",
+            "support": 0.778,
             "size": 11,
             "examples": [
               {
-                "id": "games:steam-4501700",
-                "name": "A Mystic Journey With : Marina"
+                "id": "games:steam-3604870",
+                "name": "Cyber Sentinel: Bullet Hell Breach"
               },
               {
-                "id": "games:steam-4424000",
-                "name": "A Mystic Journey With : Umbra"
+                "id": "games:steam-3348300",
+                "name": "Bullet Hell Game Anthology"
               },
               {
-                "id": "games:steam-4655100",
-                "name": "A Mystic Journey With : Olea"
+                "id": "games:steam-2501550",
+                "name": "Bullet Hell Monday: Finale"
               },
               {
-                "id": "games:steam-4318050",
-                "name": "A Mystic Journey With : Zephyr"
+                "id": "games:steam-2335920",
+                "name": "Brutal Bullet Hell RPG"
               },
               {
-                "id": "games:steam-4024560",
-                "name": "A Mystic Journey With : Aria"
+                "id": "games:steam-2003660",
+                "name": "Bullet Hell Monday"
               },
               {
-                "id": "games:steam-5025890",
-                "name": "A Mystic Journey With : Solara"
+                "id": "games:steam-3750800",
+                "name": "The Bullet Hell"
               }
             ]
           },
           {
-            "id": "eco:games:g:61fa8318f99029910a92",
-            "name": "战斗",
-            "category": "游戏",
-            "support": 1.0,
-            "size": 5,
+            "id": "eco:games:g:fb44db4b824510500bc1",
+            "name": "Mortadelo y Filem",
+            "category": "Adventure",
+            "basis": "graph",
+            "support": 0.875,
+            "size": 7,
             "examples": [
               {
-                "id": "games:steam-1674370",
-                "name": "战斗俄罗斯方块"
+                "id": "games:steam-2654940",
+                "name": "Mortadelo y Filemón: Dos vaqueros chapuceros"
               },
               {
-                "id": "games:steam-2553160",
-                "name": "只管战斗 Unorthodox game"
+                "id": "games:steam-3008070",
+                "name": "Mortadelo y Filemón: Una aventura de cine - Edición original"
               },
               {
-                "id": "games:steam-4000170",
-                "name": "无言战斗"
+                "id": "games:steam-2654970",
+                "name": "Mortadelo y Filemón: Mamelucos a la Romana"
               },
               {
-                "id": "games:steam-3525430",
-                "name": "研究生战斗"
+                "id": "games:steam-2654980",
+                "name": "Mortadelo y Filemón: Terror, Espanto y Pavor"
               },
               {
-                "id": "games:steam-1493050",
-                "name": "Forest Battle 森林战斗"
+                "id": "games:steam-2654930",
+                "name": "Mortadelo y Filemón: Balones y Patadones"
+              },
+              {
+                "id": "games:steam-2654950",
+                "name": "Mortadelo y Filemón: El escarabajo de Cleopatra"
+              }
+            ]
+          },
+          {
+            "id": "eco:games:g:ddbc3a71fce44ad69323",
+            "name": "s Adventure",
+            "category": "游戏",
+            "basis": "graph",
+            "support": 0.833,
+            "size": 8,
+            "examples": [
+              {
+                "id": "games:steam-2745900",
+                "name": "Pepa's Adventure"
+              },
+              {
+                "id": "games:steam-2581560",
+                "name": "Brownie's Adventure"
+              },
+              {
+                "id": "games:steam-1935830",
+                "name": "Stoney's Adventure"
+              },
+              {
+                "id": "games:steam-1327440",
+                "name": "Flewfie's Adventure"
+              },
+              {
+                "id": "games:steam-4819360",
+                "name": "Marie's Adventure"
+              },
+              {
+                "id": "games:steam-2074580",
+                "name": "Millie's Adventure"
+              }
+            ]
+          },
+          {
+            "id": "eco:games:g:bb2beb50a29833db8e08",
+            "name": "Goth Girlfriend",
+            "category": "Indie / Simulation",
+            "basis": "graph",
+            "support": 0.857,
+            "size": 9,
+            "examples": [
+              {
+                "id": "games:steam-3917780",
+                "name": "Simping for My Hot Goth Girlfriend"
+              },
+              {
+                "id": "games:steam-4310030",
+                "name": "My Goth Girlfriend NTR"
+              },
+              {
+                "id": "games:steam-3843350",
+                "name": "Dominated by: Yandere Goth Girlfriend 4"
+              },
+              {
+                "id": "games:steam-3946940",
+                "name": "My Giant Goth Girlfriend Is a Sadist"
+              },
+              {
+                "id": "games:steam-3467280",
+                "name": "Dominated By: Yandere Goth Girlfriend"
+              },
+              {
+                "id": "games:steam-3902860",
+                "name": "Dominated by: Yandere Goth Girlfriend 5"
+              }
+            ]
+          },
+          {
+            "id": "eco:games:g:7e32620d05780cfe956d",
+            "name": "Don't Look",
+            "category": "游戏",
+            "basis": "graph",
+            "support": 0.889,
+            "size": 8,
+            "examples": [
+              {
+                "id": "games:steam-1377140",
+                "name": "Don't Look"
+              },
+              {
+                "id": "games:steam-3721080",
+                "name": "Don't Look Behind"
+              },
+              {
+                "id": "games:steam-3241480",
+                "name": "Don't Look Back"
+              },
+              {
+                "id": "games:steam-1557580",
+                "name": "DON'T LOOK AWAY"
+              },
+              {
+                "id": "games:steam-2702190",
+                "name": "BACKROOMS: DON'T LOOK AWAY"
+              },
+              {
+                "id": "games:steam-3976990",
+                "name": "DON'T LOOK AT GRANDMA"
+              }
+            ]
+          },
+          {
+            "id": "eco:games:g:f4679fc73cb977f626dd",
+            "name": "Midnight Scenes",
+            "category": "Adventure / Indie",
+            "basis": "graph",
+            "support": 0.714,
+            "size": 6,
+            "examples": [
+              {
+                "id": "games:steam-4113480",
+                "name": "Midnight Scenes: Among Graves"
+              },
+              {
+                "id": "games:steam-2485750",
+                "name": "Midnight Scenes: A Safe Place"
+              },
+              {
+                "id": "games:steam-1279700",
+                "name": "Midnight Scenes: The Highway"
+              },
+              {
+                "id": "games:steam-2197760",
+                "name": "Midnight Scenes: From the Woods"
+              },
+              {
+                "id": "games:steam-1771070",
+                "name": "Midnight Scenes: The Nanny"
+              },
+              {
+                "id": "games:steam-1382730",
+                "name": "Midnight Scenes: The Goodbye Note"
+              }
+            ]
+          },
+          {
+            "id": "eco:games:g:8eea331cce309aead552",
+            "name": "CPC/Spectrum",
+            "category": "游戏",
+            "basis": "graph",
+            "support": 0.913,
+            "size": 21,
+            "examples": [
+              {
+                "id": "games:steam-2363510",
+                "name": "Super Scramble Simulator (Amiga/C64/CPC/Spectrum)"
+              },
+              {
+                "id": "games:steam-2283050",
+                "name": "Avenger (C64/CPC/Spectrum)"
+              },
+              {
+                "id": "games:steam-2380300",
+                "name": "Super Cars (Amiga/C64/CPC/Spectrum)"
+              },
+              {
+                "id": "games:steam-2062610",
+                "name": "Phantom Club (CPC/Spectrum)"
+              },
+              {
+                "id": "games:steam-2061280",
+                "name": "Monty on the Run (CPC/Spectrum)"
+              },
+              {
+                "id": "games:steam-2122470",
+                "name": "Grumpy Gumphrey: Supersleuth (CPC/Spectrum)"
               }
             ]
           }
@@ -2089,206 +2315,189 @@
       },
       "movies": {
         "identity_groups": 1,
-        "general_groups": 8,
-        "specific_with_parents": 46,
+        "general_groups": 57,
+        "specific_with_parents": 241,
         "multiple_parents": 0,
+        "group_evidence": {
+          "series": 49,
+          "graph": 8
+        },
         "median_topic_support": 1.0,
-        "median_internal_edge": 0.6986257910728455,
-        "median_members": 4.5,
+        "median_internal_edge": 0.713807225227356,
+        "median_members": 3.0,
         "largest_members": 12,
         "review_sample": [
           {
-            "id": "eco:movies:g:3db3ae58f93a612bd0e5",
-            "name": "赛尔号",
+            "id": "eco:movies:g:ae8a6af4d386271ab553",
+            "name": "大闹天宫",
             "category": "电影",
-            "support": 1.0,
-            "size": 6,
-            "examples": [
-              {
-                "id": "movies:endata-96",
-                "name": "赛尔号之寻找凤凰神兽"
-              },
-              {
-                "id": "movies:endata-34193",
-                "name": "赛尔号大电影6：圣者无敌"
-              },
-              {
-                "id": "movies:endata-2894",
-                "name": "赛尔号大电影3之战神联盟"
-              },
-              {
-                "id": "movies:endata-36789",
-                "name": "赛尔号大电影7：疯狂机器城"
-              },
-              {
-                "id": "movies:endata-843",
-                "name": "赛尔号2：雷伊与迈尔斯"
-              },
-              {
-                "id": "movies:endata-5595",
-                "name": "赛尔号5：雷神崛起"
-              }
-            ]
-          },
-          {
-            "id": "eco:movies:g:c9185c0ccf6c13d114d0",
-            "name": "唐人街探案",
-            "category": "电影",
+            "basis": "series",
             "support": 1.0,
             "size": 3,
             "examples": [
               {
-                "id": "movies:endata-15955",
-                "name": "唐人街探案"
+                "id": "movies:endata-28180",
+                "name": "大闹天宫"
               },
               {
-                "id": "movies:endata-34842",
-                "name": "唐人街探案2"
+                "id": "movies:endata-36250",
+                "name": "大闹天宫（京剧）"
               },
               {
-                "id": "movies:endata-37208",
-                "name": "唐人街探案3"
+                "id": "movies:endata-690",
+                "name": "大闹天宫（动画版）"
               }
             ]
           },
           {
-            "id": "eco:movies:g:e88347106a3c1fd7b928",
-            "name": "熊出没",
+            "id": "eco:movies:g:c12f013b144c99af95f5",
+            "name": "海底小纵队",
             "category": "电影",
+            "basis": "series",
             "support": 1.0,
-            "size": 12,
+            "size": 3,
             "examples": [
               {
-                "id": "movies:endata-35998",
-                "name": "熊出没·原始时代"
+                "id": "movies:endata-38612",
+                "name": "海底小纵队：洞穴大冒险"
               },
               {
-                "id": "movies:endata-41696",
-                "name": "熊出没·年年有熊"
+                "id": "movies:endata-41221",
+                "name": "海底小纵队：海啸大危机"
               },
               {
-                "id": "movies:endata-34849",
-                "name": "熊出没·变形记"
-              },
-              {
-                "id": "movies:endata-39367",
-                "name": "熊出没·伴我“熊芯”"
-              },
-              {
-                "id": "movies:endata-41112",
-                "name": "熊出没·重启未来"
-              },
-              {
-                "id": "movies:endata-3250",
-                "name": "熊出没之夺宝熊兵"
+                "id": "movies:endata-37824",
+                "name": "海底小纵队：火焰之环"
               }
             ]
           },
           {
-            "id": "eco:movies:g:3be424257ce0db011eac",
-            "name": "凌晨两点半",
+            "id": "eco:movies:g:395f8ff9300258bc6a72",
+            "name": "猩球崛起",
             "category": "电影",
+            "basis": "series",
             "support": 1.0,
             "size": 4,
             "examples": [
               {
-                "id": "movies:endata-41736",
-                "name": "凌晨两点半3"
+                "id": "movies:endata-3700",
+                "name": "猩球崛起2：黎明之战"
               },
               {
-                "id": "movies:endata-39484",
-                "name": "凌晨两点半2"
+                "id": "movies:endata-40642",
+                "name": "猩球崛起：新世界"
               },
               {
-                "id": "movies:endata-35013",
-                "name": "凌晨两点半"
+                "id": "movies:endata-34373",
+                "name": "猩球崛起3：终极之战"
               },
               {
-                "id": "movies:endata-41807",
-                "name": "凌晨两点半4"
+                "id": "movies:endata-1784",
+                "name": "猩球崛起"
               }
             ]
           },
           {
-            "id": "eco:movies:g:392db37f12bdc00b1f88",
-            "name": "西安事变",
+            "id": "eco:movies:g:ac9c59f29b17fc697851",
+            "name": "哆啦A梦",
             "category": "电影",
+            "basis": "series",
+            "support": 1.0,
+            "size": 12,
+            "examples": [
+              {
+                "id": "movies:endata-41263",
+                "name": "哆啦A梦：大雄的绘画奇遇记"
+              },
+              {
+                "id": "movies:endata-35248",
+                "name": "哆啦A梦：大雄的金银岛"
+              },
+              {
+                "id": "movies:endata-33956",
+                "name": "哆啦A梦：大雄的南极冰冰凉大冒险"
+              },
+              {
+                "id": "movies:endata-40688",
+                "name": "哆啦A梦：大雄的地球交响乐"
+              },
+              {
+                "id": "movies:endata-39160",
+                "name": "哆啦A梦：大雄的宇宙小战争2021"
+              },
+              {
+                "id": "movies:endata-38588",
+                "name": "哆啦A梦：伴我同行2"
+              }
+            ]
+          },
+          {
+            "id": "eco:movies:g:9c6d6c02c4bbe06bc668",
+            "name": "志愿军",
+            "category": "电影",
+            "basis": "series",
             "support": 1.0,
             "size": 3,
             "examples": [
               {
-                "id": "movies:endata-25433",
-                "name": "西安事变"
+                "id": "movies:endata-41462",
+                "name": "志愿军：浴血和平"
               },
               {
-                "id": "movies:endata-31790",
-                "name": "西安事变（上）"
+                "id": "movies:endata-40916",
+                "name": "志愿军：存亡之战"
               },
               {
-                "id": "movies:endata-25500",
-                "name": "西安事变(下)"
+                "id": "movies:endata-39740",
+                "name": "志愿军：雄兵出击"
               }
             ]
           },
           {
-            "id": "eco:movies:g:d1df733494564e2e8ed0",
-            "name": "忍者神龟",
+            "id": "eco:movies:g:6e1d68a865d0468cf677",
+            "name": "精灵旅社",
             "category": "电影",
+            "basis": "series",
             "support": 1.0,
-            "size": 5,
+            "size": 4,
             "examples": [
               {
-                "id": "movies:endata-39672",
-                "name": "忍者神龟：变种大乱斗"
+                "id": "movies:endata-5814",
+                "name": "精灵旅社2"
               },
               {
-                "id": "movies:endata-39312",
-                "name": "忍者神龟：崛起"
+                "id": "movies:endata-39129",
+                "name": "精灵旅社4：变身大冒险"
               },
               {
-                "id": "movies:endata-1449",
-                "name": "忍者神龟"
+                "id": "movies:endata-3081",
+                "name": "精灵旅社"
               },
               {
-                "id": "movies:endata-33161",
-                "name": "忍者神龟2：破影而出"
-              },
-              {
-                "id": "movies:endata-3838",
-                "name": "忍者神龟：变种时代"
+                "id": "movies:endata-35386",
+                "name": "精灵旅社3：疯狂假期"
               }
             ]
           },
           {
-            "id": "eco:movies:g:e5a11c4258e5f1ba9031",
-            "name": "蜘蛛侠",
+            "id": "eco:movies:g:f64d477f261449c5d741",
+            "name": "飞驰人生",
             "category": "电影",
-            "support": 0.909,
-            "size": 10,
+            "basis": "series",
+            "support": 1.0,
+            "size": 3,
             "examples": [
               {
-                "id": "movies:endata-31770",
-                "name": "蜘蛛侠"
+                "id": "movies:endata-35996",
+                "name": "飞驰人生"
               },
               {
-                "id": "movies:endata-177",
-                "name": "超凡蜘蛛侠"
+                "id": "movies:endata-41697",
+                "name": "飞驰人生3"
               },
               {
-                "id": "movies:endata-34370",
-                "name": "蜘蛛侠：英雄归来"
-              },
-              {
-                "id": "movies:endata-3457",
-                "name": "超凡蜘蛛侠2"
-              },
-              {
-                "id": "movies:endata-36449",
-                "name": "蜘蛛侠：英雄远征"
-              },
-              {
-                "id": "movies:endata-35867",
-                "name": "蜘蛛侠：平行宇宙"
+                "id": "movies:endata-40547",
+                "name": "飞驰人生2"
               }
             ]
           }
@@ -2296,44 +2505,172 @@
       },
       "tourism": {
         "identity_groups": 0,
-        "general_groups": 1,
-        "specific_with_parents": 20,
+        "general_groups": 5,
+        "specific_with_parents": 54,
         "multiple_parents": 0,
-        "median_topic_support": 0.95,
-        "median_internal_edge": 0.660135273870669,
-        "median_members": 20.0,
-        "largest_members": 20,
+        "group_evidence": {
+          "function": 5
+        },
+        "median_topic_support": 1.0,
+        "median_internal_edge": 0.0,
+        "median_members": 10.0,
+        "largest_members": 18,
         "review_sample": [
           {
-            "id": "eco:tourism:g:d20baf89cef99bb22ed9",
-            "name": "上海景区游览",
-            "category": "景区统计年鉴",
-            "support": 0.95,
-            "size": 20,
+            "id": "eco:tourism:g:fe78a59b310ce99b15f0",
+            "name": "市县接待过夜游客",
+            "category": "市县接待过夜游客",
+            "basis": "function",
+            "support": 1.0,
+            "size": 18,
             "examples": [
               {
-                "id": "tourism:shanghai-scenic-7a4b4a2bc27685ba",
-                "name": "上海震旦博物馆"
+                "id": "tourism:city-469028",
+                "name": "陵水黎族自治县"
               },
+              {
+                "id": "tourism:city-469007",
+                "name": "东方"
+              },
+              {
+                "id": "tourism:city-460400",
+                "name": "儋州"
+              },
+              {
+                "id": "tourism:city-469021",
+                "name": "定安"
+              },
+              {
+                "id": "tourism:city-469022",
+                "name": "屯昌"
+              },
+              {
+                "id": "tourism:city-460200",
+                "name": "三亚"
+              }
+            ]
+          },
+          {
+            "id": "eco:tourism:g:870300280340a3eeafb6",
+            "name": "北京市分区旅游",
+            "category": "北京市分区旅游",
+            "basis": "function",
+            "support": 1.0,
+            "size": 16,
+            "examples": [
+              {
+                "id": "tourism:district-110109",
+                "name": "门头沟区"
+              },
+              {
+                "id": "tourism:district-110114",
+                "name": "昌平区"
+              },
+              {
+                "id": "tourism:district-110116",
+                "name": "怀柔区"
+              },
+              {
+                "id": "tourism:district-110108",
+                "name": "海淀区"
+              },
+              {
+                "id": "tourism:district-110112",
+                "name": "通州区"
+              },
+              {
+                "id": "tourism:district-110111",
+                "name": "房山区"
+              }
+            ]
+          },
+          {
+            "id": "eco:tourism:g:e6ac80073a6d27f5fd4e",
+            "name": "具名景区·景区游览",
+            "category": "具名景区",
+            "basis": "function",
+            "support": 1.0,
+            "size": 7,
+            "examples": [
               {
                 "id": "tourism:shanghai-scenic-64f0d6fd93c0c9d2",
                 "name": "书院人家"
+              },
+              {
+                "id": "tourism:shanghai-scenic-05afd21c84466507",
+                "name": "凌空农艺大观园"
               },
               {
                 "id": "tourism:shanghai-scenic-381861a7fc5af118",
                 "name": "东方明珠广播电视塔"
               },
               {
-                "id": "tourism:shanghai-scenic-c35537f861c5e83f",
-                "name": "上海外滩观光隧道"
+                "id": "tourism:shanghai-scenic-cdc9e515eb4679b5",
+                "name": "上海金茂大厦"
               },
               {
-                "id": "tourism:shanghai-scenic-cac5b3862b8dc642",
-                "name": "南汇桃花村"
+                "id": "tourism:shanghai-scenic-70afba561cd3d0f7",
+                "name": "上海鲜花港"
               },
               {
-                "id": "tourism:shanghai-scenic-cc24f18c05083ea4",
-                "name": "上海野生动物园"
+                "id": "tourism:shanghai-scenic-adde007f9f827d2d",
+                "name": "东方葵园生态农庄"
+              }
+            ]
+          },
+          {
+            "id": "eco:tourism:g:f5f4dd1ca54719a33344",
+            "name": "具名景区·展馆参观",
+            "category": "具名景区",
+            "basis": "function",
+            "support": 1.0,
+            "size": 3,
+            "examples": [
+              {
+                "id": "tourism:shanghai-scenic-b562d54e438221e0",
+                "name": "上海科技馆"
+              },
+              {
+                "id": "tourism:shanghai-scenic-7a4b4a2bc27685ba",
+                "name": "上海震旦博物馆"
+              },
+              {
+                "id": "tourism:shanghai-scenic-9e791bd0f1901ec1",
+                "name": "中国航海博物馆"
+              }
+            ]
+          },
+          {
+            "id": "eco:tourism:g:2badcede157c9cb3a3cf",
+            "name": "4A级及以上景区（区县）",
+            "category": "4A级及以上景区（区县）",
+            "basis": "function",
+            "support": 1.0,
+            "size": 10,
+            "examples": [
+              {
+                "id": "tourism:scenic-4a-320507",
+                "name": "相城区4A级及以上景区"
+              },
+              {
+                "id": "tourism:scenic-4a-suzhou-industrial-park",
+                "name": "苏州工业园区4A级及以上景区"
+              },
+              {
+                "id": "tourism:scenic-4a-320509",
+                "name": "吴江区4A级及以上景区"
+              },
+              {
+                "id": "tourism:scenic-4a-320506",
+                "name": "吴中区4A级及以上景区"
+              },
+              {
+                "id": "tourism:scenic-4a-320505",
+                "name": "高新区、虎丘区4A级及以上景区"
+              },
+              {
+                "id": "tourism:scenic-4a-320508",
+                "name": "姑苏区4A级及以上景区"
               }
             ]
           }
@@ -2341,234 +2678,248 @@
       },
       "events": {
         "identity_groups": 5,
-        "general_groups": 668,
-        "specific_with_parents": 12128,
-        "multiple_parents": 3529,
+        "general_groups": 653,
+        "specific_with_parents": 12003,
+        "multiple_parents": 3458,
+        "group_evidence": {
+          "graph": 653
+        },
         "median_topic_support": 1.0,
-        "median_internal_edge": 0.6700877494061633,
+        "median_internal_edge": 0.6705674373585245,
         "median_members": 13.0,
         "largest_members": 395,
         "review_sample": [
           {
-            "id": "eco:events:g:cdd7b70247ab87606e8f",
-            "name": "日照宇启",
-            "category": "足球赛事",
+            "id": "eco:events:g:d3427abd2901e70aa7fb",
+            "name": "微之翼",
+            "category": "动漫展",
+            "basis": "graph",
+            "support": 1.0,
+            "size": 16,
+            "examples": [
+              {
+                "id": "events:acgn-6374",
+                "name": "微之翼第四届动漫展会"
+              },
+              {
+                "id": "events:acgn-6343",
+                "name": "微之翼春节动漫展会"
+              },
+              {
+                "id": "events:acgn-8863",
+                "name": "微之翼五一动漫展会"
+              },
+              {
+                "id": "events:acgn-6357",
+                "name": "微之翼&N次元第四届动漫盛典嘉年华"
+              },
+              {
+                "id": "events:acgn-10460",
+                "name": "微之翼第三届动漫展会"
+              },
+              {
+                "id": "events:acgn-6328",
+                "name": "微之翼第二届动漫展会"
+              }
+            ]
+          },
+          {
+            "id": "eco:events:g:f9882daeb51f1f8a6e5a",
+            "name": "超级越野",
+            "category": "越野跑组别完赛人数",
+            "basis": "graph",
             "support": 1.0,
             "size": 27,
             "examples": [
               {
-                "id": "events:cfl-cnssdbinakrntv5m6m0nzq50",
-                "name": "中乙 日照宇启－泰安天贶"
+                "id": "events:itra-109970",
+                "name": "古堰画乡·莲都100超级越野赛 100KM"
               },
               {
-                "id": "events:cfl-1i3ip1hn4pxfnwnwjdqnblez8",
-                "name": "中乙 泰安天贶－日照宇启"
+                "id": "events:itra-90635",
+                "name": "翠云山100超级越野挑战赛 Trail Running&SUP Challenge Cuiyunshan"
               },
               {
-                "id": "events:cfl-d6lpcbz5ihq7j0go34w2821w4",
-                "name": "中乙 日照宇启－海口名城"
+                "id": "events:itra-93288",
+                "name": "北京香山后院超级越野赛 22 half distance group"
               },
               {
-                "id": "events:cfl-15thr04zpqmjx5w6ao37zo07o",
-                "name": "中乙 日照宇启－海门珂缔缘"
+                "id": "events:itra-118350",
+                "name": "云和100超级越野赛 45KM Mountain Breeze Category"
               },
               {
-                "id": "events:cfl-1uvlybkoh0r44aas1bum9lmhg",
-                "name": "中乙 日照宇启－湖北青年星"
+                "id": "events:itra-116754",
+                "name": "威海100超级越野赛 20KM"
               },
               {
-                "id": "events:cfl-cyrsixt8jnyiwim0vislzgxsk",
-                "name": "中乙 日照宇启－广西蓝航"
+                "id": "events:itra-118349",
+                "name": "云和100超级越野赛 66KM Cloud Sea Category"
               }
             ]
           },
           {
-            "id": "eco:events:g:f4b5e72c05ae0d2119e7",
-            "name": "游戏动漫",
+            "id": "eco:events:g:5cb2079faea2592e1526",
+            "name": "月动",
             "category": "动漫展",
+            "basis": "graph",
             "support": 1.0,
-            "size": 56,
+            "size": 13,
             "examples": [
               {
-                "id": "events:acgn-6368",
-                "name": "第二届VS游戏动漫嘉年华"
+                "id": "events:acgn-10567",
+                "name": "栖月动漫嘉年华"
               },
               {
-                "id": "events:acgn-8582",
-                "name": "星环03游戏动漫同好会"
+                "id": "events:acgn-10571",
+                "name": "栖月动漫嘉年华"
               },
               {
-                "id": "events:acgn-11634",
-                "name": "张家口文旅局×张家口战新集团×YOLO游戏动漫嘉年华"
+                "id": "events:acgn-8803",
+                "name": "流月动漫展"
               },
               {
-                "id": "events:acgn-9231",
-                "name": "黑夜游戏动漫party"
+                "id": "events:acgn-10491",
+                "name": "流月动漫展"
               },
               {
-                "id": "events:acgn-5694",
-                "name": "第十二届九界游戏动漫嘉年华"
+                "id": "events:acgn-10549",
+                "name": "幻月动漫游戏嘉年华01"
               },
               {
-                "id": "events:acgn-8775",
-                "name": "第四节Gm游戏动漫展"
+                "id": "events:acgn-10604",
+                "name": "星月动漫展"
               }
             ]
           },
           {
-            "id": "eco:events:g:5f524be369512bf93e53",
-            "name": "年会",
+            "id": "eco:events:g:cc911219d110f717aa02",
+            "name": "全女",
             "category": "动漫展",
+            "basis": "graph",
             "support": 1.0,
-            "size": 19,
+            "size": 10,
             "examples": [
               {
-                "id": "events:acgn-7147",
-                "name": "星次元吃席年会"
+                "id": "events:acgn-6195",
+                "name": "极昼次元7.0·二次元全女伪夜场"
               },
               {
-                "id": "events:acgn-6684",
-                "name": "第三届S系列漫展SLH二次元年会"
+                "id": "events:acgn-8279",
+                "name": "MH·十二星辰·全女抽象动漫夜场2.0"
               },
               {
-                "id": "events:acgn-7304",
-                "name": "星纪动漫展年会"
+                "id": "events:acgn-6200",
+                "name": "MH·PLANT十二星辰次元全女伪夜场"
               },
               {
-                "id": "events:acgn-7661",
-                "name": "阡铃漫展2026拜年会"
+                "id": "events:acgn-5688",
+                "name": "Aris二次元全女派对"
               },
               {
-                "id": "events:acgn-6831",
-                "name": "【免费活动】沈阳·【首届】次元抓Ma年会"
+                "id": "events:acgn-5743",
+                "name": "MH·PLANT十二星辰次元全女派对"
               },
               {
-                "id": "events:acgn-7348",
-                "name": "Cosplay Diary彩蛋·26年国风年会"
+                "id": "events:acgn-4771",
+                "name": "“宅迪”劲爆来袭！ ——属于二次元的全女快闪派对"
               }
             ]
           },
           {
-            "id": "eco:events:g:c78c5821a6f5a9d2ffed",
-            "name": "舟动漫",
+            "id": "eco:events:g:b590ed61a54e7508ad3e",
+            "name": "痛车嘉年华",
             "category": "动漫展",
+            "basis": "graph",
+            "support": 1.0,
+            "size": 5,
+            "examples": [
+              {
+                "id": "events:acgn-9962",
+                "name": "蒲公英国潮动漫痛车嘉年华36.0"
+              },
+              {
+                "id": "events:acgn-9147",
+                "name": "上海九淦·第二届JG动漫痛车嘉年华"
+              },
+              {
+                "id": "events:acgn-9910",
+                "name": "九淦·第二届JG动漫痛车嘉年华"
+              },
+              {
+                "id": "events:acgn-4725",
+                "name": "JG动漫痛车嘉年华"
+              },
+              {
+                "id": "events:acgn-8644",
+                "name": "第二届JG痛车嘉年华"
+              }
+            ]
+          },
+          {
+            "id": "eco:events:g:99edb34d8e3a19f7c023",
+            "name": "吉黄浦江源山地越野",
+            "category": "越野跑组别完赛人数",
+            "basis": "graph",
             "support": 1.0,
             "size": 7,
             "examples": [
               {
-                "id": "events:acgn-8038",
-                "name": "晴舟动漫展 春季展 诗酒趁年华"
+                "id": "events:itra-104337",
+                "name": "安吉黄浦江源山地越野挑战赛 18km"
               },
               {
-                "id": "events:acgn-4870",
-                "name": "晴舟动漫展 周末计划No.2"
+                "id": "events:itra-104334",
+                "name": "安吉黄浦江源山地越野挑战赛 60km"
               },
               {
-                "id": "events:acgn-10246",
-                "name": "云舟动漫游戏展"
+                "id": "events:itra-117110",
+                "name": "安吉黄浦江源山地越野挑战赛 25km"
               },
               {
-                "id": "events:acgn-11066",
-                "name": "晴舟动漫展 暑期展 缤纷舞台!！（外地车费补贴）"
+                "id": "events:itra-117109",
+                "name": "安吉黄浦江源山地越野挑战赛 40km"
               },
               {
-                "id": "events:acgn-8787",
-                "name": "晴舟动漫展 春季展 诗酒趁年华"
+                "id": "events:itra-117106",
+                "name": "安吉黄浦江源山地越野挑战赛 80km"
               },
               {
-                "id": "events:acgn-9423",
-                "name": "晴舟动漫展 端午展 诗酒趁年华"
+                "id": "events:itra-104335",
+                "name": "安吉黄浦江源山地越野挑战赛 35km"
               }
             ]
           },
           {
-            "id": "eco:events:g:b216a72141746008b7a8",
-            "name": "浙江队",
-            "category": "足球赛事",
-            "support": 1.0,
-            "size": 52,
-            "examples": [
-              {
-                "id": "events:cfl-f1xb1xmyt9yyym4sx5lf3nh90",
-                "name": "中超 深圳队－浙江队"
-              },
-              {
-                "id": "events:cfl-etmd3fir2rpsza4vv3axf86j8",
-                "name": "中超 浙江队－武汉三镇"
-              },
-              {
-                "id": "events:cfl-dgzkwkkmwa8qxqi52mlxtlvys",
-                "name": "中超 浙江队－长春亚泰"
-              },
-              {
-                "id": "events:cfl-eq3lxv2z9tvqrz3obxkkrepzo",
-                "name": "中超 浙江队－山东泰山"
-              },
-              {
-                "id": "events:cfl-n4dseddgv2phtow0hm0arw9g",
-                "name": "中超 浙江队－武汉长江"
-              },
-              {
-                "id": "events:cfl-egs1054q3y7psuqmmejiowydw",
-                "name": "中超 浙江队－上海申花"
-              }
-            ]
-          },
-          {
-            "id": "eco:events:g:97242ce792e750b87119",
-            "name": "开元动漫展",
+            "id": "eco:events:g:5c597b8f83c7456c508d",
+            "name": "次元游戏",
             "category": "动漫展",
-            "support": 1.0,
-            "size": 4,
+            "basis": "graph",
+            "support": 0.889,
+            "size": 10,
             "examples": [
               {
-                "id": "events:acgn-5782",
-                "name": "第四届开元动漫展"
+                "id": "events:acgn-7021",
+                "name": "漫潮次元游戏动漫展3.0"
               },
               {
-                "id": "events:acgn-10301",
-                "name": "第6届开元动漫展"
+                "id": "events:acgn-10369",
+                "name": "CW国风新次元游戏嘉年华"
               },
               {
-                "id": "events:acgn-4459",
-                "name": "第三届开元动漫展"
+                "id": "events:acgn-4931",
+                "name": "漫潮次元游戏动漫展2.0"
               },
               {
-                "id": "events:acgn-8379",
-                "name": "第五届开元动漫展"
-              }
-            ]
-          },
-          {
-            "id": "eco:events:g:5ee55f0b748969896235",
-            "name": "淄博齐盛",
-            "category": "足球赛事",
-            "support": 1.0,
-            "size": 21,
-            "examples": [
-              {
-                "id": "events:cfl-3r4c17ic91pqi01dw0mjzwlxw",
-                "name": "中乙 湖南湘涛－淄博齐盛"
+                "id": "events:acgn-6499",
+                "name": "次元游戏新春游园会"
               },
               {
-                "id": "events:cfl-3yuj0bh1m9ei73xkmggd63r4k",
-                "name": "中乙 淄博齐盛－海南之星"
+                "id": "events:acgn-8196",
+                "name": "漫潮次元游戏动漫展4.0"
               },
               {
-                "id": "events:cfl-3oedzcu0wrk2fp28iaurajehg",
-                "name": "中乙 淄博齐盛－绍兴上虞翼龙"
-              },
-              {
-                "id": "events:cfl-1sf59f2s8o85wv9v5v91daql0",
-                "name": "中乙 淄博齐盛－海门珂缔缘"
-              },
-              {
-                "id": "events:cfl-1x2a6n8vd9di2scp9yipj09as",
-                "name": "中乙 北京理工－淄博齐盛"
-              },
-              {
-                "id": "events:cfl-1kpnt7h1d7yvnufi3tldaq49g",
-                "name": "中乙 淄博齐盛－武汉江城"
+                "id": "events:acgn-9454",
+                "name": "漫潮次元游戏动漫展5.0"
               }
             ]
           }
@@ -2579,6 +2930,9 @@
         "general_groups": 18,
         "specific_with_parents": 394,
         "multiple_parents": 6,
+        "group_evidence": {
+          "graph": 18
+        },
         "median_topic_support": 1.0,
         "median_internal_edge": 0.7732294298751334,
         "median_members": 26.5,
@@ -2588,6 +2942,7 @@
             "id": "eco:services:g:f690e4241c1f14a9ba2d",
             "name": "省级城市轨道交通",
             "category": "省级城市轨道交通",
+            "basis": "graph",
             "support": 1.0,
             "size": 26,
             "examples": [
@@ -2621,6 +2976,7 @@
             "id": "eco:services:g:6fae3bffce9d20489115",
             "name": "城市轨道交通低运能客运",
             "category": "城市轨道交通低运能客运",
+            "basis": "graph",
             "support": 1.0,
             "size": 21,
             "examples": [
@@ -2654,6 +3010,7 @@
             "id": "eco:services:g:c35c1ebe4464fee5ac57",
             "name": "省级限额以上住宿业企业营业额",
             "category": "省级限额以上住宿业企业营业额",
+            "basis": "graph",
             "support": 1.0,
             "size": 31,
             "examples": [
@@ -2687,6 +3044,7 @@
             "id": "eco:services:g:58953c2a0b346799a03c",
             "name": "城市轨道交通运营商",
             "category": "城市轨道交通运营商",
+            "basis": "graph",
             "support": 1.0,
             "size": 3,
             "examples": [
@@ -2708,6 +3066,7 @@
             "id": "eco:services:g:430f310548e3906cc0d6",
             "name": "星级旅游饭店",
             "category": "星级旅游饭店",
+            "basis": "graph",
             "support": 1.0,
             "size": 33,
             "examples": [
@@ -2741,6 +3100,7 @@
             "id": "eco:services:g:f725a8dba5ea7de7d332",
             "name": "城市轨道交通",
             "category": "城市轨道交通",
+            "basis": "graph",
             "support": 1.0,
             "size": 10,
             "examples": [
@@ -2774,6 +3134,7 @@
             "id": "eco:services:g:46ecfed3a4b90e5ec800",
             "name": "省级限额以上住宿业企业客房收入",
             "category": "省级限额以上住宿业企业客房收入",
+            "basis": "graph",
             "support": 1.0,
             "size": 31,
             "examples": [
@@ -2935,9 +3296,9 @@
       {
         "domain": "events",
         "specific": 14820,
-        "general": 668,
-        "labelled": 14435,
-        "with_functions": 14245,
+        "general": 653,
+        "labelled": 14322,
+        "with_functions": 13864,
         "raw_objects": 14825,
         "mapped_ids": 14825,
         "orphan_ids": 0,
@@ -2948,9 +3309,9 @@
       {
         "domain": "games",
         "specific": 99563,
-        "general": 338,
-        "labelled": 99469,
-        "with_functions": 11705,
+        "general": 264,
+        "labelled": 85266,
+        "with_functions": 3230,
         "raw_objects": 99563,
         "mapped_ids": 99563,
         "orphan_ids": 0,
@@ -2961,7 +3322,7 @@
       {
         "domain": "movies",
         "specific": 5407,
-        "general": 8,
+        "general": 57,
         "labelled": 5406,
         "with_functions": 5406,
         "raw_objects": 5408,
@@ -2974,9 +3335,9 @@
       {
         "domain": "products",
         "specific": 24058,
-        "general": 1050,
-        "labelled": 6367,
-        "with_functions": 4893,
+        "general": 1158,
+        "labelled": 20643,
+        "with_functions": 19943,
         "raw_objects": 24058,
         "mapped_ids": 24058,
         "orphan_ids": 0,
@@ -2988,8 +3349,8 @@
         "domain": "services",
         "specific": 529,
         "general": 18,
-        "labelled": 348,
-        "with_functions": 360,
+        "labelled": 492,
+        "with_functions": 492,
         "raw_objects": 529,
         "mapped_ids": 529,
         "orphan_ids": 0,
@@ -3000,9 +3361,9 @@
       {
         "domain": "tourism",
         "specific": 466,
-        "general": 1,
-        "labelled": 410,
-        "with_functions": 410,
+        "general": 5,
+        "labelled": 81,
+        "with_functions": 70,
         "raw_objects": 466,
         "mapped_ids": 466,
         "orphan_ids": 0,
@@ -3024,19 +3385,19 @@
         "domain": "events",
         "level": "general",
         "demand_type": "娱乐观赏",
-        "objects": 574
+        "objects": 553
       },
       {
         "domain": "events",
         "level": "general",
         "demand_type": "社交参与",
-        "objects": 464
+        "objects": 432
       },
       {
         "domain": "events",
         "level": "general",
         "demand_type": "运动竞技",
-        "objects": 180
+        "objects": 182
       },
       {
         "domain": "events",
@@ -3048,25 +3409,25 @@
         "domain": "events",
         "level": "general",
         "demand_type": "文化学习",
-        "objects": 5
+        "objects": 3
       },
       {
         "domain": "events",
         "level": "specific",
         "demand_type": "娱乐观赏",
-        "objects": 13375
+        "objects": 13242
       },
       {
         "domain": "events",
         "level": "specific",
         "demand_type": "社交参与",
-        "objects": 9361
+        "objects": 9024
       },
       {
         "domain": "events",
         "level": "specific",
         "demand_type": "运动竞技",
-        "objects": 5031
+        "objects": 5058
       },
       {
         "domain": "events",
@@ -3078,31 +3439,31 @@
         "domain": "events",
         "level": "specific",
         "demand_type": "文化学习",
-        "objects": 52
+        "objects": 25
       },
       {
         "domain": "games",
         "level": "general",
         "demand_type": "交互娱乐",
-        "objects": 336
+        "objects": 218
       },
       {
         "domain": "games",
         "level": "general",
         "demand_type": "运动竞技",
-        "objects": 31
+        "objects": 10
       },
       {
         "domain": "games",
         "level": "specific",
         "demand_type": "交互娱乐",
-        "objects": 99469
+        "objects": 85266
       },
       {
         "domain": "games",
         "level": "specific",
         "demand_type": "运动竞技",
-        "objects": 16050
+        "objects": 2306
       },
       {
         "domain": "games",
@@ -3114,7 +3475,7 @@
         "domain": "movies",
         "level": "general",
         "demand_type": "娱乐观赏",
-        "objects": 8
+        "objects": 57
       },
       {
         "domain": "movies",
@@ -3126,145 +3487,157 @@
         "domain": "products",
         "level": "general",
         "demand_type": "饮食消费",
-        "objects": 130
-      },
-      {
-        "domain": "products",
-        "level": "general",
-        "demand_type": "日常实用",
-        "objects": 78
-      },
-      {
-        "domain": "products",
-        "level": "general",
-        "demand_type": "礼赠分享",
-        "objects": 61
+        "objects": 686
       },
       {
         "domain": "products",
         "level": "general",
         "demand_type": "收藏展示",
-        "objects": 47
+        "objects": 166
+      },
+      {
+        "domain": "products",
+        "level": "general",
+        "demand_type": "日常实用",
+        "objects": 165
+      },
+      {
+        "domain": "products",
+        "level": "general",
+        "demand_type": "礼赠分享",
+        "objects": 49
       },
       {
         "domain": "products",
         "level": "general",
         "demand_type": "文化学习",
-        "objects": 1
+        "objects": 35
+      },
+      {
+        "domain": "products",
+        "level": "general",
+        "demand_type": "交互娱乐",
+        "objects": 2
       },
       {
         "domain": "products",
         "level": "specific",
         "demand_type": "饮食消费",
-        "objects": 2740
-      },
-      {
-        "domain": "products",
-        "level": "specific",
-        "demand_type": "日常实用",
-        "objects": 2024
-      },
-      {
-        "domain": "products",
-        "level": "specific",
-        "demand_type": "礼赠分享",
-        "objects": 1542
+        "objects": 13178
       },
       {
         "domain": "products",
         "level": "specific",
         "demand_type": "收藏展示",
-        "objects": 1357
+        "objects": 3509
+      },
+      {
+        "domain": "products",
+        "level": "specific",
+        "demand_type": "日常实用",
+        "objects": 2885
+      },
+      {
+        "domain": "products",
+        "level": "specific",
+        "demand_type": "文化学习",
+        "objects": 994
+      },
+      {
+        "domain": "products",
+        "level": "specific",
+        "demand_type": "礼赠分享",
+        "objects": 879
       },
       {
         "domain": "products",
         "level": "specific",
         "demand_type": "交互娱乐",
-        "objects": 319
-      },
-      {
-        "domain": "products",
-        "level": "specific",
-        "demand_type": "文化学习",
-        "objects": 159
-      },
-      {
-        "domain": "products",
-        "level": "specific",
-        "demand_type": "娱乐观赏",
-        "objects": 2
-      },
-      {
-        "domain": "products",
-        "level": "specific",
-        "demand_type": "社交参与",
-        "objects": 1
-      },
-      {
-        "domain": "products",
-        "level": "specific",
-        "demand_type": "运动竞技",
-        "objects": 1
+        "objects": 43
       },
       {
         "domain": "services",
         "level": "general",
         "demand_type": "住宿出行",
-        "objects": 7
+        "objects": 14
+      },
+      {
+        "domain": "services",
+        "level": "general",
+        "demand_type": "文化学习",
+        "objects": 1
       },
       {
         "domain": "services",
         "level": "general",
         "demand_type": "饮食消费",
+        "objects": 1
+      },
+      {
+        "domain": "services",
+        "level": "specific",
+        "demand_type": "住宿出行",
+        "objects": 425
+      },
+      {
+        "domain": "services",
+        "level": "specific",
+        "demand_type": "饮食消费",
+        "objects": 36
+      },
+      {
+        "domain": "services",
+        "level": "specific",
+        "demand_type": "文化学习",
+        "objects": 31
+      },
+      {
+        "domain": "tourism",
+        "level": "general",
+        "demand_type": "旅游到访",
         "objects": 3
       },
       {
-        "domain": "services",
+        "domain": "tourism",
         "level": "general",
-        "demand_type": "文化学习",
+        "demand_type": "户外游览",
         "objects": 2
       },
       {
-        "domain": "services",
-        "level": "specific",
+        "domain": "tourism",
+        "level": "general",
         "demand_type": "住宿出行",
-        "objects": 186
+        "objects": 1
       },
       {
-        "domain": "services",
-        "level": "specific",
-        "demand_type": "饮食消费",
-        "objects": 100
-      },
-      {
-        "domain": "services",
-        "level": "specific",
+        "domain": "tourism",
+        "level": "general",
         "demand_type": "文化学习",
+        "objects": 1
+      },
+      {
+        "domain": "tourism",
+        "level": "specific",
+        "demand_type": "旅游到访",
         "objects": 62
       },
       {
         "domain": "tourism",
-        "level": "general",
-        "demand_type": "户外游览",
-        "objects": 1
-      },
-      {
-        "domain": "tourism",
-        "level": "general",
-        "demand_type": "文化学习",
-        "objects": 1
+        "level": "specific",
+        "demand_type": "住宿出行",
+        "objects": 19
       },
       {
         "domain": "tourism",
         "level": "specific",
         "demand_type": "户外游览",
-        "objects": 410
+        "objects": 18
       },
       {
         "domain": "tourism",
         "level": "specific",
         "demand_type": "文化学习",
-        "objects": 17
+        "objects": 3
       }
     ]
   }

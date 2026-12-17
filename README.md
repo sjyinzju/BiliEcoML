@@ -58,7 +58,7 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 
 ## 经济对象发现 Q2.1
 
-`economic_catalog` 统一组织六类具体对象和 Leiden 发现的广义集合。具体对象通过 `source_entity_ids` 回查原始记录，通过 `parent_ids` 查询一个或多个广义集合。研究需求使用 `economic_catalog_demand` 的 `economic_id`。该视图沿用 `economic_demand` 的统计期与原始定位，并按原报地区名称修正旅行社记录的对象回连。
+`economic_catalog` 统一组织六类具体对象和 由 Leiden 关系图、共同用途和来源分类发现的广义集合。具体对象通过 `source_entity_ids` 回查原始记录，通过 `parent_ids` 查询一个或多个广义集合。研究需求使用 `economic_catalog_demand` 的 `economic_id`。该视图沿用 `economic_demand` 的统计期与原始定位，并按原报地区名称修正旅行社记录的对象回连。
 
 ~~~powershell
 $py = '.\.venv\Scripts\python.exe'
