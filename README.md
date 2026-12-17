@@ -56,6 +56,19 @@ KlearData 历史采集通过显式来源启用。采集器读取现有环境变�
 .\.venv\Scripts\python.exe -X utf8 -B -m scripts.init_research_data
 ~~~
 
+## 经济对象发现 Q2.1
+
+`economic_catalog` 统一组织六类具体对象和 Leiden 发现的广义集合。具体对象通过 `source_entity_ids` 回查原始记录，通过 `parent_ids` 查询一个或多个广义集合。研究需求使用 `economic_catalog_demand` 的 `economic_id`。该视图沿用 `economic_demand` 的统计期与原始定位，并按原报地区名称修正旅行社记录的对象回连。
+
+~~~powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -X utf8 -B -m processing.economic_catalog --export "EconomicData/outputs/经济对象主表.csv"
+& $py -X utf8 -B -m scripts.collect_economic query "SELECT domain, level, count(*) FROM economic_catalog GROUP BY ALL ORDER BY ALL"
+& $py -X utf8 -B -m processing.economic_catalog --audit
+~~~
+
+正式表保存于 `EconomicData/processed/economic_catalog/economic_catalog.parquet`。方法、字段、评估与典型案例见 [Q2.1 实验报告](reports/economic_catalog.md)，样本见 [监督标注](analysis/economic_catalog_supervision.json)。
+
 ## 热梗与潮流自主发现
 
 逐月读取原始稿件和互动，联合学习 N-gram、TF-IDF、Word2Vec、跨作品共用和传播时间。Leiden 归并现象和变体，随机森林在现象级统一判定。提名前的词条提供历史用量，监督工作簿只在候选生成后用于关联学习、分类训练和评价。关联训练按现象家族划分。全期分类用原表和已复核的候选共同训练，工作点使用真实候选的分层随机抽查校准，未见现象另作独立评价。

@@ -23,3 +23,5 @@
 **KlearData 续采**　商品批量筛选使用 product_id 的 in 条件和 values 字段。平台汇总、品类和商品明细各自核对可观测月份。大范围商品查询遇到 data_executor_unavailable 时，按不重叠的自然月继续可执行批次，从回执恢复已结算结果。来源的销量及销售额按市场监测口径使用，原始标识和版本通过 products_kleardata_metadata 关联。
 
 **商品与潮流匹配**　从 B 站原文和已存模型候选确定文化对象及事件月，再在已入库商品和已结算回执中匹配历史标题。补采使用有原文依据的商品 ID 和自然月缺口。销售结果不参与候选和对照选择。候选证据和关系面板写入经济断点目录，正式商品表沿用现有字段。
+
+**经济对象 Q2.1**　正式经济对象库为 `EconomicData/processed/economic_catalog/economic_catalog.parquet`。具体对象持有原始 ID，广义集合通过 `parent_ids` 回查成员。分析需求用 `economic_catalog_demand`，其中旅行社记录按原报地区名称回连。对象学习读取原始语义和结构属性，销量、收入与文化匹配结果不上模型。监督样本、研究评价和构建入口见 reports/economic_catalog.md。

@@ -14,7 +14,7 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 字段 | 含义 |
 | --- | --- |
-| `entity_id`, `name` | 原库经济对象 ID 和名称。后续用 `(domain, entity_id)` 连接统一 `economic_id` 映射。 |
+| `entity_id`, `name` | 原库经济对象 ID 和名称。统一对象分析使用 `economic_catalog_demand` 的 `economic_id`，其中旅行社记录按原报地区回连。 |
 | `domain`, `category` | 六类经济领域及原始细类。艺恩 27,683 条原始电影月记录的细类为空。 |
 | `period_start`, `period_end`, `frequency` | 原统计期起止日，含首尾。保留日、周、月、季、年和非规则区间。 |
 | `metric`, `value`, `unit` | 原指标列名、数值和单位。金额为人民币元，入住率和上座率用 0–1 比例，迁徙和出行指数沿用原值。 |
