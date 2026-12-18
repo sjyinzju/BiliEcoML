@@ -721,6 +721,18 @@ def aggregate(folder, economy):
             descending=[True, True, True, True, False, False],
         ).unique(KEY, maintain_order=True)
 
+    # Match the particular activity outside the expression itself. A different
+    # demand elsewhere in the title must not count as independent support.
+    words = pl.DataFrame(
+        [(t, d) for d, ts in TERMS.items() for t in sorted(ts)], schema=["word", "role"], orient="row"
+    )
+    tokens = sorted(set(words["word"]))
+    places = {
+        k: re.escape(n.removesuffix("市"))
+        for k, n in economy.filter(pl.col("domain") == "tourism").select("economic_id", "name").iter_rows()
+        if len(n) > 1
+    }
+    place = pl.col("dst").replace_strict(places, default=None)
     for path in sorted(folder.glob("*.parquet")):
         raw = pl.read_parquet(
             path,
@@ -732,12 +744,23 @@ def aggregate(folder, economy):
                 "date",
                 "title",
                 "variants",
+                "tags",
                 "channel",
             ],
         )
         title = text_expr(pl.col("title"))
-        variant = text_expr(pl.col("variants").list.first())
-        masked = pl.concat_str([title.str.split(variant).list.join("|")])
+        # Use the longest actually present variant when several were attributed.
+        variants = raw.select(title.alias("txt"), "variants").with_row_index("i").explode("variants")
+        matched = (
+            variants.with_columns(text_expr(pl.col("variants")).alias("v"))
+            .filter((pl.col("v") != "") & pl.col("txt").str.contains(pl.col("v"), literal=True))
+            .sort(["i", pl.col("v").str.len_chars(), "v"], descending=[False, True, False])
+            .unique("i", maintain_order=True)
+            .select("i", "v")
+        )
+        raw = raw.with_row_index("i").join(matched, on="i", how="left", maintain_order="left").drop("i")
+        variant = pl.col("v")
+        masked = title.str.split(variant).list.join("|")
         base = raw.select(
             masked.alias("masked"),
             "bvid",
@@ -760,9 +783,30 @@ def aggregate(folder, economy):
             .str.contains("官方旗舰|直播间|领券|折扣|代练|包邮|广告|促销|橱窗")
             .alias("ad"),
             (pl.col("channel") != "video").alias("reply"),
-            text_expr(pl.col("title"))
-            .str.contains(text_expr(pl.col("variants").list.first()), literal=True)
-            .alias("explicit"),
+            variant.is_not_null().alias("explicit"),
+            text_expr(pl.col("tags")).str.contains(variant, literal=True).fill_null(False).alias("tagged"),
+            masked.str.contains(
+                "但是|版本|版$|挑战|改成|试着|用.{1,6}(?:弹|唱|画|做|还原)|还原|自制|仿拍|复刻|模仿|同款|配音|仿妆|翻唱|翻弹|翻跳|翻奏|改编|填词|手书|描改|鬼畜|同人|二创|混剪|剪辑|弹奏|演奏|教学|教程|手工|手作|cos|mmd"
+            )
+            .fill_null(False)
+            .alias("remake"),
+            (pl.col("title").fill_null("").str.contains("《|「|『|【") & variant.is_not_null()).alias(
+                "bracket"
+            ),
+            (
+                pl.col("title")
+                .fill_null("")
+                .str.contains("[？！?!]|谁懂|居然|竟然|没想到|哈哈|笑死|真的|太.{1,5}了|怎么|啊啊|有点")
+                & variant.is_not_null()
+            ).alias("reaction"),
+            variant.str.len_chars().fill_null(0).alias("width"),
+            title.str.len_chars().alias("size"),
+            pl.col("title")
+            .fill_null("")
+            .str.contains(
+                "(?i)【|《|翻[唱跳奏]|手[书绘]|描改|二创|同人|配音|手作|演奏|鬼畜|ai翻|mmd|改编|复刻|教程|仿妆|cosplay|自制"
+            )
+            .alias("format"),
         ).with_row_index("i")
         totals.append(base.select("c", "origin"))
         hits = read_hits(folder, path, raw)
@@ -812,9 +856,33 @@ def aggregate(folder, economy):
             )
             .drop("cat")
         )
-        independent = pl.col("masked").str.contains_any(sorted(set().union(*TERMS.values())))
-        selected = selected.with_columns(
-            (independent & pl.col("explicit") & pl.col("both")).alias("independent")
+        literal = (
+            base.filter(pl.col("explicit"))
+            .select("i", pl.col("masked").str.extract_many(tokens, overlapping=True).alias("word"))
+            .explode("word")
+            .drop_nulls()
+            .join(words, on="word")
+            .select("i", "role")
+            .unique()
+            .with_columns(pl.lit(True).alias("independent"))
+        )
+        selected = (
+            selected.with_columns(topic.alias("role"))
+            .join(literal, on=["i", "role"], how="left")
+            .with_columns(
+                (pl.col("independent").fill_null(False) & pl.col("both")).alias("independent"),
+                pl.col("example")
+                .str.contains(place + "(?:东|西|南|北|中)?(?:大街|路|街道|大道|胡同)")
+                .fill_null(False)
+                .alias("road"),
+                (pl.col("remake") & pl.col("both")).alias("adapted"),
+                (pl.col("tagged") & pl.col("aligned")).alias("topic_tag"),
+                (pl.col("explicit") & pl.col("aligned") & pl.col("both")).alias("focused"),
+                ((pl.col("width") >= 3) & (pl.col("width") * 3 >= pl.col("size"))).alias("central"),
+                (pl.col("explicit") & pl.col("format") & pl.col("aligned")).alias("enacted"),
+                (pl.col("explicit") & pl.col("both") & (pl.col("width") >= 4)).alias("named"),
+            )
+            .drop("width", "size", "role", "masked")
         )
         evidence.append(
             examples(
@@ -831,13 +899,23 @@ def aggregate(folder, economy):
             )
         )
         parts.append(
-            selected.drop("i", "masked", "example", "bvid")
-            .with_columns((pl.col("n") > 1).alias("multi"))
-            .drop("n")
+            selected.drop("i", "example", "bvid").with_columns((pl.col("n") > 1).alias("multi")).drop("n")
         )
     keys = ["c", "src", "dst"]
     flags = [
+        "road",
+        "tagged",
+        "remake",
+        "bracket",
+        "reaction",
+        "adapted",
+        "topic_tag",
         "independent",
+        "format",
+        "focused",
+        "central",
+        "enacted",
+        "named",
         "aligned",
         "spoof",
         "both",
@@ -1510,7 +1588,166 @@ def participation(a, c):
     return np.log1p(np.asarray(features, dtype=float))
 
 
+def form_features(a, codes):
+    # The codes describe only the cultural expression. Learn their interaction
+    # with observed uses, including secondary uses across media.
+    forms = dict(codes.select("phenomenon_id", "form").iter_rows())
+    media = set(MUSIC.split())
+    visual = set(MAKING.split())
+    perform = set(PERFORM.split())
+    collecting = set((CRAFT + " 周边收藏 便携装饰 卡牌收藏 盲盒抽取 收纳整理 专辑收藏").split())
+    offline = set(TRAVEL + ["线下展会", "现场演出", "赛事观赛", "入场票务", "院线观看"])
+    food = {"饮食体验", "饮品消费", "食材使用", "餐食制作", "咖啡制作", "餐饮到店", "烹饪器具"}
+    style = {"美妆造型", "彩妆用品", "角色装扮", "服装道具", "服饰搭配", "摄影拍摄", "摄影器材"}
+    contexts = [media, visual, perform, collecting, offline, food, style, {"游戏操作"}]
+    values = []
+    for pid, s, d in a.select(KEY).iter_rows():
+        m = forms.get(pid, "")
+        role = s or d
+        both = {s, d} if s and not d.startswith("eco:") else {role}
+        art = bool(both & CREATIVE)
+        musical = m in {"音乐", "舞蹈"}
+        roleplay = m in {"角色", "台词", "游戏"}
+        material = m in {"实物", "参与"}
+        row = [m == q for q in ("泛用", "台词", "角色", "音乐", "舞蹈", "创作", "游戏", "实物", "参与")]
+        row.extend(
+            [
+                musical,
+                roleplay,
+                material,
+                art,
+                art and musical,
+                art and roleplay,
+                art and m == "创作",
+                musical and bool(both & (media | {"现场演出", "线下展会", "舞蹈练习", "舞蹈学习"})),
+                roleplay and bool(both & (visual | collecting | perform)),
+                m == "舞蹈" and bool(both & (style | perform)),
+                m == "台词" and bool(both & {"配音录制", "声音合成", "视频剪辑", "音频剪辑"}),
+                material and not art,
+                bool(m == "泛用" and not art),
+            ]
+        )
+        row.extend(bool(both & context) for context in contexts)
+        values.append(row)
+    indicators = a.select(
+        "format",
+        "focused",
+        "central",
+        "enacted",
+        "named",
+        "tagged",
+        "remake",
+        "bracket",
+        "reaction",
+        "adapted",
+        "topic_tag",
+    ).to_numpy()
+    return np.column_stack([values, np.log1p(indicators), indicators / a["hits"].to_numpy()[:, None]])
+
+
+def sense_features(a, codes):
+    slots = ("practice", "theme", "reaction", "mismatch")
+    mapping = {
+        (pid, role): i
+        for pid, *sets in codes.select("phenomenon_id", *slots).fill_null("").iter_rows()
+        for i, roles in enumerate(sets)
+        for role in roles.split()
+    }
+    out = np.zeros((a.height, 12), dtype=np.float32)
+    for j, (pid, s, d) in enumerate(a.select(KEY).iter_rows()):
+        code = mapping.get((pid, s or d))
+        if code is not None:
+            out[j, code] = 1
+            if d.startswith("eco:"):
+                out[j, 4 + code] = 1
+        if s and not d.startswith("eco:"):
+            dest = mapping.get((pid, d))
+            if dest is not None:
+                out[j, 8 + dest] = 1
+    return out
+
+
+def title_features(a, c, e):
+    # Test if the named object is used in the same action as the cultural expression.
+    variants = {
+        pid: sorted({compact(x) for x in [name, *words] if len(compact(x)) >= 2}, key=lambda v: (-len(v), v))
+        for pid, name, words in c.select("phenomenon_id", "name", "keywords").iter_rows()
+    }
+    objects = {
+        key: (domain, cat or "", any(t.startswith("games:cn-") for t in ids), level)
+        for key, domain, cat, ids, level in e.select(
+            "economic_id", "domain", "category", "source_entity_ids", "level"
+        ).iter_rows()
+    }
+    actions = re.compile(
+        "还原|创作|同款|模仿|改编|改造|制作|仿妆|自制|手作|联名|复刻|定制|限定|主题|挑战|表演|演奏|翻弹|弹唱|同人|合唱|翻跳|扮演|教程|cos|cover|diy|整活|但是|版"
+    )
+    reacts = re.compile("哈哈|我的天|真的|居然|救命|怎么|感觉|太.{1,4}了|有点|竟然|难绷|笑死|好看")
+    combine = re.compile("日常|合集|直播回放|生活记录|记录生活|周记|碎片|开箱分享|购物分享|vlog|日记|流水账")
+    rows = []
+    for pid, s, d, label, title in a.select(*KEY, "label", "example").iter_rows():
+        domain, cat, cn, level = objects.get(d, ("", "", False, ""))
+        role = s or d
+        txt = compact(title or "")
+        key = next((v for v in variants[pid] if v in txt), "")
+        target = compact(label)
+        physical = domain == "products"
+        generic = domain == "games" and not (cn or label in ALIASES or len(target) >= 7)
+        event = domain == "events" and bool(
+            re.search("展|嘉年华|音乐节|音乐会|演唱会|巡演|巡回|赛事|联赛|演出|舞台|音乐剧|见面会", label)
+        )
+        cat_hit = any(len(t) > 1 and compact(t) in txt for t in cat.split("/"))
+        obj_hit = bool(target and target in txt)
+        joint = bool(key and (obj_hit or cat_hit))
+        cues = bool(actions.search(txt))
+        topic = bool(key and (key in txt[: len(key) + 2] or key in txt[-len(key) - 2 :]))
+        marked = bool(
+            key and any(key in compact(x) for x in re.findall("[《「【](.*?)[》」】]", title or ""))
+        )
+        match = bool(re.search(ACTIVITY.get(role, "a^"), txt)) if txt else False
+        rows.append(
+            [
+                bool(txt),
+                len(txt),
+                len(key),
+                topic,
+                marked,
+                cues,
+                joint,
+                obj_hit,
+                cat_hit,
+                match,
+                bool(reacts.search(txt)),
+                bool(combine.search(txt)),
+                joint and cues,
+                joint and marked,
+                match and topic,
+                bool(key and key != target and obj_hit and target in txt.replace(key, "")),
+                cn,
+                generic,
+                event,
+                physical and level == "general" and cat != label,
+                physical and label == cat,
+                domain == "games" and obj_hit,
+                domain == "events" and not event,
+                domain == "tourism" and match,
+                bool(
+                    re.search(
+                        "地铁逃生|地铁跑酷|模拟器|图书馆|游戏内|手游|实况|我的世界|原神|饼干人|mmd", txt
+                    )
+                )
+                and domain in {"products", "services", "tourism"},
+                physical
+                and bool(
+                    re.search("开箱|购买|下单|定制|联名|发售|实物|拆卡|抽盒|周边|手办|买到|实测|同款", txt)
+                ),
+            ]
+        )
+    return np.log1p(np.asarray(rows, dtype=float))
+
+
 def matrix(a, c, e):
+    codes = pl.read_csv(ROOT / "analysis/culture_links_forms.csv")
     docs = {}
     for pid, n, desc, t, kw in c.select(
         "phenomenon_id", "name", "description", "type", "keywords"
@@ -1677,6 +1914,9 @@ def matrix(a, c, e):
             mechanisms(a, c, e),
             context_features(a, c),
             participation(a, c),
+            form_features(a, codes),
+            sense_features(a, codes),
+            title_features(a, c, e),
         ]
     )
 
@@ -1685,7 +1925,7 @@ CREATIVE = set(MUSIC.split() + MAKING.split() + ["配音录制", "剪辑工具",
 
 
 def cutoff(kind):
-    return 0.38 - 0.06 * (kind == 3) - 0.09 * (kind == 4)
+    return 0.32 + 0.09 * (kind == 3) + 0.01 * (kind == 4)
 
 
 def family(name):
@@ -1701,11 +1941,15 @@ def fit(a, c, e, labels):
     rows = tagged["ix"].to_numpy()
     y = tagged["y"].to_numpy()
     binary = y > 0
+    dependency = tagged["dependency"].fill_null(0).to_numpy()
+    graded = dependency > 0
+    sample = tagged["sample"].to_numpy()
+    random_sample = sample == "随机"
     groups = [family(n) for n in tagged["name"]]
 
-    def dependency_model():
+    def forest(n_estimators):
         return ExtraTreesClassifier(
-            n_estimators=360,
+            n_estimators=n_estimators,
             min_samples_leaf=2,
             max_features="sqrt",
             n_jobs=4,
@@ -1713,13 +1957,16 @@ def fit(a, c, e, labels):
         )
 
     def predict(train, which):
+        weights = np.where(sample[train] == "历史", 0.5, 1.0)
         with threadpool_limits(limits=4):
             clf = HistGradientBoostingClassifier(
                 max_iter=150, max_leaf_nodes=11, l2_regularization=3, random_state=0
-            ).fit(x[rows[train]], binary[train])
+            ).fit(x[rows[train]], binary[train], sample_weight=weights)
             val = clf.predict_proba(x[which])[:, 1]
-        pos = train[binary[train]]
-        deps = dependency_model().fit(x[rows[pos]], y[pos]).predict_proba(x[which])
+        other = forest(240).fit(x[rows[train]], binary[train], sample_weight=weights)
+        val = (val + other.predict_proba(x[which])[:, 1]) / 2
+        pos = train[graded[train]]
+        deps = forest(360).fit(x[rows[pos]], dependency[pos]).predict_proba(x[which])
         return val, deps
 
     p, dep = np.zeros(len(y)), np.zeros((len(y), 3))
@@ -1746,10 +1993,16 @@ def fit(a, c, e, labels):
 
     report = {k: metrics(tagged["kind"].to_numpy() == k) for k in [2, 3, 4]}
     report["total"] = metrics(y >= 0)
-    report["dependency"] = round(float((grade(dep)[binary] == y[binary]).mean()), 4)
+    report["dependency"] = round(float((grade(dep)[graded] == dependency[graded]).mean()), 4)
+    # The random draw reflects the candidate distribution. Earlier labels
+    # overweight large, obvious links, so calibrate on the random draw.
+    report["random"] = metrics(random_sample)
+    report["endpoints"] = metrics(sample == "终点")
     print("候选及分组评估", len(a), report, flush=True)
     score, d = predict(np.arange(len(y)), np.arange(len(a)))
-    cal = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99).fit(p, binary)
+    cal = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99).fit(
+        p[random_sample], binary[random_sample]
+    )
     fold_score = np.full(a.height, np.nan)
     fold_score[rows] = p
     return a.with_columns(
@@ -1867,22 +2120,21 @@ def select_edges(scores, catalog, economy):
     }
     roots = defaultdict(dict)
     links = []
-    for block in scores.filter(pl.col("score") >= 0.15).partition_by("c"):
+    for block in scores.filter(
+        (pl.col("kind") == 2) | (pl.col("score") >= min(cutoff(3), cutoff(4)))
+    ).partition_by("c"):
         pid = block["c"][0]
         text = evidence[pid]
         candidates = block.to_dicts()
         direct = {}
-        supporting = defaultdict(float)
+        supporting = set()
         transfers = []
         ends = {}
         for r in candidates:
             s, d, h = r["src"], r["dst"], r["hits"]
             role = s or d
             if not s:
-                grounded = (
-                    r["core"] or r["quote"] or r["aligned"] >= 2 or (r["both"] >= 2 and r["explicit"] >= 2)
-                )
-                if d == "游戏图案取材" or (not grounded and r["score"] < 0.34):
+                if d == "游戏图案取材":
                     continue
                 if d in ("盲盒抽取", "周边收藏", "盲盒开箱") and re.search(
                     "榴莲|机票|海鲜|水果|开蚌|零食|食物|歌词|翻唱", text
@@ -1892,15 +2144,12 @@ def select_edges(scores, catalog, economy):
                     "ai吃播|模拟吃播|虚拟吃播|奶油胶|硅胶捏捏|仿真食物", text
                 ):
                     continue
-                if d in DISCOVERED and (r["both"] < 5 or r["aligned"] < 2):
-                    continue
                 direct[d] = r
                 continue
             if r["kind"] == 3:
                 if r["score"] < cutoff(3):
                     continue
                 prescribed = d in NEXT.get(s, "").split()
-                related = any(s in group.split() and d in group.split() for group in FAMILIES)
                 if d == "游戏图案取材" and s != "手工制作":
                     continue
                 if d in ("食材使用", "餐食制作") and s in (
@@ -1911,10 +2160,6 @@ def select_edges(scores, catalog, economy):
                 ):
                     continue
                 if {s, d} == {"人声录制", "声音合成"}:
-                    continue
-                if not prescribed and not related and r["score"] < 0.44:
-                    continue
-                if not prescribed and not related and r["both"] < 3:
                     continue
                 if not prescribed and s in (
                     "伴奏使用",
@@ -1929,29 +2174,32 @@ def select_edges(scores, catalog, economy):
                     "游戏图案取材",
                 ):
                     continue
-                if not prescribed and not related and r["strength"] < 0.025:
-                    continue
-                if h < 3 and not r["core"] and r["both"] < 2 and r["score"] < 0.42:
-                    continue
                 transfers.append(r)
                 continue
             if r["score"] < cutoff(4):
                 continue
             domain, level, label, cat = meta[d]
             ref = compact(label)
+            title = compact(r["example"] or "")
             if domain == "products":
+                if (
+                    s in ("食材使用", "饮食体验", "饮品消费")
+                    and level == "general"
+                    and cat != label
+                    and not r["core"]
+                    and not r["quote"]
+                    and not re.search(
+                        "制作|自制|同款|复刻|做成|配方|联名|主题|做法|做个|试吃|测评|教程", title
+                    )
+                    and r["score"] < 0.62
+                ):
+                    continue
+                if s == "服饰搭配" and re.search("mmd|布料解算|物理引擎", title):
+                    continue
                 if (
                     s in ("饮食体验", "饮品消费", "食材使用")
                     and label == "米粉"
                     and not re.search("米粉|螺蛳粉", text)
-                ):
-                    continue
-                if (
-                    r["score"] < 0.32
-                    and s != "乐器演奏"
-                    and not r["core"]
-                    and not r["quote"]
-                    and (r["both"] < 2 and r["aligned"] < 2)
                 ):
                     continue
                 if s in ("饮食体验", "饮品消费", "食材使用") and re.search(
@@ -1962,21 +2210,45 @@ def select_edges(scores, catalog, economy):
                     continue
                 if (
                     label.count("/") >= 2
-                    and r["score"] < 0.60
-                    and (
-                        len(label.split("/")) > 4
-                        or not re.search(
-                            "贴纸|相机|盲盒|毛绒玩偶|帽子|网游周边|摄影器材|乐器/吉他|巧克力|零食/坚果",
-                            label,
-                        )
-                    )
+                    and r["score"] < 0.55
+                    and not (r["aligned"] or r["focused"] or r["adapted"] or r["core"])
                 ):
                     continue
+                # 广义词只允许匹配同层级集合，避免把零食归到某一种坚果。
+                if level == "general" and cat != label:
+                    if label in {
+                        "专属",
+                        "到手",
+                        "农家",
+                        "特产",
+                        "前方高能",
+                        "礼盒",
+                        "新疆",
+                        "西班牙",
+                        "手工制作",
+                        "生日礼物",
+                    }:
+                        continue
+                    if label in {
+                        "零食",
+                        "坚果",
+                        "饮料",
+                        "饼干",
+                        "糕点",
+                        "小零食",
+                        "水果",
+                        "蔬菜",
+                    } and cat not in ("其他" + label, "其他" + label.removeprefix("小")):
+                        continue
+                    nuts = "坚果|核桃|杏仁|腰果|巴旦木|碧根果|开心果|瓜子|花生"
+                    if re.search(nuts, cat) and not re.search(nuts, ref + text):
+                        continue
                 if label in ("好吃的", "特色", "必备", "风味", "休闲", "小吃", "其他"):
                     continue
                 if (level == "general" and label != cat and s in ("周边收藏", "便携装饰", "盲盒抽取")) and (
                     re.search("手办|抱枕|服饰|挂件|摆件|收纳|卡册", cat)
                     and not any(t in text or t in ref for t in cat.split("/") if len(t) >= 2)
+                    and not (s == "便携装饰" and r["both"] >= 2 and "挂件" in cat)
                 ):
                     continue
                 if re.search("电脑|电子元件|遥控", cat) and s in (
@@ -1996,23 +2268,35 @@ def select_edges(scores, catalog, economy):
                     continue
                 if re.search("(无|不用|免)" + re.escape(ref), text):
                     continue
-                if s == "卡牌收藏" and not re.search("卡牌|卡片|集换", cat):
+                if s == "卡牌收藏" and (
+                    not re.search("卡牌|卡片|集换", cat)
+                    or (
+                        r["game"] >= h / 2
+                        and not re.search("拆卡|卡包|实体|卡游|开包|收藏|集卡|自制", text + title)
+                    )
+                ):
                     continue
                 if s == "饮食体验" and re.search("饮料|饮品|咖啡", cat):
                     continue
                 if (
                     s in ("周边收藏", "便携装饰", "盲盒抽取", "收纳整理")
                     and cat not in ("商品", "卡牌")
-                    and not re.search(PURPOSE[s], cat + label, re.IGNORECASE)
+                    and not re.search(
+                        PURPOSE[s] + "|盲盒|毛绒|扭蛋|兵人|礼盒|公仔|人偶|玩具", cat + label, re.IGNORECASE
+                    )
                 ):
                     continue
                 if s == "收纳整理" and not re.search("收纳|卡册|卡夹|卡砖|展示柜|保护套", ref):
                     continue
-                if s == "周边收藏" and cat == "卡牌" and not re.search("卡牌|卡片|集卡|拆卡", text):
+                if (
+                    s == "周边收藏"
+                    and cat == "卡牌"
+                    and not (r["focused"] or r["both"] >= 2 or re.search("卡牌|卡片|集卡|拆卡", text))
+                ):
                     continue
                 if s == "乐器演奏" and not re.search(PURPOSE[s] + "|效果器", cat + label):
                     continue
-                if s == "乐器演奏" and not r["aligned"] and r["both"] < 2:
+                if s == "乐器演奏" and not r["aligned"] and not r["adapted"] and r["both"] < 2:
                     continue
             elif domain == "movies":
                 if not r["core"] or re.search(re.escape(ref) + r"\d", text):
@@ -2028,11 +2312,17 @@ def select_edges(scores, catalog, economy):
                 ):
                     continue
                 if (
-                    level == "general" and not re.search("音乐节|展|音乐会|演唱会|赛事|嘉年华|联赛", label)
-                ) and (cat != "演唱会" or h < 5 or r["both"] < 3 or ref not in text):
+                    level == "general"
+                    and not re.search(
+                        "音乐节|展|音乐会|演唱会|赛事|嘉年华|联赛|巡演|音乐剧|演出|见面会", label
+                    )
+                ) and not (
+                    (r["core"] and r["aligned"] >= 2 and r["both"] >= 2)
+                    or (len(ref) >= 3 and ref in title and re.search("漫展|同人展|展会|动漫展", title))
+                ):
                     continue
                 if level == "specific" and not (
-                    r["core"] or r["quote"] or str(label)[:4].isdigit() or h >= 5
+                    r["core"] or r["quote"] or str(label)[:4].isdigit() or h >= 5 or r["focused"] >= 2
                 ):
                     continue
             elif domain == "games":
@@ -2058,6 +2348,7 @@ def select_edges(scores, catalog, economy):
                     and not re.search("[一-鿿]", label)
                     and label not in ALIASES
                     and ref not in text
+                    and not (len(ref) >= 6 and ref in title)
                 ):
                     continue
                 if (
@@ -2067,23 +2358,34 @@ def select_edges(scores, catalog, economy):
                     and not (r["core"] or r["quote"] or r["both"] >= 4)
                 ):
                     continue
-                if role == "游戏操作" and not (r["core"] or r["quote"] or r["direct"] >= 2 or h >= 10):
+                if role == "游戏操作" and not (
+                    r["core"]
+                    or r["quote"]
+                    or r["direct"] >= 2
+                    or h >= 10
+                    or (r["aligned"] >= 2 and r["explicit"] >= 2)
+                ):
                     continue
             elif domain == "tourism":
-                if (
-                    s == "景区参观" and cat in ("城市", "全域旅游", "省级地区", "北京全市旅游")
-                ) or cat == "北京市分区旅游":
+                if h - r["road"] < 2:
+                    continue
+                if cat == "北京市分区旅游" and not r["aligned"]:
                     continue
                 if re.fullmatch("东方|和平|朝阳|长安|鼓楼|家乡|全国|共和|新城|英雄|南山|东风", label):
                     continue
-                if r["both"] < 2 and not r["core"] and r["aligned"] < 1:
+                if (
+                    r["both"] < 2
+                    and not r["core"]
+                    and r["aligned"] < 1
+                    and r["score"] < 0.65
+                    and not (ref in title and re.search(ACTIVITY["城市游览"], title))
+                ):
                     continue
-            if h < 3 and r["both"] == 0 and not r["core"] and r["aligned"] < 2 and r["score"] < 0.55:
-                continue
             # One textual association does not identify multiple homonymous objects.
             key = (s, domain, d if d in category_rows else ref)
             priority = (
                 int(cat == label),
+                int(any(len(word) >= 2 and word in text for word in cat.split("/"))),
                 int(level == "specific"),
                 r["score"],
                 r["hits"],
@@ -2092,15 +2394,15 @@ def select_edges(scores, catalog, economy):
             if key not in ends or priority > ends[key][0]:
                 ends[key] = (priority, r)
         for r in transfers + [t for _, t in ends.values()]:
-            if r["both"] >= 2 or r["aligned"] >= 2 or r["core"] or r["quote"]:
-                supporting[r["src"]] = max(supporting[r["src"]], r["score"])
-        direct = {
-            d: r
-            for d, r in direct.items()
-            if r["score"] >= cutoff(2)
-            or supporting[d] >= 0.42
-            or (d in CREATIVE and r["aligned"] >= 2 and r["both"] >= 2 and r["score"] >= 0.24)
-        }
+            if (
+                r["both"] >= 2
+                or r["aligned"] >= 2
+                or r["core"]
+                or r["quote"]
+                or (r["direct"] >= 1 and r["explicit"] >= 2 and r["score"] >= 0.40)
+            ):
+                supporting.add(r["src"])
+        direct = {d: r for d, r in direct.items() if r["score"] >= cutoff(2) or d in supporting}
         reached = set(direct)
         while more := {r["dst"] for r in transfers if r["src"] in reached} - reached:
             reached.update(more)
@@ -2210,6 +2512,9 @@ def confirm_paths(graph, folder):
     )
 
 
+PAIR_SAMPLES = ("同名复测", "终点验收", "终点盲测")
+
+
 def evaluate(graph, scores, hold):
     main = graph.filter((pl.col("relation") != 1) & ~pl.col("source_id").str.starts_with("K:"))
     accepted = edge_keys(main).with_columns(main["core_path"])
@@ -2225,12 +2530,26 @@ def evaluate(graph, scores, hold):
     )
     if rows["fold_score"].null_count() != len(hold) or rows["kind"].null_count():
         raise ValueError("评估样本与训练重叠或候选缺失")
-    # A sample drawn from accepted, name-deduplicated pairs estimates precision only.
-    if hold["sample"][0] == "配对抽检":
-        for name, subset in [("抽检", rows), ("高置信路径", rows.filter(pl.col("core_path")))]:
-            print(name, len(subset), subset["y"].sum(), subset["y"].mean())
-        return
-    for i in [0, 2, 3, 4]:
+    by_name = hold["sample"][0] in PAIR_SAMPLES
+    if by_name:
+        # The sample unit is the named endpoint, reachable through any activity.
+        pair = ["c", "label"]
+        endpoints = scores.filter((pl.col("kind") == 4) & (pl.col("src") != "游戏图案取材"))
+        sample = hold.join(endpoints.select(*KEY, "label"), on=KEY)
+        same = endpoints.join(sample, on=pair, how="semi")
+        if same["fold_score"].null_count() != len(same) or sample.unique(pair).height != len(hold):
+            raise ValueError("复测存在训练内同名终点或重复抽样")
+        predicted = (
+            same.join(accepted, on=KEY, how="left")
+            .group_by(pair)
+            .agg(
+                pl.col("score").max(),
+                pl.col("core_path").is_not_null().any().alias("accepted"),
+                pl.col("core_path").fill_null(False).any(),
+            )
+        )
+        rows = sample.join(predicted, on=pair, validate="1:1").with_columns(pl.lit(4).alias("kind"))
+    for i in [4] if by_name else [0, 2, 3, 4]:
         part = rows.filter(pl.col("kind") == i) if i else rows
         y = part["y"].to_numpy()
         for tag, pred in [
@@ -2389,6 +2708,12 @@ def export_csv(store, links, path, folder):
 def build(folder, c, e, store, export=None):
     labels = pl.read_csv(ROOT / "analysis/culture_links_supervision.csv").fill_null("")
     a = prepare(aggregate(folder, e), c, e)
+    a = a.join(
+        pl.read_parquet(folder / "hits" / "examples.parquet").select(*KEY, "example"),
+        on=KEY,
+        how="left",
+        maintain_order="left",
+    )
     scores = fit(a, c, e, labels)
     links = assemble(scores, c, e, folder)
     # Score the reliable subset on complete paths, without substituting a different set of labels.
@@ -2408,13 +2733,13 @@ def build(folder, c, e, store, export=None):
     tests = pl.read_csv(ROOT / "analysis/culture_links_evaluation.csv").fill_null("")
     if labels.join(tests, on=KEY, how="semi").height:
         raise ValueError("训练与评估样本重复")
-    for key, part in (
-        tests.filter(pl.col("sample").is_in(["中期", "复核", "最终", "配对抽检"]))
-        .partition_by("sample", as_dict=True)
-        .items()
-    ):
-        print("留出评估", key)
-        evaluate(links, scores, part)
+    for name, samples in [("候选边", ("最终", "独立复测")), ("同名终点", PAIR_SAMPLES)]:
+        pool = tests.filter(pl.col("sample").is_in(samples))
+        for key, part in pool.partition_by("sample", as_dict=True).items():
+            print("留出评估", key)
+            evaluate(links, scores, part)
+        print("合并留出评估", name)
+        evaluate(links, scores, pool)
     graph = links.select(*SCHEMA)
     audit(graph, c, e)
     path = store.links_path
