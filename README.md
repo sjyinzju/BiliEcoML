@@ -72,13 +72,16 @@ $py = '.\.venv\Scripts\python.exe'
 
 ## 文化经济关联网络 Q2.2
 
-在文化现象与经济对象目录建好后运行。正式表 `TrendData/processed/culture_economic_links/links.parquet` 每行记录同一现象下的一条有向边。按名称查阅用 `culture_economic_network`，按 ID 分析用 `culture_economic_links`。中文查阅表可筛选「高置信路径」和「需求满足」，核对同源可达来源数。游戏图案取材单列。抽样结果见[训练、评估与使用说明](reports/culture_links.md)。
+在文化现象与经济对象目录建好后运行。正式表 `TrendData/processed/culture_economic_links/links.parquet` 每行记录同一现象下的一条有向边。按名称查阅用 `culture_economic_network`，按 ID 分析用 `culture_economic_links`。中文查阅表可筛选「高置信路径」和「需求满足」，核对同源可达来源数。游戏图案取材单列。完整网络供探索，回顾性分析优先筛高置信路径。详见[训练与留出评价](reports/culture_links.md)和[经济实证有效样本审计](reports/culture_links_audit.md)。全期建网结果含事后信息，预测须按截点重建。
 
 ~~~powershell
 $py = '.\.venv\Scripts\python.exe'
 & $py -X utf8 -B -m processing.culture_links --export "TrendData/outputs/文化经济关联网络.csv"
+& $py -X utf8 -B -m analysis.culture_links_audit
 & $py -X utf8 -B -m scripts.collect_economic query "SELECT origin,destination,dependence,strength FROM culture_economic_network WHERE phenomenon='苏超城市对阵' ORDER BY relation,strength DESC"
 ~~~
+
+去除语境监督的对照可单独运行 `& $py -X utf8 -B -m processing.culture_links --without-context`，只评价，不写正式表。
 
 ## 热梗与潮流自主发现
 
