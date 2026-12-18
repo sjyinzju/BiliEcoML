@@ -72,7 +72,7 @@ $py = '.\.venv\Scripts\python.exe'
 
 ## 文化经济关联网络 Q2.2
 
-在文化现象与经济对象目录建好后运行。正式表 `TrendData/processed/culture_economic_links/links.parquet` 每行记录同一现象下的一条有向边。按名称查阅用 `culture_economic_network`，按 ID 分析用 `culture_economic_links`。见[训练、评估与使用说明](reports/culture_links.md)。
+在文化现象与经济对象目录建好后运行。正式表 `TrendData/processed/culture_economic_links/links.parquet` 每行记录同一现象下的一条有向边。按名称查阅用 `culture_economic_network`，按 ID 分析用 `culture_economic_links`。中文查阅表可筛选「高置信路径」和「需求满足」，核对同源可达来源数。游戏图案取材单列。抽样结果见[训练、评估与使用说明](reports/culture_links.md)。
 
 ~~~powershell
 $py = '.\.venv\Scripts\python.exe'

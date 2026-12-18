@@ -26,4 +26,4 @@
 
 **经济对象 Q2.1**　正式经济对象库为 `EconomicData/processed/economic_catalog/economic_catalog.parquet`。具体对象持有原始 ID，广义集合通过 `parent_ids` 回查成员。分析需求用 `economic_catalog_demand`，其中旅行社记录按原报地区名称回连。对象学习读取原始语义和结构属性，销量、收入与文化匹配结果不上模型。监督样本、研究评价和构建入口见 reports/economic_catalog.md。
 
-**文化经济关联 Q2.2**　正式表为 `culture_economic_links`，按 `phenomenon_id` 限定路径，中文查阅用 `culture_economic_network`。强度按来源去重计算，经济结果不参与建边。查阅表区分训练内关系和模型外推，评估、构建和接表见 reports/culture_links.md。
+**文化经济关联 Q2.2**　正式表为 `culture_economic_links`，按 `phenomenon_id` 限定路径，中文查阅用 `culture_economic_network`。强度按来源去重计算，经济结果不参与建边。传递和终点按同源路径验收，游戏图案取材与游玩需求分开。保留 analysis/culture_links_evaluation.csv 的留出键，禁止并入训练。区分候选分类和实际入表指标，评估、构建和接表见 reports/culture_links.md。
