@@ -19,7 +19,6 @@ from scripts.database import COLUMN_TYPES, ROOT
 from scripts.economic_audit import as_sql_strings, run_audit
 from scripts.economic_demand import audit_demand, register_demand
 
-
 TYPES = {**COLUMN_TYPES, "boolean": (pl.Boolean, "BOOLEAN")}
 COLLECTORS = ("products", "games", "movies", "tourism", "events", "services")
 AGENCY_SOURCES = ("mct_agency_organized", "mct_agency_received")
@@ -301,9 +300,16 @@ class EconomicStore:
                     SELECT c.name AS phenomenon,
                            CASE WHEN l.source_id LIKE 'C:%' THEN c.name ELSE substr(l.source_id, 3) END AS origin,
                            coalesce(e.name, substr(l.target_id, 3)) AS destination,
-                           ['文化关联','需求激发','需求传递','需求满足'][l.relation] AS relationship,
+                           CASE WHEN l.source_id = 'D:游戏图案取材' AND l.relation=4 THEN '图案取材'
+                                ELSE ['文化关联','需求激发','需求传递','需求满足'][l.relation] END AS relationship,
                            ['条件依赖','功能依赖','必要依赖'][l.dependency] AS dependence,
-                           e.domain, e.level, l.*
+                           e.domain, e.level, e.category,
+                           CASE WHEN e.level='general' THEN '广义集合'
+                                WHEN e.domain='products' AND e.source_entity_ids[1] LIKE '%-category%' THEN '平台类目'
+                                WHEN e.domain='products' AND e.source_entity_ids[1] LIKE '%-brand-%' THEN '品牌'
+                                WHEN e.domain='products' AND e.source_entity_ids[1] LIKE '%-product-%' THEN '平台单品'
+                                WHEN e.domain IS NOT NULL THEN '具体对象' END AS entity_type,
+                           e.source_entity_ids[1] AS source_key, l.*
                     FROM culture_economic_links l JOIN culture_catalog c USING (phenomenon_id)
                     LEFT JOIN economic_catalog e ON l.target_id = 'E:' || e.economic_id
                 """)

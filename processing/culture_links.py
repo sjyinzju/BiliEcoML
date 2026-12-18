@@ -9,14 +9,12 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import polars as pl
 from filelock import FileLock
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
 from sklearn.isotonic import IsotonicRegression
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import precision_recall_fscore_support
 from sklearn.model_selection import GroupKFold
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from threadpoolctl import threadpool_limits
 
 from processing.culture_corpus import compact, reply_body, text_expr
 from scripts.collect_economic import OUTSIDE_MAINLAND, EconomicStore
@@ -49,16 +47,37 @@ def extract(folder):
                 pl.col("content_type").alias("channel"),
                 reply_body(pl.col("text"), pl.col("content_type")).alias("title"),
             )
-            .join(obs.filter(pl.col("channel") != "video").lazy(), on=["bvid", "date", "channel"])
+            .join(
+                obs.filter(pl.col("channel") != "video").lazy(),
+                on=["bvid", "date", "channel"],
+            )
             .explode("variants")
             .filter(text_expr(pl.col("title")).str.contains(text_expr(pl.col("variants")), literal=True))
-            .group_by("phenomenon_id", "origin", "bvid", "date", "channel", "category", "title")
+            .group_by(
+                "phenomenon_id",
+                "origin",
+                "bvid",
+                "date",
+                "channel",
+                "category",
+                "title",
+            )
             .agg(pl.col("variants").sort())
             .collect(engine="streaming")
         )
-        cols = ["phenomenon_id", "origin", "bvid", "date", "channel", "category", "variants", "title"]
+        cols = [
+            "phenomenon_id",
+            "origin",
+            "bvid",
+            "date",
+            "channel",
+            "category",
+            "variants",
+            "title",
+        ]
         pl.concat(
-            [videos.select(*cols, "detail", "tags"), replies.select(cols)], how="diagonal"
+            [videos.select(*cols, "detail", "tags"), replies.select(cols)],
+            how="diagonal",
         ).write_parquet(folder / path.name)
 
 
@@ -91,8 +110,8 @@ SEEDS = """
 餐食制作 做法 食谱 教程美食 做饭 复刻美食 自制美食 厨房 菜谱 烘焙 下厨 美食制作 自制甜品 自己做 制作美食 家常菜 下饭菜 做菜 做蛋糕 配方 美食教程 自制饮品
 食材使用 食材 原料 材料准备 面粉 蛋挞皮 牛奶 鸡蛋 吐司 面包 蔬菜 三文鱼 黄油 奶油 巧克力 饼干 水果 土豆 淀粉 鸡胸肉 芝士 炼乳
 烹饪器具 烤箱 空气炸锅 锅具 电饭煲 打蛋器 不粘锅 破壁机 炒锅 烤盘 电饼铛
-饮食体验 试吃 探店 好吃 美食 吃播 品尝 小吃 口感 吃法 测评零食 零食 尝尝 吃一次 吃到了 尝鲜 吃饭
-饮品消费 咖啡 奶茶 拿铁 饮品 好喝 试喝 喝一 瑞幸 星巴克 饮料 果茶 冲泡 冰美式
+饮食体验 绿豆饼 试吃 探店 好吃 美食 吃播 品尝 小吃 口感 吃法 测评零食 零食 尝尝 吃一次 吃到了 尝鲜 吃饭
+饮品消费 豆浆 绿豆浆 豆乳 试饮 豆奶 咖啡 奶茶 拿铁 饮品 好喝 试喝 喝一 瑞幸 星巴克 饮料 果茶 冲泡 冰美式
 咖啡制作 咖啡液 咖啡豆 自制咖啡 萃取 咖啡机 手冲 在家做咖啡 冰拿铁 特调
 城市游览 旅游 旅行 游玩 景区 景点 游客 一日游 citywalk 旅拍 出游 攻略路线 游记 徒步 文旅 打卡地 自驾游 景点打卡 特种兵旅游 旅游攻略 出行攻略 逛街 漫步
 异地出行 高铁 机票 火车 跨城 自驾 飞机票 坐飞机 旅游出行 返程 赶车 远征 出发去 飞往 出省 硬座
@@ -108,13 +127,39 @@ SEEDS = """
 宠物饲养 养猫 养狗 喂猫 喂狗 养宠 铲屎官 养鱼 喂食 养宠物
 宠物食品 猫粮 狗粮 鱼粮 宠物零食 猫条 猫罐头
 图书阅读 买书 阅读 读书 看书 书单 实体书 教材 教辅 绘本 练习册 图书 课本
+人声录制 翻唱 清唱 录歌 合唱 试唱 弹唱 录音棚 歌曲翻唱 翻唱挑战
+配音录制 配音  dubbing 原创配音 配音挑战 中配 日配
+手绘动画制作 手书 手绘动画 逐帧动画 手绘帧 逐帧 绘画过程 手描
+三维动画制作 mmd blender 三维动画 3d动画 动作配布 模型配布 动作数据 镜头配布
+声音合成 人力调教 调教 utau vocaloid 人力音源 ai翻唱 合成歌声 虚拟歌手 鬼畜调教
+舞蹈学习 舞蹈教程 分解教学 舞蹈教学 慢速教学 镜面教程 跟跳教学 慢动作分解
+舞蹈练习 翻跳 练舞 跟跳 宅舞 舞蹈挑战 直拍练习室 舞蹈练习 舞蹈翻跳 练习室版 学舞 跳舞 跳了 随机舞蹈
+音乐学习 乐理 教唱 吉他教学 钢琴教学 弹唱教学 教你弹 弹奏教程 谱子 简谱 五线谱 琴谱
+视频剪辑 剪辑 混剪 转场教程 剪映 剪辑教程 剪辑练习 卡点剪辑 amv
+音频剪辑 音mad 音频剪辑 音频制作 调音 音声制作 音频工程
+影像生成 ai视频 ai生成 ai绘画 文生图 图生视频 ai动画
+伴奏使用 伴奏 无人声版 伴奏带 伴奏版
+乐谱使用 曲谱 吉他谱 弹唱谱 乐谱 简谱 钢琴谱 五线谱 谱子 琴谱
+动作数据使用 动作配布 动作数据 动作捕捉 动捕 镜头配布
+模型使用 模型配布 借物表 模型制作 自制模型 模型下载 模型改造
+剪辑工具 剪映 剪辑软件 剪辑模板 剪映模板 剪辑工程 达芬奇调色 aftereffects
+收纳整理 卡册 收纳盒 卡套 卡砖 整理谷子 展示柜 卡夹 收纳册
+便携装饰 挂件 包挂 挂饰 痛包 钥匙扣 挂链 挂在包上
+通信配套 手机壳 保护套 手机支架 手机贴膜
 数码外设 键盘 鼠标 手柄 耳机 显卡 显示器 机械键盘 外设
 """
 TERMS = {d: set(tokens) for d, *tokens in (line.split() for line in SEEDS.strip().splitlines())}
 # Directed activity/function hypotheses. Only joint observations generate candidates.
 NEXT = {
-    "手工制作": "装饰材料 塑形材料 拼豆耗材 编织材料 制作工具",
-    "周边收藏": "卡牌收藏 盲盒抽取",
+    "人声录制": "伴奏使用 音频剪辑",
+    "手绘动画制作": "绘画创作 画材使用",
+    "三维动画制作": "动作数据使用 模型使用",
+    "舞蹈练习": "舞蹈学习 角色装扮",
+    "音乐学习": "乐谱使用 乐器演奏",
+    "视频剪辑": "剪辑工具",
+    "声音合成": "音频剪辑",
+    "手工制作": "便携装饰 通信配套 装饰材料 塑形材料 拼豆耗材 编织材料 制作工具 游戏图案取材",
+    "周边收藏": "收纳整理 便携装饰 卡牌收藏 盲盒抽取",
     "美妆造型": "彩妆用品",
     "角色装扮": "服装道具 美妆造型",
     "绘画创作": "画材使用",
@@ -152,21 +197,6 @@ ALIASES = {
     "Sekiro™: Shadows Die Twice - GOTY Edition": "只狼",
     "Wallpaper Engine": "壁纸引擎",
 }
-PRODUCTS = {
-    "卡牌收藏": "卡牌 收藏卡牌/卡片 小马宝莉卡片 宝可梦卡牌",
-    "盲盒抽取": "潮流盲盒 库洛米盲盒 前方高能",
-    "周边收藏": "动漫徽章 动漫徽章/立牌 靠垫/抱枕 亚克力立牌 游戏/电竞实物周边 原神周边 绝区零周边 手办景品 棉花娃娃·抱枕陪伴 吉伊卡哇",
-    "积木拼搭": "积木",
-    "服饰搭配": "卫衣 T恤",
-    "服装道具": "COSPLAY配件 Cosplay女装",
-    "食材使用": "巧克力 包装新鲜蔬菜",
-    "饮品消费": "咖啡",
-    "饮食体验": "蛋糕 三明治 巧克力 辣条/面筋制品",
-    "数码外设": "键盘",
-    "宠物食品": "专用鱼粮",
-    "图书阅读": "小学教辅",
-    "线下展会": "漫展",
-}
 OBJECT_TERMS = {
     "吉伊卡哇": "chiikawa 乌萨奇",
     "小马宝莉卡片": "小马宝莉",
@@ -184,46 +214,277 @@ OBJECT_TERMS = {
 }
 
 
+# Product functions are retrieval features. Individual names and SKUs come from the catalogue.
+PURPOSE = {
+    "卡牌收藏": "卡牌|卡片|卡包|集换|球星卡",
+    "盲盒抽取": "盲盒|盲袋|抽盒",
+    "周边收藏": "周边|手办|玩偶|徽章|抱枕|动漫|立牌|模型|潮玩|收藏展示|周边陈列|挂件|吧唧|公仔|卡通|棉花娃娃",
+    "积木拼搭": "积木|拼插",
+    "服饰搭配": "服饰|衣服|日常穿着|卫衣|T恤|半身裙|连衣裙|女装|男装|裤子|休闲鞋|运动鞋",
+    "服装道具": "cosplay|假发|道具|演出服",
+    "美妆造型": "化妆|粉底|口红|眼影|彩妆|美妆",
+    "食材使用": "食材|烹饪备料|巧克力|蔬菜|吐司|面粉|黄油|鸡蛋|奶油|芝士|牛奶",
+    "饮品消费": "饮品|饮料|咖啡|奶茶|豆浆|果茶|豆乳|豆奶|茶饮|果汁",
+    "饮食体验": "零食|食品|糕点|小吃|饼干|糖果|蛋糕|三明治|巧克力|辣条|坚果|甜品|面包|点心|即食",
+    "烹饪器具": "料理机|烤箱|空气炸锅|电饭煲|厨具",
+    "数码外设": "键盘|鼠标|手柄|耳机|外设|输入操作",
+    "乐器演奏": "琴|乐器|吉他|架子鼓|二胡|古筝|萨克斯|笛子|尤克里里|贝斯",
+    "宠物食品": "宠物饲喂|鱼粮|猫粮|狗粮",
+    "图书阅读": "教辅|图书|文学|书籍|教材|读物|漫画书",
+    "手工制作": "手工|拼豆|贴纸|胶带|黏土|粘土|编织|扭扭棒|奶油胶|diy",
+    "画材使用": "画笔|马克笔|画材|颜料|绘画|数位板",
+    "摄影器材": "摄像|相机|摄影|三脚架",
+    "运动装备": "运动装备|健身器材|跑鞋|运动鞋|球鞋|登山鞋",
+    "收纳整理": "收纳|卡册|卡套|展示盒|展示架",
+    "便携装饰": "挂件|钥匙扣|包挂|背包|挂饰|挂链|痛包",
+    "通信配套": "手机壳|手机保护套|手机配件",
+}
+# Expand economic uses from activity sections and recurring expressions in independent works.
+SECTION = {
+    "翻唱": "人声录制",
+    "配音": "配音录制",
+    "同人·手书": "手绘动画制作",
+    "MMD·3D": "三维动画制作",
+    "鬼畜调教": "声音合成",
+    "人力VOCALOID": "声音合成",
+    "VOCALOID·UTAU": "声音合成",
+    "AI音乐": "声音合成",
+    "舞蹈教程": "舞蹈学习",
+    "街舞": "舞蹈练习",
+    "宅舞": "舞蹈练习",
+    "舞蹈综合": "舞蹈练习",
+    "颜值·网红舞": "舞蹈练习",
+    "音乐教学": "音乐学习",
+    "MAD·AMV": "视频剪辑",
+    "音MAD": "音频剪辑",
+    "AI影像": "影像生成",
+    "演奏": "乐器演奏",
+    "绘画": "绘画创作",
+    "手工": "手工制作",
+    "美食测评": "饮食体验",
+    "美食制作": "餐食制作",
+    "穿搭": "服饰搭配",
+    "美妆护肤": "美妆造型",
+    "健身": "健身锻炼",
+    "仿妆cos": "角色装扮",
+}
+
+
+def discover(folder):
+    # Mine complete action phrases at word boundaries. Require independent cultures, sources and months.
+    pattern = r"(?:^|[【\s｜|/·，。！：、#（《\[])((?:[\p{Han}]{2,4}|[a-zA-Z0-9]{2,10})(?:教学|教程|训练|练习|改装|临摹|仿妆|开箱|跟练))(?:$|[】\s｜|/·，。！：、#）》\]])"
+    batches = []
+    for path in sorted(folder.glob("*.parquet")):
+        batch = (
+            pl.read_parquet(
+                path,
+                columns=["title", "phenomenon_id", "origin", "category", "channel"],
+            )
+            .filter(pl.col("channel") == "video")
+            .with_columns(pl.col("title").str.extract(pattern).str.to_lowercase().alias("term"))
+            .drop_nulls("term")
+            .with_columns(pl.lit(path.stem).alias("m"))
+            .drop("title", "channel")
+        )
+        batches.append(batch)
+    rows = pl.concat(batches).filter(
+        ~pl.col("term").str.contains("^(保姆级|手把手|附安装|日常|真实|沉浸式|购物|切煤)")
+    )
+    return (
+        rows.group_by("term")
+        .agg(
+            pl.col("origin").n_unique().alias("n"),
+            pl.col("phenomenon_id").n_unique().alias("p"),
+            pl.col("m").n_unique().alias("m"),
+            pl.col("category").mode().sort().first().alias("sector"),
+        )
+        .filter((pl.col("n") >= 25) & (pl.col("p") >= 5) & (pl.col("m") >= 4))
+        .sort(["n", "term"], descending=[True, False])
+    )
+
+
+DISCOVERED = set()
+
+
+def expand_terms(folder):
+    # Score character phrases by distinct phenomenon support and section specificity.
+    sample = []
+    for path in sorted(folder.glob("*.parquet")):
+        rows = pl.read_parquet(path, columns=["title", "phenomenon_id", "category", "channel", "origin"])
+        sample.append(
+            rows.filter((pl.col("channel") == "video") & pl.col("category").is_in(list(SECTION)))
+            .sort("origin", "phenomenon_id", "title")
+            .unique(["origin", "phenomenon_id"], maintain_order=True)
+            .group_by("phenomenon_id", "category", maintain_order=True)
+            .head(10)
+            .select(
+                "phenomenon_id",
+                pl.col("category").replace(SECTION).alias("role"),
+                text_expr(pl.col("title")).alias("text"),
+            )
+        )
+    sample = pl.concat(sample)
+    docs = (
+        sample.group_by("role", "phenomenon_id")
+        .agg(pl.col("text").str.join(" "))
+        .sort("role", "phenomenon_id")
+    )
+    vec = CountVectorizer(analyzer="char", ngram_range=(2, 4), min_df=12, binary=True)
+    x = vec.fit_transform(docs["text"])
+    names = vec.get_feature_names_out()
+    freq = np.asarray(x.sum(axis=0)).ravel()
+    occupied = set().union(*TERMS.values())
+    for d in sorted(set(docs["role"])):
+        counts = np.asarray(x[(docs["role"] == d).to_numpy()].sum(axis=0)).ravel()
+        score = counts / (freq + 12)
+        learned = set()
+        for j in np.argsort(-score, kind="stable"):
+            if score[j] < 0.62 or len(learned) >= 24:
+                break
+            word = str(names[j])
+            if word in occupied or not re.fullmatch("[一-鿿]{2,4}", word):
+                continue
+            # Reject fragments of repeated copy and terms tied to a single shared title.
+            if (
+                len(
+                    {
+                        s[:12]
+                        for s in sample.filter(
+                            (pl.col("role") == d) & pl.col("text").str.contains(word, literal=True)
+                        )["text"]
+                    }
+                )
+                < 16
+            ):
+                continue
+            if not any(w in word for w in TERMS[d] | learned):
+                learned.add(word)
+        TERMS[d].update(learned)
+        occupied.update(learned)
+
+
+def merchandise(e):
+    ids = {
+        r: k
+        for k, rows in e.filter(pl.col("domain") == "products")
+        .select("economic_id", "source_entity_ids")
+        .iter_rows()
+        for r in rows
+    }
+    with EconomicStore().connect(include_auxiliary=True) as db:
+        rows = db.execute("""
+            SELECT DISTINCT p.entity_id,strftime(p.date,'%Y-%m'),p.brand,p.ip_name,
+                   json_extract_string(m.attributes,'$.provider.title')
+            FROM products p JOIN products_kleardata_metadata m USING (entity_id,date)
+            WHERE m.layer='product' """).fetchall()
+    history = defaultdict(set)
+    # Only unambiguous long forms nominate a particular SKU. Preserve its observation month.
+    owners = defaultdict(set)
+    for rid, month, brand, ip, title in rows:
+        if rid not in ids or not title:
+            continue
+        key = ids[rid]
+        clean = compact(title)
+        anchors = {compact(v) for v in (brand, ip) if v and len(compact(v)) >= 2}
+        forms = {clean, clean[:12]}
+        forms.update(clean[clean.index(t) :][:10] for t in anchors if t in clean)
+        for token in forms:
+            if len(token) >= 8 and (token == clean or len(clean) - len(token) <= 4):
+                owners[token].add(key)
+                history[key, month].add(token)
+    return {(k, m): {t for t in words if len(owners[t]) == 1} for (k, m), words in history.items()}
+
+
 def economic_terms(e):
-    offers = defaultdict(set)
-    for d, names in PRODUCTS.items():
-        for name in names.split():
-            offers[name].add(d)
-    offers.update({"住宿": {"住宿接待"}, "城市轨道交通": {"市内交通"}, "公共汽电车客运": {"市内交通"}})
     for row in e.iter_rows(named=True):
         name, domain, level = (row[k] for k in ("name", "domain", "level"))
-        alias = {compact(name), *ALIASES.get(name, "").split(), *OBJECT_TERMS.get(name, "").split()}
-        if level == "general" and (domain in ("products", "services") or name == "漫展"):
-            sources = offers.get(name)
-            if name == "宝可梦卡牌" and row["category"] != "卡牌":
-                continue
-        elif level != "specific":
-            continue
+        alias = {
+            compact(name),
+            *ALIASES.get(name, "").split(),
+            *OBJECT_TERMS.get(name, "").split(),
+        }
+        cat = row["category"] or ""
+        cues = " ".join([name, cat, *row["functions"], *row["demand_types"], *row["keywords"]])
+        sources = set()
+        if domain == "products":
+            sources = {d for d, pat in PURPOSE.items() if re.search(pat, cues, re.IGNORECASE)}
+            if not sources:
+                sources = {d for d in PURPOSE if set(TERMS[d]) & {compact(word) for word in row["keywords"]}}
+            if re.search("手办|周边|卡牌|盲盒|玩偶|专辑|公仔", cues):
+                sources.update(d for d in DISCOVERED if d.endswith("开箱") and d[:-2] in cues)
+            if level == "specific" and any("-product-" in rid for rid in row["source_entity_ids"]):
+                alias.clear()
+            elif level == "specific" and any("-brand-" in rid for rid in row["source_entity_ids"]):
+                alias = {compact(name + cat)}
+        elif domain == "services":
+            sources = {
+                d
+                for pattern, d in [
+                    ("住宿|饭店", "住宿接待"),
+                    ("交通|客运", "市内交通"),
+                    ("餐饮|餐费", "餐饮到店"),
+                    ("博物馆|展览", "景区参观"),
+                ]
+                if re.search(pattern, name)
+            }
         elif domain == "games":
-            if name not in ALIASES and not re.search("[一-鿿]", name) and len(compact(name)) < 7:
+            if name not in ALIASES and not re.search("[一-鿿]", name) and len(compact(name)) < 5:
                 continue
             sources = {"游戏操作"}
         elif domain == "movies":
             sources = {"院线观看"}
-        elif domain == "tourism" and row["functions"]:
+        elif domain == "tourism" and level == "specific":
             sources = {"城市游览", "景区参观"}
         elif domain == "events":
-            sources = set()
             for pattern, d in [
-                ("展|漫|同人", "线下展会"),
+                ("展|漫|同人|嘉年华", "线下展会"),
                 ("赛|足球|篮球|球联", "赛事观赛"),
                 ("音乐|演唱|演出", "现场演出"),
             ]:
-                if re.search(pattern, row["category"]):
+                if re.search(pattern, cat + name):
                     sources.add(d)
             alias.add(compact(re.sub("^20[0-9]{2}年?", "", name)))
-        else:
-            continue
+        if domain == "products" and level == "specific" and cat == name and "/" in name:
+            alias.update(
+                compact(t)
+                for t in name.split("/")
+                if len(t) >= 2
+                and t
+                not in (
+                    "宠物",
+                    "礼物",
+                    "商业设备",
+                    "动漫",
+                    "食品",
+                    "配件",
+                    "其他",
+                    "模型",
+                    "饰品",
+                    "服装",
+                    "服饰",
+                    "工具",
+                )
+            )
         if sources:
-            yield row["economic_id"], sources, {a for a in alias if len(a) >= 2}
+            yield (
+                row["economic_id"],
+                sources,
+                {a for a in alias if len(a) >= 2 and not a.isdigit()},
+            )
 
 
 def scan(folder, economy):
+    seeds = set().union(*TERMS.values())
+    expand_terms(folder)
+    induced = {t: d for d, ts in TERMS.items() for t in ts - seeds}
+    for term, sector in discover(folder).select("term", "sector").iter_rows():
+        if term in seeds or term in TERMS or term in induced:
+            continue
+        DISCOVERED.add(term)
+        TERMS[term] = {term}
+        ACTIVITY[term] = term
+        CATEGORIES[term] = re.escape(sector)
+    history = merchandise(economy)
     ids = defaultdict(list)
     for d, terms in TERMS.items():
         for t in terms:
@@ -231,23 +492,55 @@ def scan(folder, economy):
     for key, _, terms in economic_terms(economy):
         for t in terms:
             ids[t].append(key)
-    tags = pl.DataFrame({"term": list(ids), "node": list(ids.values())}).explode("node")
-    pattern = list(ids)
+    for (key, _), words in history.items():
+        for word in words:
+            ids[word].append(key)
+    limits = pl.DataFrame(
+        [(key, word, m) for (key, m), words in history.items() for word in words],
+        schema=["node", "term", "month"],
+        orient="row",
+    )
+    tags = pl.DataFrame({"term": list(ids), "node": [sorted(set(keys)) for keys in ids.values()]}).explode(
+        "node"
+    )
+    pattern = sorted(ids)
+    tags = tags.with_columns(
+        pl.col("term").replace_strict(induced, default=None, return_dtype=pl.String).alias("section")
+    )
+    tags = tags.join(
+        limits.select("node", "term").unique().with_columns(pl.lit(True).alias("timed")),
+        on=["node", "term"],
+        how="left",
+    )
     out = folder / "hits"
     out.mkdir(exist_ok=True)
     for path in sorted(folder.glob("*.parquet")):
         f = pl.read_parquet(path).with_row_index("i")
         title = text_expr(pl.col("title"))
-        full = pl.concat_str([title, text_expr(pl.col("tags")), text_expr(pl.col("detail"))], separator="|")
+        full = pl.concat_str(
+            [title, text_expr(pl.col("tags")), text_expr(pl.col("detail"))],
+            separator="|",
+        )
         pairs = (
             f.select(
-                "i", title.alias("title"), full.str.extract_many(pattern, overlapping=True).alias("term")
+                "i",
+                pl.col("category").replace_strict(SECTION, default="").alias("sector"),
+                title.alias("title"),
+                full.str.extract_many(pattern, overlapping=True).alias("term"),
             )
             .explode("term")
             .drop_nulls()
             .unique(["i", "term"])
             .join(tags, on="term")
+            .filter(pl.col("section").is_null() | (pl.col("section") == pl.col("sector")))
+            .join(
+                limits.filter(pl.col("month") == path.stem),
+                on=["node", "term"],
+                how="left",
+            )
+            .filter(pl.col("timed").is_null() | pl.col("month").is_not_null())
             .with_columns(pl.col("title").str.contains(pl.col("term"), literal=True).alias("direct"))
+            .filter(~pl.col("node").is_in(list(DISCOVERED)) | pl.col("direct"))
             .group_by("i", "node")
             .agg(pl.col("direct").max(), pl.len().alias("n"))
         )
@@ -292,7 +585,12 @@ def enrich(folder, economy):
             .explode("place")
             .join(locations, on="place")
             .filter(pl.col("txt").str.contains(pl.col("mode")))
-            .select("i", "node", pl.lit(True).alias("direct"), pl.lit(1, dtype=pl.UInt32).alias("n"))
+            .select(
+                "i",
+                "node",
+                pl.lit(True).alias("direct"),
+                pl.lit(1, dtype=pl.UInt32).alias("n"),
+            )
             .unique()
         )
         hits = pl.concat([hits, local]).filter(
@@ -306,7 +604,10 @@ CATEGORIES = {
     for pat, ds in [
         ("游戏|电竞|电子竞技|桌游|音游", "游戏操作"),
         ("模玩|手工|周边|桌游|粉丝", "盲盒抽取 周边收藏 专辑收藏 卡牌收藏"),
-        ("手工|模玩|DIY", "手工制作 装饰材料 塑形材料 拼豆耗材 编织材料 制作工具 积木拼搭"),
+        (
+            "手工|模玩|DIY",
+            "手工制作 装饰材料 塑形材料 拼豆耗材 编织材料 制作工具 积木拼搭",
+        ),
         ("美妆|仿妆|穿搭|时尚", "服饰搭配 美妆造型 彩妆用品 角色装扮 服装道具"),
         ("演奏|音乐教学", "乐器演奏"),
         ("绘画|手工", "绘画创作 画材使用"),
@@ -346,21 +647,101 @@ def read_hits(folder, path, raw):
     )
 
 
+def refine_hits(folder, e):
+    places = dict(e.filter(pl.col("domain") == "tourism").select("economic_id", "name").iter_rows())
+    places = {k: re.escape(v.removesuffix("市")) for k, v in places.items() if len(v) > 1}
+    # Only a named game in the same craft title can supply a design. No inferred game play.
+    ids = {
+        key
+        for key, n, rids in e.filter(pl.col("domain") == "games")
+        .select("economic_id", "name", "source_entity_ids")
+        .iter_rows()
+        if n in ALIASES or any(t.startswith("games:cn-") for t in rids)
+    }
+    for path in sorted(folder.glob("*.parquet")):
+        fp = folder / "hits" / path.name
+        raw = pl.read_parquet(path, columns=["title", "category"]).with_row_index("i")
+        hits = pl.read_parquet(fp).filter(pl.col("node") != "游戏图案取材")
+        title = pl.col("title").fill_null("")
+        node = pl.col("node")
+        place = node.replace_strict(places, default=None)
+        virtual = title.str.contains(
+            "(?i)光遇|原琴|逆水寒弹琴|模拟钢琴|虚拟钢琴|钢琴块|蛋仔派对|明日之后|游戏内|第五人格钢琴|roblox|原神.{0,5}(弹琴|琴谱|风物之诗琴|演奏)"
+        )
+        artificial = title.str.contains("(?i)ai.{0,12}(唱|歌手)|sovits|rvc翻唱|虚拟歌手|人力翻唱")
+        departure = title.str.contains(place + r"(?:市)?(?:出发|启程|飞往|到|前往|至)").fill_null(False)
+        collision = ((place == "白山") & title.str.contains("长白山")) | (
+            (place == "大理") & title.str.contains("大理石")
+        )
+        hits = (
+            hits.join(raw, on="i")
+            .filter(
+                ~(
+                    (node.is_in(["乐器演奏", "乐谱使用", "音乐学习"]) & virtual)
+                    | ((node == "人声录制") & artificial)
+                    | departure
+                    | collision.fill_null(False)
+                )
+            )
+            .select(hits.columns)
+        )
+        direct = hits.filter(pl.col("direct"))
+        use = (
+            direct.filter(pl.col("node").is_in(ids))
+            .select("i")
+            .unique()
+            .join(direct.filter(pl.col("node") == "手工制作"), on="i")
+            .join(raw, on="i")
+            .filter(
+                pl.col("title").str.contains(
+                    "拼豆|钩针|粘土|黏土|咕卡|刺绣|扭扭棒|羊毛毡|滴胶|热缩片|折纸|十字绣|拼贴|软陶"
+                )
+            )
+            .select("i", pl.lit("游戏图案取材").alias("node"), "direct", "n")
+        )
+        pl.concat([hits, use]).write_parquet(fp)
+    return ids
+
+
 def aggregate(folder, economy):
+    TERMS["游戏图案取材"] = {"图纸", "图案", "像素画"}
+    design = refine_hits(folder, economy)
     valid = [(a, b) for a, targets in NEXT.items() for b in targets.split()]
     valid += [(d, k) for k, ds, _ in economic_terms(economy) for d in ds]
     valid += [("市内交通", k) for k, _, _ in geography(economy)]
+    valid.extend(("游戏图案取材", key) for key in design)
     known = set(valid)
-    valid += [
-        (d, t) for d in ACTIVITY for t in TERMS if t != d and (t, d) not in known and (d, t) not in known
-    ]
-    allowed = pl.DataFrame(valid, schema=["src", "dst"], orient="row")
-    parts, totals = [], []
+    valid += [(d, t) for d in TERMS for t in TERMS if t != d and (t, d) not in known and (d, t) not in known]
+    allowed = pl.DataFrame(valid, schema=["src", "dst"], orient="row").unique()
+    parts, totals, evidence = [], [], []
+
+    def examples(rows):
+        return rows.sort(
+            ["both", "explicit", "aligned", "action", "ad", "bvid"],
+            descending=[True, True, True, True, False, False],
+        ).unique(KEY, maintain_order=True)
+
     for path in sorted(folder.glob("*.parquet")):
         raw = pl.read_parquet(
-            path, columns=["phenomenon_id", "origin", "category", "date", "title", "variants", "channel"]
+            path,
+            columns=[
+                "bvid",
+                "phenomenon_id",
+                "origin",
+                "category",
+                "date",
+                "title",
+                "variants",
+                "channel",
+            ],
         )
+        title = text_expr(pl.col("title"))
+        variant = text_expr(pl.col("variants").list.first())
+        masked = pl.concat_str([title.str.split(variant).list.join("|")])
         base = raw.select(
+            masked.alias("masked"),
+            "bvid",
+            pl.col("title").str.slice(0, 100).alias("example"),
             pl.col("phenomenon_id").alias("c"),
             "origin",
             pl.col("date").dt.strftime("%Y%m").alias("month"),
@@ -396,7 +777,10 @@ def aggregate(folder, economy):
             .drop("left")
         )
         selected = pl.concat(
-            [root.with_columns(pl.lit("").alias("src"), pl.col("direct").alias("both")), joint],
+            [
+                root.with_columns(pl.lit("").alias("src"), pl.col("direct").alias("both")),
+                joint,
+            ],
             how="diagonal",
         ).join(base, on="i")
         selected = selected.filter(
@@ -408,20 +792,75 @@ def aggregate(folder, economy):
         selected = (
             selected.join(category, on="i")
             .with_columns(
-                pl.col("cat").str.contains(topic.replace_strict(CATEGORIES, default="a^")).alias("aligned"),
+                pl.col("cat")
+                .str.contains(
+                    topic.replace_strict(
+                        {
+                            **{
+                                d: "|".join(cat for cat, r in SECTION.items() if r == d)
+                                for d in SECTION.values()
+                            },
+                            **CATEGORIES,
+                        },
+                        default="a^",
+                    )
+                )
+                .alias("aligned"),
                 pl.col("cat")
                 .str.contains("鬼畜|配音|影视剪辑|搞笑|翻唱|音乐综合|小剧场|音MAD|影视整活")
                 .alias("spoof"),
             )
             .drop("cat")
         )
-        parts.append(selected.drop("i").with_columns((pl.col("n") > 1).alias("multi")).drop("n"))
+        independent = pl.col("masked").str.contains_any(sorted(set().union(*TERMS.values())))
+        selected = selected.with_columns(
+            (independent & pl.col("explicit") & pl.col("both")).alias("independent")
+        )
+        evidence.append(
+            examples(
+                selected.filter(pl.col("direct") & ~pl.col("reply")).select(
+                    *KEY,
+                    "both",
+                    "explicit",
+                    "aligned",
+                    "action",
+                    "ad",
+                    "bvid",
+                    "example",
+                )
+            )
+        )
+        parts.append(
+            selected.drop("i", "masked", "example", "bvid")
+            .with_columns((pl.col("n") > 1).alias("multi"))
+            .drop("n")
+        )
     keys = ["c", "src", "dst"]
-    flags = ["aligned", "spoof", "both", "direct", "action", "explicit", "multi", "game", "ad", "reply"]
+    flags = [
+        "independent",
+        "aligned",
+        "spoof",
+        "both",
+        "direct",
+        "action",
+        "explicit",
+        "multi",
+        "game",
+        "ad",
+        "reply",
+    ]
+    examples(pl.concat(evidence)).select(*KEY, "bvid", "example").write_parquet(
+        folder / "hits" / "examples.parquet"
+    )
     t = pl.concat(totals).group_by("c").agg(pl.col("origin").n_unique().alias("total"))
     u = pl.concat(parts).group_by(*keys, "origin").agg(pl.col("month").min(), pl.col(flags).max())
+    u.filter(pl.col("src") != "").group_by(keys).agg(pl.col("origin")).write_parquet(
+        folder / "hits" / "support.parquet", compression="zstd"
+    )
     a = u.group_by(keys).agg(
-        pl.len().alias("hits"), pl.col("month").n_unique().alias("months"), pl.col(flags).sum()
+        pl.len().alias("hits"),
+        pl.col("month").n_unique().alias("months"),
+        pl.col(flags).sum(),
     )
     a = a.join(t, on="c")
     a = a.join(
@@ -431,7 +870,9 @@ def aggregate(folder, economy):
     ).with_columns(pl.coalesce("den", "total").alias("den"))
     main = a.filter(pl.col("src") == "")
     candidates = a.join(
-        main.select("c", "dst", pl.col("hits").alias("target_n")), on=["c", "dst"], how="left"
+        main.select("c", "dst", pl.col("hits").alias("target_n")),
+        on=["c", "dst"],
+        how="left",
     )
     traditional = pl.DataFrame(sorted(known), schema=["src", "dst"], orient="row").with_columns(
         pl.lit(True).alias("known")
@@ -441,7 +882,7 @@ def aggregate(folder, economy):
         .filter(
             (pl.col("src") == "")
             | pl.col("known")
-            | ((pl.col("both") >= 4) & (pl.col("den") > pl.col("target_n")))
+            | ((pl.col("both") >= 3) & (pl.col("den") > pl.col("target_n")))
         )
         .drop("target_n", "known")
         .sort(keys)
@@ -543,199 +984,780 @@ ACTIVITY = {
 }
 
 
-def domain_features(a, c, e):
-    desc = {p: n + " " + d for p, n, d in c.select("phenomenon_id", "name", "description").iter_rows()}
-    types = dict(e.select("economic_id", "domain").iter_rows())
-    vectors = []
-    for r in a.iter_rows(named=True):
-        pid, s, d = (r[k] for k in KEY)
-        doc = desc[pid]
-        role = s or d
-        domain = types.get(d)
-        overlap = bool(re.search(ACTIVITY.get(role, "a^"), doc))
-        year = re.search(r"20\d{2}", r["label"])
-        reference = compact(r["label"])
-        sequel = bool(re.search(re.escape(reference) + r"\d", compact(doc)))
-        vectors.append(
-            [
-                overlap,
-                bool(re.search(ACTIVITY.get(d, "a^"), doc)),
-                sequel,
-                bool(year),
-                bool(domain and (r["head"] or r["detail"] or r["anchor"])),
-                r["aligned"] / r["hits"],
-                r["spoof"] / r["hits"],
-                bool(
-                    re.search(
-                        "比喻|戏称|拟声|台词|绰号|称呼|唱词|歌词|借用|配音|改词|口号|对话|借指|比作|叫做|喊出|戏仿|配乐|节拍|听成|空耳|笑话|调侃|接话|称作|替换|话术|调侃|外号|虚拟|动画短片|模仿口吻",
-                        doc,
-                    )
-                ),
-                bool(
-                    re.search(
-                        "材料|购买|制作|用品|出行|打卡|开箱|收藏|手作|穿搭|旅游|妆|配方|食材|装饰|试吃|饮料|饮品|游览|复刻|试喝|翻奏|健身|烘焙|凉皮|实物|机位|角色扮演|训练|试用|演奏|拆卡|厨房|搭配|跟练|配饰|消费|现场|原料",
-                        doc,
-                    )
-                ),
-                bool(domain in ("movies", "games") and (r["core"] + r["quote"] == 0)),
-                bool(domain in ("services", "tourism") and role in ("城市游览", "市内交通", "住宿接待")),
-                bool(domain == "products" and role in ("盲盒抽取", "卡牌收藏", "饮品消费", "周边收藏")),
-            ]
-        )
-    return np.asarray(vectors, float)
+ACTIVITY.update(
+    {
+        "游戏操作": ACTIVITY["游戏操作"]
+        + "|游戏|偷袭|分路|打野|敌人|关卡|进球|逃脱|道具|赛道|闯关|打法|技术操作|联机|皮肤|残局|玩家|整场|对局|战斗|组队|角色技能|实况",
+        "手绘动画制作": "手书|手绘|画面|描绘|动画|分镜|二创|重画|逐帧|绘制|换角|模版|画出|角色版",
+        "舞蹈练习": "舞|翻跳|动作|跟跳|律动|手势|卡点|练习室|双人|扭腰|摇摆|扭动|摇$",
+        "人声录制": "唱|歌曲|翻录|嗓音|歌声|歌手|声线|改词|歌迷|合声|接力|演绎|一人多角",
+        "三维动画制作": "模型|3D|三维|mmd|虚拟|角色舞|动作数据|动画",
+        "配音录制": "配音|换声|模仿|声线|发音",
+        "声音合成": "调教|声音|音源|人力|音色|鬼畜|合成|演唱|改编|调音|变声|音节|歌声|曲调",
+        "视频剪辑": "混剪|改剪|剪辑|镜头|节奏|剪成|转场|对比|变装|卡点|片段|剪出|衔接|视频模板",
+        "摄影拍摄": ACTIVITY["摄影拍摄"] + "|变装|转场|光影|出片|运镜",
+        "绘画创作": ACTIVITY["绘画创作"] + "|图案|临摹|形象|绘制|画风|头像|画出|手书|二创|画成",
+        "线下展会": ACTIVITY["线下展会"] + "|角色扮演|cos|翻跳|舞蹈|宅舞|逛展",
+        "现场演出": "现场|应援|演唱会|舞台|歌迷|巡演|演出",
+        "摄影器材": "相机|机位|手机|运镜|拍摄|镜头",
+        "图书阅读": "读书|教辅|学习|教材|辅导书|课本|练习册",
+        "交通": "旅行|跨城|行程|城市|景点|搭子|高铁|旅游|打卡|出行|攻略|出游|出发|骑行|游客|观赛|观光|比赛|球迷|徒步|景区|线路",
+        "餐饮到店": ACTIVITY["餐饮到店"] + "|逛吃|旅游|打卡|出游|咖啡店|探店|就餐|门店|摊位|路边摊|搭子",
+        "赛事观赛": ACTIVITY["赛事观赛"] + "|主场|客场|看球|对阵|城市联赛|夺冠",
+        "宠物饲养": "喂养|猫咪|养猫|宠物|饲养|养狗|养鱼",
+        "饮品消费": ACTIVITY["饮品消费"] + "|咖啡|拿铁|奶茶|豆浆|调制|饮用",
+        "角色装扮": ACTIVITY["角色装扮"] + "|扮演|装扮|仿妆|变装",
+        "入场票务": "电影|观影|门票|球迷|入场|漫展|巡演|赛事|出游|演出|影院",
+    }
+)
+for d in ["异地出行", "市内交通", "住宿接待", "景区参观"]:
+    ACTIVITY[d] = ACTIVITY["交通"]
 
-
-def economic_context(a, e):
-    # Use names in the raw source and historical product attributes separately from the catalogue.
-    objects = set(a["dst"])
-    native = defaultdict(set)
-    for k, parents, raw in e.select("economic_id", "parent_ids", "source_entity_ids").iter_rows():
-        for obj in objects.intersection([k, *parents]):
-            for rid in raw:
-                native[rid].add(obj)
-    context = defaultdict(set)
-    with EconomicStore().connect(include_auxiliary=True) as db:
-        tables = " UNION ALL ".join("SELECT entity_id,name FROM " + d for d in sorted(e["domain"].unique()))
-        tables += """ UNION ALL SELECT entity_id,json_extract_string(attributes,'$.provider.title')
-                     FROM products_kleardata_metadata"""
-        for rid, n in db.execute(
-            f"SELECT DISTINCT entity_id,name FROM ({tables}) WHERE name IS NOT NULL"
-        ).fetchall():
-            for obj in native.get(rid, ()):
-                context[obj].add(compact(n))
-    return {k: " ".join(sorted(values)) for k, values in context.items()}
-
-
+ACTIVITY.update(
+    {
+        "咖啡制作": "咖啡|拿铁|萃取|特调|冰美式|咖啡液",
+        "彩妆用品": "美妆|妆|眼影|睫毛|眼线|口红|唇色|粉底",
+        "服装道具": "服装|装扮|穿搭|造型|仿妆|角色扮演|cosplay",
+        "装饰材料": "装饰|贴纸|咕卡|点缀|配色|奶油胶|拼贴|水钻",
+        "编织材料": "编织|毛线|扭扭棒|钩针",
+        "塑形材料": "挤压|塑形|粘土|黏土|树脂|捏捏|硅胶|泥塑",
+        "拼豆耗材": "拼豆|熨烫",
+        "制作工具": "组装|制作|编织|手作|拼装|手工|手搓|拼豆",
+        "食材使用": "自制|食谱|烹饪|食物|配方|食材|复刻|烘焙|配料|混合|原料|制作过程|蛋糕|蛋挞|三明治|巧克力|搭配食用",
+        "烹饪器具": "锅|烘焙|下厨|厨房|食谱|烹饪|加热|做饭|烤|做法|制作步骤|复刻",
+        "画材使用": "画画|画法|绘制|绘画|手绘|画材|笔刷|颜料|上色|画出|重画",
+        "运动装备": "跑步|运动|健身|锻炼|训练|登山|徒步",
+        "专辑收藏": "专辑|拆专|开专",
+        "卡牌收藏": "拆卡|卡牌|卡游|卡包|集卡|卡片|抽卡|卡册|普卡",
+        "乐谱使用": "弹奏|演奏|乐谱|编曲|翻奏|谱子|琴谱",
+        "伴奏使用": "翻唱|唱歌|演唱|合唱|伴奏",
+        "音乐学习": "教程|乐器|琴谱|翻奏|练习|学唱",
+        "舞蹈学习": "舞蹈|翻跳|跟跳|编舞|舞步|练舞",
+        "剪辑工具": "剪辑|混剪|转场|卡点|变装|特效",
+        "收纳整理": "收纳|卡册|小卡|集卡|谷子|卡牌|拆卡|卡片",
+        "便携装饰": "挂件|挂饰|挂包|痛包|包挂|玩偶|盲盒|徽章",
+        "通信配套": "手机壳|手机配件",
+    }
+)
 KEY = ["c", "src", "dst"]
+# Group aliases by shared franchise and recurring activity in evaluation.
 FAMILY = re.compile(
     "拿铁|咖啡|冰美式|蛋糕|蛋挞|小马宝莉|地铁跑酷|原神|哪吒|飞驰人生|苏超|流浪地球|冰墩墩|王者荣耀|三明治|仿妆|盲盒|鸡蛋|芝士|牛奶|颜料|咕卡|穿搭|奶茶|翻奏|运镜|健身操|翻跳|特种兵旅|迷你厨房|动画片|火影忍者|第五人格|黑神话|蛋仔派对|巧克力|牛肉|谷子|漫展|西瓜|土豆|厨房|葡萄|干饭|美食|摄影|泡沫|罗小黑"
 )
+CRAFT = "手工制作 装饰材料 编织材料 塑形材料 制作工具 拼豆耗材 积木拼搭 通信配套"
+MUSIC = "人声录制 伴奏使用 乐器演奏 音乐学习 乐谱使用 音频剪辑 声音合成"
+PERFORM = "舞蹈练习 舞蹈学习 角色装扮 服装道具 线下展会"
+MAKING = (
+    "绘画创作 画材使用 手绘动画制作 三维动画制作 模型使用 动作数据使用 影像生成 视频剪辑 剪辑工具 配音录制"
+)
+FAMILIES = [
+    CRAFT,
+    MUSIC,
+    PERFORM,
+    MAKING,
+    "美妆造型 彩妆用品 角色装扮",
+    "餐食制作 食材使用 烹饪器具 饮食体验 餐饮到店",
+    "周边收藏 卡牌收藏 专辑收藏 盲盒抽取 收纳整理 便携装饰",
+    "饮品消费 咖啡制作",
+    "健身锻炼 运动装备",
+    "摄影拍摄 摄影器材",
+    "城市游览 异地出行 市内交通 景区参观 住宿接待 餐饮到店",
+    "赛事观赛 现场演出 院线观看 入场票务",
+]
+
+
+def mechanisms(a, c, e):
+    """Measure distinct evidence for participation, inputs and service area."""
+    meta = {
+        i: (compact(n + desc), compact(" ".join(ex)))
+        for i, n, desc, ex in c.select("phenomenon_id", "name", "description", "examples").iter_rows()
+    }
+    obj = {
+        k: (cat, level, domain)
+        for k, cat, level, domain in e.select("economic_id", "category", "level", "domain").iter_rows()
+    }
+    main = {(r["c"], r["dst"]): r for r in a.filter(pl.col("src") == "").iter_rows(named=True)}
+    sound = set(MUSIC.split() + ["配音录制", "音频剪辑"])
+    live = set(PERFORM.split() + ["现场演出"])
+    animation = set(MAKING.split() + ["剪辑工具"])
+    supply = {
+        "烹饪器具",
+        "装饰材料",
+        "拼豆耗材",
+        "数码外设",
+        "绘画创作",
+        "摄影器材",
+        "彩妆用品",
+        "运动装备",
+        "食材使用",
+        "画材使用",
+        "编织材料",
+        "服装道具",
+        "制作工具",
+        "乐谱使用",
+        "模型使用",
+        "伴奏使用",
+        "动作数据使用",
+        "剪辑工具",
+        "塑形材料",
+        "咖啡制作",
+    }
+    vectors = []
+    ambiguous = Counter((domain, compact(n)) for domain, n in e.select("domain", "name").iter_rows())
+    for r in a.iter_rows(named=True):
+        pid, s, d = [r[k] for k in KEY]
+        text, samples = meta[pid]
+        cat, level, domain = obj.get(d, ("", "", ""))
+        role = s or d
+        ref = compact(r["label"])
+
+        def activity(t, pid=pid, text=text, samples=samples):
+            if not t:
+                return 0
+            v = main[pid, t]
+            hit = v["hits"]
+            cues = ACTIVITY.get(t, "a^")
+            stated = bool(re.search(cues, text))
+            literal = bool(re.search(cues, samples))
+            sector = v["aligned"] / hit
+            # Specialist contexts and multiple examples can support a subpopulation.
+            dense = v["rate"] > 0.012 and v["lift"] > 3 and hit >= 5
+            repeated = hit >= 8 and sector > 0.35 and v["months"] >= 2
+            if t == "游戏操作":
+                return (
+                    3
+                    if re.search(
+                        "游戏|躲金币|捏脸|闯关|通关|分路|偷袭|玩家|组队|打法|打野|逃脱|对局|关卡|跑酷|速通|排位|拉力赛|搭子|实战|开黑|战术",
+                        text,
+                    )
+                    and (v["rate"] > 0.012 or literal)
+                    else 0
+                )
+            if t in TRAVEL and t != "餐饮到店":
+                return (
+                    3
+                    if re.search(
+                        "旅行|旅游|景点|出行|行程|景区|出游|城市漫步|旅行者|徒步|游览|取景地|观光|街巷|游客|搭子|旅游地",
+                        text,
+                    )
+                    else int(stated)
+                )
+            if t in sound:
+                stated |= bool(
+                    re.search(
+                        "曲目|演奏|唱|翻奏|歌声|乐器|编曲|歌曲|曲调|旋律|音源|声线|调教|二创",
+                        text,
+                    )
+                )
+            if t in animation:
+                stated |= bool(re.search("剪辑|动画|手书|换角|同人|转场|角色舞|二创|卡点", text))
+            if t in live:
+                stated |= bool(re.search("扮演|出展|宅舞|舞蹈|翻跳|跟跳|舞步|舞台|练舞|编舞", text))
+            if t in (
+                "咖啡制作",
+                "饮品消费",
+                "饮食体验",
+                "餐食制作",
+                "食材使用",
+                "烹饪器具",
+                "餐饮到店",
+            ):
+                stated |= bool(
+                    re.search(
+                        "用餐|配方|烹饪|小吃|厨房|试喝|饮品|试吃|食材|口味|食谱|吃播|烘焙|制作美食|打卡美食|吃法|零食|美食|甜点|食物|菜品|品尝|吃饭|甜品",
+                        text,
+                    )
+                )
+                if re.search("反讽|口头禅|谐音|台词|空耳", text):
+                    stated = False
+            if t in ("美妆造型", "彩妆用品"):
+                stated |= bool(re.search("妆|唇色|眼线|化妆", text))
+            if t in (
+                "周边收藏",
+                "手工制作",
+                "卡牌收藏",
+                "盲盒抽取",
+                "收纳整理",
+                "便携装饰",
+            ):
+                stated |= bool(
+                    re.search(
+                        "卡牌|挂饰|盲盒|模型|玩偶|改造|贴纸|小卡|徽章|手作|收藏|装饰|周边|自制|集卡|手办|手工|公仔",
+                        text,
+                    )
+                )
+            return 2 * int(stated) + int(literal or v["core"] > 0 or dense or repeated)
+
+        source = activity(role)
+        target = activity(d) if not domain else 0
+        ok = problem = False
+        focus = main[pid, role]
+        direct = r["both"] / r["hits"]
+        ratio = r["strength"]
+        if role == "游戏图案取材":
+            source = 3
+            ok = True
+        elif domain == "products":
+            ok = bool(re.search(PURPOSE.get(role, "a^"), cat, re.IGNORECASE))
+            problem = (
+                not ok
+                and cat != "商品"
+                and ref not in text
+                and not re.search(PURPOSE.get(role, "a^"), r["label"], re.IGNORECASE)
+            )
+            if role in ("盲盒抽取", "周边收藏") and re.search(
+                "水果|榴莲|食物|海鲜|零食|食品|旅游|机票|开蚌|歌曲|歌词", text
+            ):
+                problem = True
+            if re.search("(不带|不用|无|免)" + re.escape(ref), text):
+                problem = True
+            if (
+                role in ("周边收藏", "卡牌收藏", "盲盒抽取")
+                and len(ref) <= 6
+                and ref not in compact(cat)
+                and not ok
+                and cat not in ("商品", "卡牌")
+            ):
+                problem = True
+            if (
+                role in ("饮品消费", "食材使用", "饮食体验")
+                and len(ref) > 3
+                and any(t in ref and len(t) >= 3 for t in TERMS[role])
+            ):
+                ok = True
+        elif domain == "tourism":
+            ok = (role == "城市游览" and cat in ("城市", "全域旅游", "省级地区", "北京全市旅游")) or (
+                role == "景区参观" and "景区" in cat
+            )
+            problem = cat == "北京市分区旅游" or bool(
+                re.fullmatch(
+                    "东方|和平|朝阳|长安|鼓楼|家乡|全国|共和|新城|英雄|南山|东风|大同区",
+                    r["label"],
+                )
+            )
+        elif domain == "services":
+            ok = role in TRAVEL
+        elif domain == "movies":
+            ok = r["core"] > 0 or (r["quote"] > 0 and len(ref) >= 3)
+            problem = not ok or bool(re.search(re.escape(ref) + r"\d", text))
+        elif domain == "games":
+            ok = (r["core"] > 0 or r["quote"] > 0 or ratio >= 0.055 or r["hits"] >= 15) and (
+                direct >= 0.15 or r["direct"] > 0
+            )
+            problem = bool(
+                re.search(
+                    "梗概|戏称|谐音|绰号|拟声|空耳|改词|替换|口号|改编歌曲|语气|喊出|模仿发音",
+                    text,
+                )
+            ) and not re.search("玩法|玩家|对局|出手|玩家|技能|操作", text)
+        elif domain == "events":
+            ok = bool(re.search("展|联赛|音乐节|演唱会|赛事|杯赛|嘉年华|漫展|展会", r["label"]))
+            problem = not ok or bool(re.search("戏称|玩笑|调侃|谐音", text) and not r["core"])
+        supported = source >= 2 and not problem
+        known = d in NEXT.get(s, "").split()
+        parts = re.split("[/·（） ]", cat)
+        category_evidence = any(len(t) >= 2 and compact(t) in text for t in parts)
+        generic = bool(
+            re.search(
+                "^(原味|早餐|好吃的|必备|风味|礼物|手工|休闲|特色|联赛|音乐|周边|其他|次元|世界|比赛|中国|电竞|粉丝|手游|同人|漫展活动)$",
+                ref,
+            )
+        )
+        direct_fit = bool(domain and re.search(PURPOSE.get(role, "a^"), ref, re.IGNORECASE))
+        contextual = domain == "products" and level == "general" and cat != r["label"] and cat != "商品"
+        vectors.append(
+            [
+                int(domain != "" and ambiguous[domain, ref] > 1),
+                generic,
+                level == "specific" and cat == r["label"],
+                len(parts),
+                category_evidence,
+                direct_fit,
+                bool(re.search("卡牌|卡片|手办|盲盒|周边|挂件|动漫|玩偶|徽章", cat)),
+                bool(re.search("乐器|钢琴|吉他|音乐|演唱会|展会", cat)),
+                bool(re.search("食品|奶粉|饮料|零食|坚果|甜点|糕点|面包|咖啡|巧克力", cat)),
+                contextual and not category_evidence,
+                contextual and not ok,
+                ref in samples,
+                ref in text and ref in samples,
+                ref in text and len(ref) >= 3,
+                ref in text and direct > 0.1,
+                bool(domain and not problem and ok and (direct_fit or category_evidence or ref in text)),
+                source,
+                target,
+                source + target,
+                source * target,
+                d in supply,
+                role in supply,
+                ok,
+                problem,
+                supported,
+                supported and (ok or known),
+                bool(domain and supported),
+                int(ok) * (source + 1),
+                int(not problem) * (source + 1),
+                focus["aligned"] / max(1, focus["total"]),
+                direct * ratio,
+                focus["months"] / (focus["hits"] + 1),
+                int(supported) * direct,
+                source * focus["rate"],
+                bool(
+                    re.search(
+                        "展示|收藏|试吃|跟练|行程|仿妆|搭配|制作|游玩|球迷|观赛|玩偶|周边|饮品|同款|教程|旅行|打卡|集卡|饮料|挑战|练习|探店",
+                        text,
+                    )
+                ),
+            ]
+        )
+    return np.asarray(vectors, dtype=float)
+
+
+def context_features(a, c):
+    # Multiple creative practices can transfer a work, even outside its original section.
+    media = {
+        "声音合成 人声录制 伴奏使用 乐器演奏 音乐学习 乐谱使用 音频剪辑": r"唱|填词|改词|歌曲|歌词|舞曲|曲目|编曲|曲风|调教|音乐|音源|曲调|节拍|声线|旋律|演奏|翻奏|弹奏|原曲|伴奏|副歌|歌名|歌手|乐队|乐曲|配乐|琴|音mad|小曲|音频|舞蹈|舞步|翻跳|宅舞",
+        "三维动画制作 手绘动画制作 模型使用 动作数据使用 绘画创作 剪辑工具 视频剪辑 画材使用 影像生成 动画练习": r"角色|动画|二创|同人|meme|手书|剪辑|卡点|绘|画|转场|变装|换装|舞|翻跳|形象|建模|调教|换角|模版|模板|复刻|分镜|混剪|音mad|拟人|换脸|拟兽|翻拍|重演|编排",
+        "配音录制 声音合成 音频剪辑": r"声线|有声|对话|台词|口音|声调|原声|音色|音频|角色|变声|音效|拟声|配音|模仿|声优|声带|换声|调教|改编|鬼畜",
+        "舞蹈练习 舞蹈学习 动作数据使用 角色装扮 三维动画制作": r"舞|翻跳|编舞|跟跳|动作|节拍|律动|摇摆|摇$|跟练|扭动|手势",
+        "乐器演奏 人声录制 舞蹈练习 现场演出": r"演唱会|巡演|歌手|歌迷|舞台|偶像|应援|现场|女团|男团|演出|乐队",
+        "周边收藏 盲盒抽取 手工制作 便携装饰 卡牌收藏 角色装扮 绘画创作 模型使用": r"角色|形象|吉祥物|公仔|玩偶|表情包|周边|收藏|改造|卡牌|开箱|同人|手办|二创|挂件|拟人|装扮|动漫|动画|游戏人物|ip形象|手作",
+        "游戏操作 数码外设": r"游戏|玩家|战术|关卡|对局|通关|击杀|开黑|打法|队友|实战|挑战关卡|战场|闯关|排位|打野|上分|出招|操作|组队|战斗",
+    }
+    cats = {d: pat for d, pat in CATEGORIES.items()}
+    for cat, t in SECTION.items():
+        cats[t] = cats.get(t, "a^") + "|" + re.escape(cat)
+    cats.update(
+        {
+            "模型使用": "MMD|3D|动画",
+            "动作数据使用": "MMD|3D|舞蹈",
+            "伴奏使用": "翻唱|音乐|演奏",
+            "剪辑工具": "剪辑|AMV|动画|手书",
+            "乐谱使用": "音乐|演奏",
+            "影像生成": "AI|动画|绘画",
+        }
+    )
+    topics = {}
+    for pid, name, description, regions in c.select(
+        "phenomenon_id", "name", "description", "regions"
+    ).iter_rows():
+        text = (name + description).lower()
+        domains = set()
+        for roles, pat in media.items():
+            if re.search(pat, text):
+                domains.update(roles.split())
+        high = {d for d, v in cats.items() if re.search(v, " ".join(regions[:3]))}
+        low = {d for d, v in cats.items() if re.search(v, " ".join(regions))}
+        topics[pid] = (domains, high, low)
+    root = {(r["c"], r["dst"]): r for r in a.filter(pl.col("src") == "").iter_rows(named=True)}
+    creative = set(" ".join(media.keys()).split()) - {
+        "游戏操作",
+        "数码外设",
+        "周边收藏",
+        "盲盒抽取",
+        "便携装饰",
+        "手工制作",
+        "卡牌收藏",
+        "角色装扮",
+        "现场演出",
+    }
+    strong = defaultdict(set)
+    for (pid, d), r in root.items():
+        if d in creative and r["aligned"] >= 3 and r["aligned"] >= 0.2 * r["hits"] and r["both"] >= 2:
+            strong[pid].add(d)
+    features = []
+    for r in a.iter_rows(named=True):
+        pid, s, d = [r[t] for t in KEY]
+        role = s or d
+        target = role if r["kind"] == 4 else d
+        domains, high, low = topics[pid]
+        start = root[pid, role]
+        active = strong[pid]
+        fields = [
+            len(active),
+            len(active & domains),
+            len(active & high),
+            len(domains),
+            bool(domains),
+            role in domains and target in domains,
+            role in creative and target in creative,
+            role in active or target in active,
+            bool(active & set(MUSIC.split())),
+            bool(active & set(MAKING.split())),
+            r["aligned"] >= 2 and r["both"] >= 2,
+            r["both"] >= 2 and r["explicit"] >= 2,
+            r["months"] >= 2 and r["aligned"] >= 2,
+            min(r["aligned"], r["both"], r["explicit"]) / r["hits"],
+        ]
+        for node, item in [(role, start), (target, root[pid, target])]:
+            n = item["hits"]
+            evidence = node in domains or node in high
+            fields.extend(
+                [
+                    node in creative,
+                    node in domains,
+                    node in low,
+                    node in high,
+                    node in active,
+                    node in creative and evidence,
+                    evidence and item["both"] >= 2,
+                    evidence and item["aligned"] >= 2,
+                    evidence and n >= 3,
+                    item["aligned"] / n if evidence else 0,
+                    item["both"] / n if evidence else 0,
+                    n if evidence else 0,
+                    item["explicit"] / n if node in creative else 0,
+                ]
+            )
+        features.append(fields)
+    return np.log1p(np.asarray(features, dtype=float))
+
+
+def participation(a, c):
+    # A slogan can occur in many unrelated activities. Compare specialist use to the
+    # whole phenomenon, and distinguish enacted formats from generic expressions.
+    general = "吐槽|口头禅|感叹|语气|夸赞|反问|回复|接话|回应|评价|调侃|讽刺|形容|句式|反讽|代指|语境|评论区|玩笑|感慨|夸张|嘲讽|质问|自嘲|谐音|空耳|称呼"
+    remake = "改编|剪辑|演绎|仿拍|还原|模仿|二创|换脸|填词|同人|绘制|重现|改写|混音|配音|翻唱|翻跳|手书|表演|动画|复刻|改成|翻奏|换装|演唱|演奏|扮演|再创作"
+    tangible = "打卡|活动|现场|出行|游览|参观|搭配|周边|手工|体验|制作|美食|开箱|实物|商品|联名|收藏|手作|探店|赛事|约拍|穿搭|运动|旅行|收集|购买|组装|组队|对局|通关"
+    docs = {}
+    for pid, n, desc, reg, ex in c.select(
+        "phenomenon_id", "name", "description", "regions", "examples"
+    ).iter_rows():
+        t = (n + desc).lower()
+        docs[pid] = [len(re.findall(p, t)) for p in (general, remake, tangible)] + [
+            len(n),
+            bool(re.search("《|》|翻跳|翻唱|改编|翻奏|之歌|手书|音乐", n)),
+            bool(
+                re.search(
+                    "舞|音乐|翻唱|演奏|动画|手书|绘画|鬼畜|MMD|配音",
+                    reg[0] if reg else "",
+                )
+            ),
+            len(re.findall(remake, " ".join(ex))),
+        ]
+    main = a.filter(pl.col("kind") == 2)
+    roles = set(main["dst"])
+    cn = defaultdict(Counter)
+    for pid, d, n, direct, aligned, independent, explicit, action in main.select(
+        "c", "dst", "hits", "both", "aligned", "independent", "explicit", "action"
+    ).iter_rows():
+        cn[pid].update(
+            {
+                "n": n,
+                "d": direct,
+                "a": aligned,
+                "i": independent,
+                "x": explicit,
+                "u": action,
+                "creative": n * (d in CREATIVE),
+                "r": 1,
+            }
+        )
+    features = []
+    for r in a.iter_rows(named=True):
+        pid, s, d = [r[k] for k in KEY]
+        role = s or d
+        lang, enact, real, *rest = docs[pid]
+        art = role in CREATIVE
+        b = cn[pid]
+        n = r["hits"]
+        row = [
+            lang,
+            enact,
+            real,
+            *rest,
+            lang and not (enact or real),
+            art and lang,
+            art and enact,
+            not art and real,
+            b["creative"] / b["n"],
+            b["r"],
+            b["n"] / r["total"],
+            n / b["n"],
+            n / b["r"],
+            d in roles and d in CREATIVE,
+            art or d in CREATIVE,
+            r["kind"] == 4 and real,
+            bool(lang and not real and not art),
+            role
+            in {
+                "配音录制",
+                "手绘动画制作",
+                "三维动画制作",
+                "绘画创作",
+                "角色装扮",
+                "舞蹈练习",
+                "声音合成",
+            },
+            role
+            in {
+                "游戏操作",
+                "视频剪辑",
+                "摄影拍摄",
+                "服饰搭配",
+                "饮食体验",
+                "城市游览",
+                "手工制作",
+            },
+        ]
+        for short, field in zip(
+            "daixu",
+            ["both", "aligned", "independent", "explicit", "action"],
+            strict=True,
+        ):
+            base = (b[short] + 1) / (b["n"] + 1)
+            row.extend([base, r[field] / (n * base)])
+        features.append(row)
+    return np.log1p(np.asarray(features, dtype=float))
 
 
 def matrix(a, c, e):
-    context = dict(c.select("phenomenon_id", "description").iter_rows())
-    types = {k: domain for k, domain in e.select("economic_id", "domain").iter_rows()}
-    lookup = {(r["c"], r["dst"]): r for r in a.filter(pl.col("src") == "").iter_rows(named=True)}
-    raw = economic_context(a, e)
-    data = []
+    docs = {}
+    for pid, n, desc, t, kw in c.select(
+        "phenomenon_id", "name", "description", "type", "keywords"
+    ).iter_rows():
+        text = compact(n + desc)
+        intended = {d for d, pat in ACTIVITY.items() if re.search(pat, text)}
+        broad = set()
+        for family in FAMILIES:
+            group = set(family.split())
+            if group & intended:
+                broad.update(group)
+        docs[pid] = (
+            text,
+            intended,
+            broad,
+            t == "潮流",
+            [compact(x) for x in kw if len(compact(x)) >= 2],
+        )
+    objs = {
+        k: (domain, cat, name, level, func, ds)
+        for k, domain, cat, name, level, func, ds in e.select(
+            "economic_id",
+            "domain",
+            "category",
+            "name",
+            "level",
+            "functions",
+            "demand_types",
+        ).iter_rows()
+    }
+    roots = {(r["c"], r["dst"]): r for r in a.filter(pl.col("src") == "").iter_rows(named=True)}
+    endpoints = defaultdict(float)
+    for pid, s, d, h in a.filter(pl.col("kind") == 4).select(*KEY, "hits").iter_rows():
+        endpoints[pid, s] = max(endpoints[pid, s], h)
+    rows = []
     for r in a.iter_rows(named=True):
-        pid, s, d = [r[k] for k in KEY]
-        info = context[pid]
-        src = lookup[pid, s] if s else r
-        n = r["hits"]
-        fields = [
-            r[k]
-            for k in (
-                "kind",
-                "sim",
-                "length",
-                "head",
-                "anchor",
-                "detail",
-                "quote",
-                "core",
-                "strength",
-                "rate",
-                "lift",
-                "rank",
-                "months",
-                "hits",
-                "total",
-                "den",
-            )
-        ]
-        fields += [r[k] / n for k in ("direct", "both", "explicit", "action", "ad", "reply", "game", "multi")]
-        fields += [src[k] for k in ("core", "quote", "rate", "rank", "sim", "lift")]
-        fields += [
-            bool(re.search(p, info))
-            for p in [
-                "改词|歌词|谐音|空耳|戏称|称为|比作|口号|对白|台词|语气|配音|调侃|嘲讽|反讽|反串|拟声|广告|调侃|戏仿|代称|接话|笑点|句式|唱词|喊话|填词|配乐|换成|改写|混剪|绰号|外号|念白|吐槽|暗指",
-                "晒|展示|分享|制作|复刻|教程|跟练|完成|记录|体验|打卡|试吃|同款|穿搭|自制|演奏|使用|玩家|购买|尝试|还原|比赛|模仿|开箱|实际|旅行|练习|观影|上手|挑战",
-                "游戏|对局|挑战|上分|速通|技巧|击杀|打法|通关|操作|玩家|战绩|关卡|队友|排位|开局|技能|打野|组队",
-                "材料|工具|教程|方法|做法|贴纸|创作|绘制|试穿|配色|色号|穿搭|发型|服装|牛奶|口味|美食|制作|饮料|食材|饮品|零食|妆|眼影|拆|造型|拉花|口感|甜品|打发|菜谱|配方|装饰|烘焙|美妆|手工|复刻|开箱|还原|旅行|景点|游览|游玩|摄影|拍照|打卡|景区",
+        pid, s, d = (r[k] for k in KEY)
+        text, intent, broad, trend, kw = docs[pid]
+        top = s or d
+        start = roots[pid, top]
+        end = roots.get((pid, d), r)
+        domain, cat, name, level, functions, demands = objs.get(d, ("", "", d, "", [], []))
+        ref = compact(name)
+        h = r["hits"]
+        taught = any(t in ref and len(t) >= 3 for t in kw)
+        known = d in NEXT.get(s, "").split()
+        family = any(s in group.split() and d in group.split() for group in FAMILIES) if s else False
+
+        def evidence(row):
+            n = row["hits"]
+            return [
+                row[z]
+                for z in (
+                    "rate",
+                    "lift",
+                    "sim",
+                    "core",
+                    "quote",
+                    "head",
+                    "detail",
+                    "months",
+                    "hits",
+                    "rank",
+                )
+            ] + [
+                row[v] / n
+                for v in (
+                    "action",
+                    "ad",
+                    "reply",
+                    "aligned",
+                    "both",
+                    "direct",
+                    "multi",
+                    "explicit",
+                    "game",
+                    "spoof",
+                )
             ]
+
+        indicators = [
+            top in intent,
+            d in intent,
+            top in broad,
+            d in broad,
+            trend,
+            known,
+            family,
+            top in intent and (d in intent or known or bool(domain)),
+            s in intent and d in intent,
+            d in SECTION.values(),
+            top in SECTION.values(),
+            bool(
+                re.search(
+                    "戏称|调侃|借指|称呼|比喻|空耳|台词|口头禅|谐音|绰号|拟声|昵称|称为|外号|反讽|笑点|代称|配词|音译",
+                    text,
+                )
+            ),
+            bool(
+                re.search(
+                    "练习|舞蹈|仿妆|出行|挑战|手作|复刻|制作|尝试|收藏|打卡|旅游|试吃|开箱|配方|对局|装饰|表演|食材|博物馆|组队|购买|抽取|制作|运动|实物|跟练|对战|技能",
+                    text,
+                )
+            ),
+            bool(
+                re.search(
+                    "街头|旅游|景区|城市|出行|游览|徒步|旅行|球场|游玩|出游|打卡|逛吃|搭子",
+                    text,
+                )
+            ),
+            bool(
+                re.search(
+                    "翻唱|翻跳|音乐|歌曲|舞蹈|演奏|舞步|节奏|声线|旋律|合唱|舞曲|舞台|演唱|歌手|舞姿|编舞|歌声",
+                    text,
+                )
+            ),
+            bool(
+                re.search(
+                    "游戏|关卡|操作|通关|对战|战斗|打野|分路|玩家|队友|技能|玩法|地图|速通|对局|枪法|实战|埋伏|角色台词",
+                    text,
+                )
+            ),
+            bool(
+                re.search(
+                    "表演|扮演|二创|角色|绘制|手绘|画面|形象|动作|变装|舞|动画|剪辑",
+                    text,
+                )
+            ),
+            bool(
+                re.search(
+                    "美食|食材|食谱|吃法|吃播|饮料|配方|制作过程|烹饪|烘焙|配料|口味|品尝|甜品|食物|试喝|试吃",
+                    text,
+                )
+            ),
+            level == "general",
+            taught,
+            bool(re.search(re.escape(ref) + r"\d", text)),
+            bool(functions),
+            bool(demands),
+            bool(re.search("20[0-9]{2}", name)),
+            bool(domain and any(token in compact(cat + name) for token in TERMS[top])),
+            bool(domain and ref in text),
         ]
-        fields += [
-            types.get(d) == t for t in ["products", "games", "movies", "tourism", "events", "services"]
+        fields = [
+            r["independent"] / h,
+            start["independent"] / start["hits"],
+            r["kind"],
+            r["total"],
+            r["den"],
+            r["strength"],
+            h / end["hits"],
+            r["length"],
+            endpoints[pid, top] / start["hits"],
+            h / max(1, endpoints[pid, top]) if domain else 0,
+            r["both"] * r["aligned"] / h,
+            r["action"] * r["explicit"] / h,
         ]
-        if s:
-            dest = lookup[pid, d] if d in TERMS else r
-            fields.extend([dest["core"], dest["quote"], dest["sim"], dest["rate"], n / dest["hits"]])
-        else:
-            fields.extend([0] * 5)
-        fields.append(not s or d not in TERMS or d in NEXT.get(s, "").split())
-        titles = raw.get(d, "")
-        fields.extend([compact(r["label"]) in titles, any(t in titles for t in TERMS.get(s, ()))])
-        fields += [(s or d) == v for v in TERMS]
-        data.append(fields)
-    return np.log1p(np.asarray(data, dtype=float))
+        fields += evidence(r) + evidence(start) + evidence(end) + indicators
+        fields += [domain == x for x in ("movies", "games", "tourism", "services", "events", "products")]
+        rows.append(fields)
+    return np.column_stack(
+        [
+            np.log1p(np.asarray(rows, dtype=float)),
+            mechanisms(a, c, e),
+            context_features(a, c),
+            participation(a, c),
+        ]
+    )
+
+
+CREATIVE = set(MUSIC.split() + MAKING.split() + ["配音录制", "剪辑工具", "舞蹈练习", "舞蹈学习", "影像生成"])
 
 
 def cutoff(kind):
-    return 0.72 - 0.07 * (kind == 3) + 0.01 * (kind == 4)
+    return 0.38 - 0.06 * (kind == 3) - 0.09 * (kind == 4)
+
+
+def family(name):
+    m = FAMILY.search(name)
+    return m[0] if m else name
 
 
 def fit(a, c, e, labels):
-    x = np.column_stack([matrix(a, c, e), domain_features(a, c, e)])
-    labelled = a.with_row_index("row").join(labels, on=KEY).sort("row")
-    if labelled.height != labels.height:
+    x = matrix(a, c, e)
+    tagged = a.with_row_index("ix").join(labels, on=KEY).sort("ix")
+    if tagged.height != labels.height:
         raise ValueError(labels.join(a, on=KEY, how="anti"))
-    y = labelled["y"].to_numpy()
-    rows = labelled["row"].to_numpy()
-    family = [m[0] if (m := FAMILY.search(n)) else n for n in labelled["name"]]
-    pred, simple = np.zeros((len(y), 4)), np.zeros(len(y))
+    rows = tagged["ix"].to_numpy()
+    y = tagged["y"].to_numpy()
+    binary = y > 0
+    groups = [family(n) for n in tagged["name"]]
 
-    def forest():
-        return RandomForestClassifier(n_estimators=320, min_samples_leaf=1, random_state=73, n_jobs=4)
+    def dependency_model():
+        return ExtraTreesClassifier(
+            n_estimators=360,
+            min_samples_leaf=2,
+            max_features="sqrt",
+            n_jobs=4,
+            random_state=73,
+        )
 
-    def logistic():
-        return make_pipeline(StandardScaler(), LogisticRegression(max_iter=500))
+    def predict(train, which):
+        with threadpool_limits(limits=4):
+            clf = HistGradientBoostingClassifier(
+                max_iter=150, max_leaf_nodes=11, l2_regularization=3, random_state=0
+            ).fit(x[rows[train]], binary[train])
+            val = clf.predict_proba(x[which])[:, 1]
+        pos = train[binary[train]]
+        deps = dependency_model().fit(x[rows[pos]], y[pos]).predict_proba(x[which])
+        return val, deps
 
-    def combine(p, linear, kind):
-        membership = 1 - p[:, 0]
-        return np.where(kind == 4, membership, 0.7 * membership + 0.3 * linear)
+    p, dep = np.zeros(len(y)), np.zeros((len(y), 3))
+    for tr, te in GroupKFold(5).split(rows, y, groups):
+        p[te], dep[te] = predict(tr, rows[te])
 
-    for tr, te in GroupKFold(5).split(rows, y, family):
-        pred[te] = forest().fit(x[rows[tr]], y[tr]).predict_proba(x[rows[te]])
-        lr = logistic()
-        simple[te] = lr.fit(x[rows[tr]], y[tr] > 0).predict_proba(x[rows[te]])[:, 1]
-    model = forest().fit(x[rows], y)
-    prob = model.predict_proba(x)
-    combined = combine(pred, simple, labelled["kind"].to_numpy())
-    score = combine(prob, logistic().fit(x[rows], y > 0).predict_proba(x)[:, 1], a["kind"].to_numpy())
-    # The out-of-fold predictions calibrate scores, never overwrite predictions with labels.
-    report = {}
-    cal = IsotonicRegression(out_of_bounds="clip", y_max=0.995).fit(combined, y > 0)
+    def grade(d):
+        return np.where(d[:, 2] >= 0.70, 3, 1 + (d[:, 1] + d[:, 2] > d[:, 0]))
 
-    for name, scores in [("LR", simple), ("RF", 1 - pred[:, 0]), ("combined", combined)]:
-        for k in [0, 2, 3, 4]:
-            which = (labelled["kind"].to_numpy() == k) if k else np.ones(len(y), bool)
-            metrics = precision_recall_fscore_support(
-                y[which] > 0,
-                scores[which] >= cutoff(labelled["kind"].to_numpy()[which]),
-                average="binary",
-                zero_division=0,
-            )
-            report[name + str(k)] = [
-                int(which.sum()),
-                int((y[which] > 0).sum()),
-                *[round(float(m), 3) for m in metrics[:3]],
-            ]
-    report["necessary"] = [
-        int(((y == 3) & (pred[:, 3] >= 0.8)).sum()),
-        int((pred[:, 3] >= 0.8).sum()),
-        int((y == 3).sum()),
-    ]
-    predicted = np.where(pred[:, 3] >= 0.8, 3, 1 + (pred[:, 2] + pred[:, 3] > pred[:, 1]))
-    report["dependency_accuracy"] = float((predicted[y > 0] == y[y > 0]).mean())
-    check = np.full(a.height, np.nan)
-    check[rows] = combined
+    def metrics(mask):
+        predicted = p[mask] >= cutoff(tagged["kind"].to_numpy()[mask])
+        target = binary[mask]
+        return [
+            len(target),
+            int(target.sum()),
+            *[
+                round(float(m), 4)
+                for m in precision_recall_fscore_support(
+                    target, predicted, average="binary", zero_division=0
+                )[:3]
+            ],
+            round(float(np.mean(target == predicted)), 4),
+        ]
+
+    report = {k: metrics(tagged["kind"].to_numpy() == k) for k in [2, 3, 4]}
+    report["total"] = metrics(y >= 0)
+    report["dependency"] = round(float((grade(dep)[binary] == y[binary]).mean()), 4)
+    print("候选及分组评估", len(a), report, flush=True)
+    score, d = predict(np.arange(len(y)), np.arange(len(a)))
+    cal = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99).fit(p, binary)
+    fold_score = np.full(a.height, np.nan)
+    fold_score[rows] = p
     return a.with_columns(
-        pl.Series("fold_score", check, nan_to_null=True),
         pl.Series("score", score),
-        pl.Series("dep", np.where(prob[:, 3] >= 0.8, 3, 1 + (prob[:, 2] + prob[:, 3] > prob[:, 1]))),
+        pl.Series("dep", grade(d)),
         pl.Series("confidence", cal.predict(score)),
-    ), report
+        pl.Series("fold_score", fold_score, nan_to_null=True),
+    )
 
 
 SCHEMA = {
@@ -756,7 +1778,7 @@ def expressions(folder, catalog, roots):
         for pid, name, kw in catalog.select("phenomenon_id", "name", "keywords").iter_rows()
         if pid in roots
         for t in kw
-        if compact(t) != compact(name)
+        if len(compact(t)) >= 2 and compact(t) != compact(name)
     }
     terms = sorted({t for _, t in aliases})
     parts = []
@@ -768,7 +1790,10 @@ def expressions(folder, catalog, roots):
             raw.filter(pl.col("phenomenon_id").is_in(list(roots)))
             .explode("variants")
             .select(
-                "i", "origin", pl.col("phenomenon_id").alias("c"), text_expr(pl.col("variants")).alias("term")
+                "i",
+                "origin",
+                pl.col("phenomenon_id").alias("c"),
+                text_expr(pl.col("variants")).alias("term"),
             )
         )
         nodes = read_hits(folder, path, raw).filter(pl.col("node").is_in(list(TERMS)) & pl.col("direct"))
@@ -796,7 +1821,7 @@ def expressions(folder, catalog, roots):
         if (
             (pid, t) not in aliases
             or d not in roots[pid]
-            or h < 6
+            or h < 10
             or t.endswith(("就", "之歌"))
             or t in TERMS[d]
         ):
@@ -806,38 +1831,281 @@ def expressions(folder, catalog, roots):
             continue
         if (pid, t) not in recorded:
             recorded.add((pid, t))
-            yield (pid, "C:" + pid, "K:" + t, 1, None, 1.0, n / r["total"], n, r["total"], None)
+            yield (
+                pid,
+                "C:" + pid,
+                "K:" + t,
+                1,
+                None,
+                1.0,
+                n / r["total"],
+                n,
+                r["total"],
+                None,
+            )
         yield (pid, "K:" + t, "D:" + d, 2, r["dep"], r["confidence"], h / n, h, n, None)
 
 
-def assemble(scores, catalog, folder):
+def select_edges(scores, catalog, economy):
+    # Keep relation prediction distinct from structural constraints and directed reachability.
+    meta = {
+        k: (domain, level, name, cat)
+        for k, domain, level, name, cat in economy.select(
+            "economic_id", "domain", "level", "name", "category"
+        ).iter_rows()
+    }
+    # Category observations with the same name can belong to different platforms or hierarchies.
+    category_rows = {
+        key
+        for key, ids in economy.filter(pl.col("domain") == "products")
+        .select("economic_id", "source_entity_ids")
+        .iter_rows()
+        if any("-category" in t for t in ids)
+    }
+    evidence = {
+        p: compact(n + d) for p, n, d in catalog.select("phenomenon_id", "name", "description").iter_rows()
+    }
     roots = defaultdict(dict)
     links = []
-    kept = scores.filter(pl.col("score") >= cutoff(pl.col("kind")))
-    for pid_block in kept.partition_by("c"):
-        pid = pid_block["c"][0]
-        rows = pid_block.to_dicts()
-        direct = {r["dst"]: r for r in rows if r["kind"] == 2}
-        if not direct:
-            continue
-        reached = set(direct)
+    for block in scores.filter(pl.col("score") >= 0.15).partition_by("c"):
+        pid = block["c"][0]
+        text = evidence[pid]
+        candidates = block.to_dicts()
+        direct = {}
+        supporting = defaultdict(float)
         transfers = []
-        # A common topic alone cannot identify a downstream object. Require a connected source.
-        for r in rows:
-            s, d = r["src"], r["dst"]
-            if r["kind"] != 3 or (r["hits"] == 2 and r["both"] < 2):
+        ends = {}
+        for r in candidates:
+            s, d, h = r["src"], r["dst"], r["hits"]
+            role = s or d
+            if not s:
+                grounded = (
+                    r["core"] or r["quote"] or r["aligned"] >= 2 or (r["both"] >= 2 and r["explicit"] >= 2)
+                )
+                if d == "游戏图案取材" or (not grounded and r["score"] < 0.34):
+                    continue
+                if d in ("盲盒抽取", "周边收藏", "盲盒开箱") and re.search(
+                    "榴莲|机票|海鲜|水果|开蚌|零食|食物|歌词|翻唱", text
+                ):
+                    continue
+                if d in ("食材使用", "餐食制作", "饮食体验") and re.search(
+                    "ai吃播|模拟吃播|虚拟吃播|奶油胶|硅胶捏捏|仿真食物", text
+                ):
+                    continue
+                if d in DISCOVERED and (r["both"] < 5 or r["aligned"] < 2):
+                    continue
+                direct[d] = r
                 continue
-            if d not in NEXT.get(s, "").split() and (
-                d not in direct or s not in direct or r["score"] < 0.8 or d == "餐食制作"
-            ):
+            if r["kind"] == 3:
+                if r["score"] < cutoff(3):
+                    continue
+                prescribed = d in NEXT.get(s, "").split()
+                related = any(s in group.split() and d in group.split() for group in FAMILIES)
+                if d == "游戏图案取材" and s != "手工制作":
+                    continue
+                if d in ("食材使用", "餐食制作") and s in (
+                    "周边收藏",
+                    "手工制作",
+                    "塑形材料",
+                    "装饰材料",
+                ):
+                    continue
+                if {s, d} == {"人声录制", "声音合成"}:
+                    continue
+                if not prescribed and not related and r["score"] < 0.44:
+                    continue
+                if not prescribed and not related and r["both"] < 3:
+                    continue
+                if not prescribed and s in (
+                    "伴奏使用",
+                    "乐谱使用",
+                    "模型使用",
+                    "动作数据使用",
+                    "食材使用",
+                    "制作工具",
+                    "摄影器材",
+                    "烹饪器具",
+                    "画材使用",
+                    "游戏图案取材",
+                ):
+                    continue
+                if not prescribed and not related and r["strength"] < 0.025:
+                    continue
+                if h < 3 and not r["core"] and r["both"] < 2 and r["score"] < 0.42:
+                    continue
+                transfers.append(r)
                 continue
-            transfers.append(r)
-        while True:
-            more = {r["dst"] for r in transfers if r["src"] in reached} - reached
-            if not more:
-                break
+            if r["score"] < cutoff(4):
+                continue
+            domain, level, label, cat = meta[d]
+            ref = compact(label)
+            if domain == "products":
+                if (
+                    s in ("饮食体验", "饮品消费", "食材使用")
+                    and label == "米粉"
+                    and not re.search("米粉|螺蛳粉", text)
+                ):
+                    continue
+                if (
+                    r["score"] < 0.32
+                    and s != "乐器演奏"
+                    and not r["core"]
+                    and not r["quote"]
+                    and (r["both"] < 2 and r["aligned"] < 2)
+                ):
+                    continue
+                if s in ("饮食体验", "饮品消费", "食材使用") and re.search(
+                    "宠物|猫粮|狗粮|食品设备|原味|早餐|休闲$|手工", label
+                ):
+                    continue
+                if label in ("原味", "礼物", "手工", "早餐", "周边", "动漫", "玩具"):
+                    continue
+                if (
+                    label.count("/") >= 2
+                    and r["score"] < 0.60
+                    and (
+                        len(label.split("/")) > 4
+                        or not re.search(
+                            "贴纸|相机|盲盒|毛绒玩偶|帽子|网游周边|摄影器材|乐器/吉他|巧克力|零食/坚果",
+                            label,
+                        )
+                    )
+                ):
+                    continue
+                if label in ("好吃的", "特色", "必备", "风味", "休闲", "小吃", "其他"):
+                    continue
+                if (level == "general" and label != cat and s in ("周边收藏", "便携装饰", "盲盒抽取")) and (
+                    re.search("手办|抱枕|服饰|挂件|摆件|收纳|卡册", cat)
+                    and not any(t in text or t in ref for t in cat.split("/") if len(t) >= 2)
+                ):
+                    continue
+                if re.search("电脑|电子元件|遥控", cat) and s in (
+                    "手工制作",
+                    "乐器演奏",
+                ):
+                    continue
+                if re.search("坚果|零食|糕点", cat) and s not in (
+                    "饮食体验",
+                    "食材使用",
+                    "饮品消费",
+                ):
+                    continue
+                if s in ("盲盒抽取", "周边收藏") and re.search(
+                    "榴莲|零食|食物|水果|机票|歌词|改唱|翻唱", text
+                ):
+                    continue
+                if re.search("(无|不用|免)" + re.escape(ref), text):
+                    continue
+                if s == "卡牌收藏" and not re.search("卡牌|卡片|集换", cat):
+                    continue
+                if s == "饮食体验" and re.search("饮料|饮品|咖啡", cat):
+                    continue
+                if (
+                    s in ("周边收藏", "便携装饰", "盲盒抽取", "收纳整理")
+                    and cat not in ("商品", "卡牌")
+                    and not re.search(PURPOSE[s], cat + label, re.IGNORECASE)
+                ):
+                    continue
+                if s == "收纳整理" and not re.search("收纳|卡册|卡夹|卡砖|展示柜|保护套", ref):
+                    continue
+                if s == "周边收藏" and cat == "卡牌" and not re.search("卡牌|卡片|集卡|拆卡", text):
+                    continue
+                if s == "乐器演奏" and not re.search(PURPOSE[s] + "|效果器", cat + label):
+                    continue
+                if s == "乐器演奏" and not r["aligned"] and r["both"] < 2:
+                    continue
+            elif domain == "movies":
+                if not r["core"] or re.search(re.escape(ref) + r"\d", text):
+                    continue
+            elif domain == "events":
+                if label.startswith("的") or label in (
+                    "音乐",
+                    "世界",
+                    "二次元",
+                    "次元",
+                    "联赛",
+                    "cosplay",
+                ):
+                    continue
+                if (
+                    level == "general" and not re.search("音乐节|展|音乐会|演唱会|赛事|嘉年华|联赛", label)
+                ) and (cat != "演唱会" or h < 5 or r["both"] < 3 or ref not in text):
+                    continue
+                if level == "specific" and not (
+                    r["core"] or r["quote"] or str(label)[:4].isdigit() or h >= 5
+                ):
+                    continue
+            elif domain == "games":
+                if level == "general" or label in (
+                    "主角",
+                    "新生",
+                    "世界",
+                    "策略",
+                    "深渊",
+                    "闯关",
+                    "英雄",
+                    "陌生人",
+                    "模拟器",
+                    "卡牌游戏",
+                    "我的",
+                    "这个游戏",
+                ):
+                    continue
+                if role == "游戏图案取材" and (h < 3 or r["both"] < 3):
+                    continue
+                if (
+                    role == "游戏操作"
+                    and not re.search("[一-鿿]", label)
+                    and label not in ALIASES
+                    and ref not in text
+                ):
+                    continue
+                if (
+                    role == "游戏操作"
+                    and len(ref) <= 2
+                    and label not in ALIASES
+                    and not (r["core"] or r["quote"] or r["both"] >= 4)
+                ):
+                    continue
+                if role == "游戏操作" and not (r["core"] or r["quote"] or r["direct"] >= 2 or h >= 10):
+                    continue
+            elif domain == "tourism":
+                if (
+                    s == "景区参观" and cat in ("城市", "全域旅游", "省级地区", "北京全市旅游")
+                ) or cat == "北京市分区旅游":
+                    continue
+                if re.fullmatch("东方|和平|朝阳|长安|鼓楼|家乡|全国|共和|新城|英雄|南山|东风", label):
+                    continue
+                if r["both"] < 2 and not r["core"] and r["aligned"] < 1:
+                    continue
+            if h < 3 and r["both"] == 0 and not r["core"] and r["aligned"] < 2 and r["score"] < 0.55:
+                continue
+            # One textual association does not identify multiple homonymous objects.
+            key = (s, domain, d if d in category_rows else ref)
+            priority = (
+                int(cat == label),
+                int(level == "specific"),
+                r["score"],
+                r["hits"],
+                d,
+            )
+            if key not in ends or priority > ends[key][0]:
+                ends[key] = (priority, r)
+        for r in transfers + [t for _, t in ends.values()]:
+            if r["both"] >= 2 or r["aligned"] >= 2 or r["core"] or r["quote"]:
+                supporting[r["src"]] = max(supporting[r["src"]], r["score"])
+        direct = {
+            d: r
+            for d, r in direct.items()
+            if r["score"] >= cutoff(2)
+            or supporting[d] >= 0.42
+            or (d in CREATIVE and r["aligned"] >= 2 and r["both"] >= 2 and r["score"] >= 0.24)
+        }
+        reached = set(direct)
+        while more := {r["dst"] for r in transfers if r["src"] in reached} - reached:
             reached.update(more)
-        # If the entire target is already accounted for by a preceding activity, store it once.
+        if not reached:
+            continue
         covered = {
             r["dst"]
             for r in transfers
@@ -846,59 +2114,30 @@ def assemble(scores, catalog, folder):
             and r["hits"] == direct[r["dst"]]["hits"]
             and r["den"] > r["hits"]
         }
-        for d, r in direct.items():
-            roots[pid][d] = r
-            if d not in covered:
-                links.append(
-                    (
-                        pid,
-                        "C:" + pid,
-                        "D:" + d,
-                        2,
-                        r["dep"],
-                        r["confidence"],
-                        r["strength"],
-                        r["hits"],
-                        r["den"],
-                        r["fold_score"],
-                    )
-                )
-        for r in transfers + [t for t in rows if t["kind"] == 4]:
-            s, d = r["src"], r["dst"]
-            if s not in reached:
+        roots[pid] = direct
+        economic = [r for _, r in ends.values() if r["src"] in reached]
+        for r in list(direct.values()) + transfers + economic:
+            s, d, kind = r["src"], r["dst"], r["kind"]
+            if (s and s not in reached) or (not s and d in covered):
                 continue
-            kind = r["kind"]
-            if kind == 4:
-                # Membership of one broad class cannot identify an individual product, hotel or edition.
-                if d.startswith("eco:movies:") and r["core"] + r["quote"] == 0:
-                    continue
-                if d.startswith("eco:events:s:") and not (
-                    r["core"] or r["quote"] or re.search("20[0-9]{2}", r["label"])
-                ):
-                    continue
-                if (
-                    d.startswith("eco:services:g:")
-                    and s == "市内交通"
-                    and any(t["src"] == s and t["dst"].startswith("eco:services:s:") for t in rows)
-                ):
-                    continue
-                if (
-                    d.startswith("eco:products:g:")
-                    and r["label"] in ("卡牌", "收藏卡牌/卡片")
-                    and any(
-                        t["src"] == s
-                        and t["label"].endswith(("卡片", "卡牌"))
-                        and t["head"] > 0
-                        and t["label"] not in ("卡牌", "收藏卡牌/卡片")
-                        for t in rows
-                    )
-                ):
-                    continue
-            dep = min(2, r["dep"]) if ":g:" in d else r["dep"]
+            if (
+                kind == 4
+                and s == "市内交通"
+                and ":g:" in d
+                and any(t["src"] == s and ":s:" in t["dst"] for t in economic)
+            ):
+                continue
+            dep = (
+                min(2, r["dep"])
+                if ":g:" in d or not (r["core"] or r["quote"] or r["strength"] >= 0.25)
+                else r["dep"]
+            )
+            if kind == 4 and (s == "游戏图案取材" or meta[d][0] in ("services", "tourism")):
+                dep = 1
             links.append(
                 (
                     pid,
-                    "D:" + s,
+                    "D:" + s if s else "C:" + pid,
                     ("E:" if kind == 4 else "D:") + d,
                     kind,
                     dep,
@@ -909,9 +2148,111 @@ def assemble(scores, catalog, folder):
                     r["fold_score"],
                 )
             )
+    return links, roots
+
+
+def assemble(scores, catalog, economy, folder):
+    links, roots = select_edges(scores, catalog, economy)
     links.extend(expressions(folder, catalog, roots))
     cols = {**SCHEMA, "hits": pl.UInt32, "den": pl.UInt32, "fold_score": pl.Float64}
-    return pl.DataFrame(links, schema=cols, orient="row").sort("phenomenon_id", "source_id", "target_id")
+    return confirm_paths(pl.DataFrame(links, schema=cols, orient="row"), folder).sort(
+        "phenomenon_id", "source_id", "target_id"
+    )
+
+
+def edge_keys(graph):
+    return graph.select(
+        pl.col("phenomenon_id").alias("c"),
+        pl.when(pl.col("source_id").str.starts_with("C:"))
+        .then(pl.lit(""))
+        .otherwise(pl.col("source_id").str.slice(2))
+        .alias("src"),
+        pl.col("target_id").str.slice(2).alias("dst"),
+    )
+
+
+def confirm_paths(graph, folder):
+    # Travel only along links supported by the same original work. A joint row
+    # already contains its starting activity, so direct roots need no extra join.
+    proof = pl.read_parquet(folder / "hits" / "support.parquet").join(edge_keys(graph), on=KEY, how="semi")
+    by_culture = defaultdict(dict)
+    for pid, s, d, origins in proof.iter_rows():
+        by_culture[pid][s, d] = set(origins)
+    records = []
+    for block in graph.partition_by("phenomenon_id"):
+        pid = block["phenomenon_id"][0]
+        edges = by_culture[pid]
+        reachable = defaultdict(set)
+        roots = set(edge_keys(block.filter(pl.col("relation") == 2))["dst"])
+        for (s, d), origins in edges.items():
+            if s in roots:
+                reachable[s].update(origins)
+        # Keep the union over viable paths, counting an origin only once.
+        changed = True
+        while changed:
+            changed = False
+            for (s, d), origins in edges.items():
+                if d.startswith("eco:"):
+                    continue
+                shared = reachable[s] & origins
+                if len(shared) < 2:
+                    continue
+                new = shared - reachable[d]
+                if new:
+                    reachable[d].update(new)
+                    changed = True
+        for (s, d), origins in edges.items():
+            count = len(origins & reachable[s])
+            records.append((pid, "D:" + s, ("E:" if d.startswith("eco:") else "D:") + d, count))
+    counts = pl.DataFrame(records, schema=[*list(SCHEMA)[:3], "joint"], orient="row")
+    return graph.join(counts, on=list(SCHEMA)[:3], how="left").filter(
+        (pl.col("relation") < 3) | (pl.col("joint") >= 2)
+    )
+
+
+def evaluate(graph, scores, hold):
+    main = graph.filter((pl.col("relation") != 1) & ~pl.col("source_id").str.starts_with("K:"))
+    accepted = edge_keys(main).with_columns(main["core_path"])
+    rows = (
+        hold.join(
+            scores.select(*KEY, "kind", "score", "fold_score"),
+            on=KEY,
+            how="left",
+            validate="1:1",
+        )
+        .join(accepted.with_columns(pl.lit(True).alias("accepted")), on=KEY, how="left")
+        .with_columns(pl.col("accepted").fill_null(False), pl.col("core_path").fill_null(False))
+    )
+    if rows["fold_score"].null_count() != len(hold) or rows["kind"].null_count():
+        raise ValueError("评估样本与训练重叠或候选缺失")
+    # A sample drawn from accepted, name-deduplicated pairs estimates precision only.
+    if hold["sample"][0] == "配对抽检":
+        for name, subset in [("抽检", rows), ("高置信路径", rows.filter(pl.col("core_path")))]:
+            print(name, len(subset), subset["y"].sum(), subset["y"].mean())
+        return
+    for i in [0, 2, 3, 4]:
+        part = rows.filter(pl.col("kind") == i) if i else rows
+        y = part["y"].to_numpy()
+        for tag, pred in [
+            ("分类", part["score"].to_numpy() >= cutoff(part["kind"].to_numpy())),
+            ("入表", part["accepted"].to_numpy()),
+            ("高置信路径", part["core_path"].to_numpy()),
+        ]:
+            print(
+                i,
+                tag,
+                len(part),
+                y.sum(),
+                pred.sum(),
+                (y * pred).sum(),
+                np.round(
+                    [
+                        *precision_recall_fscore_support(y, pred, average="binary", zero_division=0)[:3],
+                        np.mean(y == pred),
+                    ],
+                    4,
+                ),
+            )
 
 
 def reachable_edges(graph):
@@ -956,12 +2297,12 @@ def audit(graph, c, e):
     )
 
 
-def export_csv(store, links, path):
+def export_csv(store, links, path, folder):
     with store.connect() as db:
         names = pl.DataFrame(
             db.execute("""
             SELECT phenomenon_id, source_id, target_id, phenomenon, origin, destination,
-                   relationship, dependence, domain, level FROM culture_economic_network
+                   relationship, dependence, domain, level, category, entity_type, source_key FROM culture_economic_network
         """).fetchall(),
             schema=[
                 "phenomenon_id",
@@ -974,6 +2315,9 @@ def export_csv(store, links, path):
                 "依赖",
                 "领域",
                 "对象层级",
+                "经济类别",
+                "记录类型",
+                "来源标识",
             ],
             orient="row",
         )
@@ -989,6 +2333,14 @@ def export_csv(store, links, path):
             for pid, src, dst, fold in view.select(*list(SCHEMA)[:3], "fold_score").iter_rows()
         ],
     )
+    keys = edge_keys(view)
+    samples = keys.join(
+        pl.read_parquet(folder / "hits" / "examples.parquet"),
+        on=KEY,
+        how="left",
+        maintain_order="left",
+    )
+    view = view.with_columns(samples["bvid"], samples["example"])
     path.parent.mkdir(parents=True, exist_ok=True)
     view.select(
         "网络文化现象",
@@ -999,6 +2351,9 @@ def export_csv(store, links, path):
         pl.col("strength").round(8).alias("关联强度"),
         pl.col("hits").alias("命中来源数"),
         pl.col("den").alias("起点来源数"),
+        pl.col("joint").alias("同源可达来源数"),
+        pl.col("bvid").alias("示例稿件"),
+        pl.col("example").str.replace_all(r"[\r\n]+", " ").str.replace(r"^([=+@-])", "'$1").alias("示例标题"),
         pl.col("confidence").round(6).alias("关系置信度"),
         pl.when(pl.col("relation") == 1)
         .then(pl.lit("目录归属"))
@@ -1008,6 +2363,7 @@ def export_csv(store, links, path):
         .then(pl.lit("训练内"))
         .otherwise(pl.lit("模型外推"))
         .alias("判定来源"),
+        pl.when(pl.col("core_path")).then(pl.lit("是")).otherwise(pl.lit("否")).alias("高置信路径"),
         retained,
         pl.col("fold_score").round(6).alias("同家族留出原始得分"),
         pl.col("领域").replace(
@@ -1021,6 +2377,9 @@ def export_csv(store, links, path):
             }
         ),
         pl.col("对象层级").replace({"specific": "具体", "general": "广义"}),
+        "经济类别",
+        "记录类型",
+        "来源标识",
         "phenomenon_id",
         "source_id",
         "target_id",
@@ -1030,9 +2389,32 @@ def export_csv(store, links, path):
 def build(folder, c, e, store, export=None):
     labels = pl.read_csv(ROOT / "analysis/culture_links_supervision.csv").fill_null("")
     a = prepare(aggregate(folder, e), c, e)
-    scores, report = fit(a, c, e, labels)
-    print("候选", a.height, "交叉验证", report, flush=True)
-    links = assemble(scores, c, folder)
+    scores = fit(a, c, e, labels)
+    links = assemble(scores, c, e, folder)
+    # Score the reliable subset on complete paths, without substituting a different set of labels.
+    high = confirm_paths(
+        links.select(*SCHEMA).filter(
+            (pl.col("confidence") >= 0.85)
+            & (pl.col("relation") > 1)
+            & ~pl.col("source_id").str.starts_with("K:")
+        ),
+        folder,
+    )
+    links = links.join(
+        high.select(*list(SCHEMA)[:3], pl.lit(True).alias("core_path")),
+        on=list(SCHEMA)[:3],
+        how="left",
+    ).with_columns(pl.col("core_path").fill_null(False))
+    tests = pl.read_csv(ROOT / "analysis/culture_links_evaluation.csv").fill_null("")
+    if labels.join(tests, on=KEY, how="semi").height:
+        raise ValueError("训练与评估样本重复")
+    for key, part in (
+        tests.filter(pl.col("sample").is_in(["中期", "复核", "最终", "配对抽检"]))
+        .partition_by("sample", as_dict=True)
+        .items()
+    ):
+        print("留出评估", key)
+        evaluate(links, scores, part)
     graph = links.select(*SCHEMA)
     audit(graph, c, e)
     path = store.links_path
@@ -1042,7 +2424,7 @@ def build(folder, c, e, store, export=None):
         graph.write_parquet(staged, compression="zstd")
         staged.replace(path)
     if export:
-        export_csv(store, links, export)
+        export_csv(store, links, export, folder)
 
 
 if __name__ == "__main__":
