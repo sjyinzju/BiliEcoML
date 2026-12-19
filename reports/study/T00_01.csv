@@ -1,0 +1,7 @@
+﻿输入,组合键,行数,唯一组合,最早,最晚
+culture_catalog,phenomenon_id,2999,2999,2020-01-01,2026-08-31
+culture_daily,"phenomenon_id,date",4783603,4783603,2020-01-01,2026-08-31
+culture_occurrences,"phenomenon_id,bvid,date,channel,origin",7781509,7781509,2020-01-01,2026-08-31
+economic_catalog,economic_id,146998,146998,,
+economic_demand,"entity_id,source,frequency,metric,period_start,period_end,scope",912385,912385,2020-01-01,2026-08-31
+culture_economic_links,"phenomenon_id,source_id,target_id",35114,35114,,
