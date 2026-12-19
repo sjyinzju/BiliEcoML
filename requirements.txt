@@ -26,3 +26,7 @@ joblib>=1.4
 ahocorasick-rs>=1.0.4
 pydivsufsort>=0.0.23
 rapidfuzz>=3.14.7
+pandas>=2.2
+matplotlib>=3.8
+statsmodels>=0.14
+threadpoolctl>=3.2
