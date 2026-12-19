@@ -51,17 +51,17 @@ def save(code, rows):
     return data
 
 
-def plot(i, title, note, ylabel, xlabel=""):
+def plot(i, title, note, ylabel, xlabel="", number=1):
     ax = plt.gca()
     ax.set(xlabel=xlabel, ylabel=ylabel)
     ax.set_axisbelow(True)
     ax.grid(axis="y", color="#dce5e9", lw=0.7)
-    ax.set_title(f"图 {i}   {title}", loc="left", fontsize=14, color="#142f41", pad=14)
+    ax.set_title(f"图 {i}.{number}   {title}", loc="left", fontsize=14, color="#142f41", pad=14)
     if ax.get_legend_handles_labels()[0]:
         ax.legend(frameon=False)
     plt.figtext(0.025, 0.025, note, fontsize=8.5, color="#425761")
     plt.tight_layout(rect=(0, 0.08, 1, 1))
-    plt.savefig(path(i, f"F{i:02}_01.pdf"))
+    plt.savefig(path(i, f"F{i:02}_{number:02}.pdf"), metadata={"CreationDate": None})
     plt.close()
 
 
@@ -71,7 +71,7 @@ def setup(db, stages):
         end_date finish,year(peak_date) yr, lifecycle life,peak_intensity height,
         peak_date-start_date speed,end_date-start_date+1 span,
         date '2026-08-31'-start_date+1 horizon from culture_catalog""")
-    if stages & {0, 2, 3, 4}:
+    if stages - {1, 7}:
         db.read_csv(str(ROOT / "TrendData/outputs/文化经济关联网络.csv"), sample_size=-1).create_view(
             "readout"
         )
@@ -86,7 +86,7 @@ def setup(db, stages):
           from edges where k in (2,3) group by all)
           select e.*,substr(dest,3) id,direct_edge,transfer from edges e
           join demand using(tier,c,s) where link='需求满足'""")
-    if stages & {0, 3, 4, 6}:
+    if stages & {0, 3, 4, 5, 6}:
         db.execute("""create temp table y as select economic_id id,entity_id raw_id,name obj,
           period_start dt,period_end stop,source,scope,frequency freq,metric,unit,
           data_kind quality,category,value from economic_catalog_demand where value is not null""")
@@ -960,14 +960,26 @@ def verify():
     assert len(overall) == 9 and overall.n.eq(5430).all()
     for row in read("06_03").itertuples():
         assert np.isclose(overall.at[row.model + " M2", "gain"], row.gain)
+    assert read("00_05").query("tier=='完整'").pairs.sum() == 7426
+    for field, h in read("03_07").groupby("field"):
+        curve = read("04_05")
+        assert h.n.sum() == curve[(curve.field == field) & curve.lag.eq(0)].n.sum()
+    for code in ("06_06", "06_07"):
+        f = read(code)
+        if code == "06_07":
+            f = f[f.group.eq("总体")].assign(start="2026-01-01")
+            assert f.groupby(["field", "method", "horizon"]).n.nunique().eq(1).all()
+        assert ((pd.to_datetime(f.start) - pd.to_datetime(f.last_label)).dt.days > f.horizon).all()
     for i in range(1, 7):
-        assert len(PdfReader(path(i, f"F{i:02}_01.pdf")).pages) == 1
+        for j in range(1, 3 if i >= 3 else 2):
+            assert len(PdfReader(path(i, f"F{i:02}_{j:02}.pdf")).pages) == 1
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stages", nargs="*", type=int, choices=None)
     parser.add_argument("--resume", type=int, choices=range(8), help="从指定阶段开始，重算到07")
+    parser.add_argument("--rebuild", action="store_true", help="从原始稿件和互动重建语境与历史表达图")
     args = parser.parse_args()
     stages = set(range(args.resume, 8) if args.resume is not None else args.stages or range(8))
     if not stages <= set(range(8)):
@@ -983,12 +995,19 @@ def main():
             f"set threads=4; set memory_limit='4GB'; set temp_directory='{tmp.replace(chr(92), '/')}'"
         )
         setup(db, stages)
+        dynamic = None
         for i in sorted(stages):
+            if i in (0, 3, 4, 5, 6) and dynamic is None:
+                from analysis.study_panel import Research
+
+                dynamic = Research(db, stages, args.rebuild)
             start = time.monotonic()
             if i == 7:
                 verify()
             else:
                 [audit, attention, network, response, dynamics, heterogeneity, prediction][i](db)
+                if i in (0, 3, 4, 5, 6):
+                    dynamic.run(i)
             print(f"{i:02} OK {time.monotonic() - start:.1f}s", flush=True)
 
 

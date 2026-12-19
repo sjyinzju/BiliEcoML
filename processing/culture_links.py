@@ -2452,14 +2452,13 @@ def edge_keys(graph):
     )
 
 
-def confirm_paths(graph, folder):
+def supported_origins(graph, folder):
     # Travel only along links supported by the same original work. A joint row
     # already contains its starting activity, so direct roots need no extra join.
     proof = pl.read_parquet(folder / "hits" / "support.parquet").join(edge_keys(graph), on=KEY, how="semi")
     by_culture = defaultdict(dict)
     for pid, s, d, origins in proof.iter_rows():
         by_culture[pid][s, d] = set(origins)
-    records = []
     for block in graph.partition_by("phenomenon_id"):
         pid = block["phenomenon_id"][0]
         edges = by_culture[pid]
@@ -2483,8 +2482,14 @@ def confirm_paths(graph, folder):
                     reachable[d].update(new)
                     changed = True
         for (s, d), origins in edges.items():
-            count = len(origins & reachable[s])
-            records.append((pid, "D:" + s, ("E:" if d.startswith("eco:") else "D:") + d, count))
+            yield pid, s, d, origins & reachable[s]
+
+
+def confirm_paths(graph, folder):
+    records = [
+        (pid, "D:" + s, ("E:" if d.startswith("eco:") else "D:") + d, len(shared))
+        for pid, s, d, shared in supported_origins(graph, folder)
+    ]
     counts = pl.DataFrame(records, schema=[*list(SCHEMA)[:3], "joint"], orient="row")
     return graph.join(counts, on=list(SCHEMA)[:3], how="left").filter(
         (pl.col("relation") < 3) | (pl.col("joint") >= 2)
