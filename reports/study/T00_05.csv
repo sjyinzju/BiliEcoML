@@ -1,0 +1,13 @@
+﻿tier,sector,pairs,aligned_pairs,recurring,near_peak,distance_days,active_days,campaigns
+完整,events,45,9,5,4,414,3,6
+完整,games,1892,681,742,359,131,4,786
+完整,movies,18,14,6,15,5,3,3
+完整,products,4561,1547,2477,1039,102,5,2263
+完整,services,22,18,5,1,372.5,3,3
+完整,tourism,888,882,415,92,205,4,114
+高置信,events,11,3,2,2,414,3,4
+高置信,games,32,15,25,6,291.5,12.5,96
+高置信,movies,1,1,1,1,0,62,2
+高置信,products,2075,838,1284,542,72,6,1350
+高置信,services,13,9,4,0,616,3,2
+高置信,tourism,428,427,272,40,275,7,93
