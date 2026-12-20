@@ -970,8 +970,17 @@ def verify():
             f = f[f.group.eq("总体")].assign(start="2026-01-01")
             assert f.groupby(["field", "method", "horizon"]).n.nunique().eq(1).all()
         assert ((pd.to_datetime(f.start) - pd.to_datetime(f.last_label)).dt.days > f.horizon).all()
-    for i in range(1, 7):
-        for j in range(1, 3 if i >= 3 else 2):
+    common = read("04_11").query("freq=='综合'").set_index("scheme")
+    sample = common.loc["领域", "n"]
+    assert read("03_09").query("main").n.sum() == sample
+    assert read("05_07").groupby(["unit", "target"]).test.sum().eq(sample).all()
+    assert np.isclose(read("05_08").iloc[0].up, common.loc["文化", "up"])
+    placebo = read("05_09")
+    assert placebo.q.between(0, 1).all() and len(placebo) == 25
+    for r in placebo.itertuples():
+        assert np.isclose(r.actual, common.loc[r.scheme, r.target])
+    for i, count in enumerate((1, 1, 2, 2, 3, 2), 1):
+        for j in range(1, count + 1):
             assert len(PdfReader(path(i, f"F{i:02}_{j:02}.pdf")).pages) == 1
 
 

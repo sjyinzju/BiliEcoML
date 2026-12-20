@@ -945,7 +945,10 @@ class Research:
             joint_lags(self.errors)
             game_controls(self.errors)
         elif i == 5:
+            from analysis.study_balance import balance
+
             heterogeneity_full(self.db, self.errors)
+            balance(self.db, self.errors)
         elif i == 6:
             retrospective(self.db, self.daily)
             forecasting(self.db, self.daily)
