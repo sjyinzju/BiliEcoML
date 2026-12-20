@@ -979,7 +979,25 @@ def verify():
     assert placebo.q.between(0, 1).all() and len(placebo) == 25
     for r in placebo.itertuples():
         assert np.isclose(r.actual, common.loc[r.scheme, r.target])
-    for i, count in enumerate((1, 1, 2, 2, 3, 2), 1):
+    coverage = read("03_12")
+    full = read("03_13").query("target=='score'").set_index("sample")
+    assert coverage.primary.sum() == full.at["领域等权", "n"]
+    fields = coverage.groupby("field").primary.sum()
+    assert fields.gt(0).sum() == 6
+    for name, n in fields[fields.gt(0)].items():
+        assert full.at[name, "n"] == n
+        assert full.at["去" + name, "n"] + n == full.at["领域等权", "n"]
+    price = read("03_14").query("sample=='量价/同平台品类月'").set_index("target")
+    assert np.isclose(price.at["amount", "beta"], price.at["quantity", "beta"] + price.at["price", "beta"])
+    assert read("04_13").groupby("sample").n.nunique().eq(1).all()
+    assert read("04_14")["sample"].str.contains("文娱活动").any()
+    features = read("05_10").query("sample=='全部'")
+    transfer = read("05_11")
+    assert transfer.groupby(["method", "target", "features"]).test.sum().eq(features.iloc[0].n).all()
+    assert transfer.groupby(["method", "target", "field"]).test.nunique().eq(1).all()
+    assert read("05_12").q.between(0, 1).all()
+    assert read("05_13").iloc[0].n == full.at["领域等权", "n"]
+    for i, count in enumerate((1, 1, 3, 2, 4, 2), 1):
         for j in range(1, count + 1):
             assert len(PdfReader(path(i, f"F{i:02}_{j:02}.pdf")).pages) == 1
 

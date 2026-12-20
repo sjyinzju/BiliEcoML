@@ -946,9 +946,11 @@ class Research:
             game_controls(self.errors)
         elif i == 5:
             from analysis.study_balance import balance
+            from analysis.study_demand import demand
 
             heterogeneity_full(self.db, self.errors)
             balance(self.db, self.errors)
+            demand(self.db)
         elif i == 6:
             retrospective(self.db, self.daily)
             forecasting(self.db, self.daily)
